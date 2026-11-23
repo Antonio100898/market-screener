@@ -1,19 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
 import { compareRows, normalizeSort, updateSort } from "./sort.js";
-import { matchesPortfolio, matchesPortfolioAsset, reviewChanges } from "./portfolio.js";
+import { matchesPortfolio, matchesPortfolioAsset } from "./portfolio.js";
 import { quoteStatus, quoteTitle as marketQuoteTitle, quoteTone } from "./quote.js";
 import { send } from "./api.js";
 import AssetModal from "./AssetModal.jsx";
 
-
-const CRITERIA = {
-  1: "Earnings valuation",
-  2: "Liquidity",
-  3: "Debt",
-  4: "Earnings stability",
-  5: "Dividend",
-  7: "Tangible assets",
-};
 
 const MULTIPLES = [
   ["P/E", "pe", multiple],
@@ -21,7 +12,7 @@ const MULTIPLES = [
   ["P/B", "pb", multiple],
   ["P/TBV", "ptbv", multiple],
   ["P/NCAV", "pncav", multiple],
-  ["Recurring yield", "recurring_dividend_yield", percent],
+  ["Dividend yield", "dividend_yield", percent],
   ["All-capex floor yield", "all_capex_floor_yield", percent],
   ["Maintenance≈D&A estimate yield", "maintenance_estimate_yield", percent],
   ["Free cash flow yield", "free_cash_flow_yield", percent],
@@ -62,7 +53,6 @@ export default function Portfolio({ data, loading, error, query = "", onRecordTr
       if (key === "pnl") return position.unrealized_pnl;
       if (key === "pnl_pct") return position.unrealized_pnl_pct;
       if (key === "weight") return position.portfolio_weight_pct;
-      if (key === "review") return -reviewChanges(position).length;
       if (key === "pe") return position.current_valuation?.pe;
       return null;
     };
@@ -176,15 +166,15 @@ export default function Portfolio({ data, loading, error, query = "", onRecordTr
         {summary.pre_trade_quotes > 0 && (
           <div className="portfolio-quote-warning" role="status">
             <b>{summary.pre_trade_quotes} quote{summary.pre_trade_quotes === 1 ? "" : "s"} predate the latest trade.</b>
-            {" "}Their values and P&amp;L are reference amounts, not post-purchase performance;
-            price-dependent exit signals stay pending until the hourly update or <b>Refresh prices</b> rebuilds the shared dashboard with a newer RTH or extended-hours quote.
+            {" "}Their values and P&amp;L are reference amounts, not post-purchase performance,
+            until the hourly update or <b>Refresh prices</b> rebuilds the shared dashboard with a newer RTH or extended-hours quote.
           </div>
         )}
 
         {sorted.length === 0 ? (
           <div className="portfolio-empty">
             {data.positions.length === 0
-              ? "No stock positions yet. Record a buy to preserve its fill, fees, criteria and valuation snapshot."
+              ? "No stock positions yet. Record a buy to preserve its fill, fees and valuation snapshot."
               : `No stock position matches “${query.trim()}”.`}
           </div>
         ) : (
@@ -205,11 +195,8 @@ export default function Portfolio({ data, loading, error, query = "", onRecordTr
                   <SortTh id="pnl_pct" sort={sort} onSort={sortBy} className="num">Return</SortTh>
                   <SortTh id="weight" sort={sort} onSort={sortBy} className="num">Portfolio weight</SortTh>
                   <SortTh id="pe" sort={sort} onSort={sortBy} className="num">P/E<em className="sub2">entry → latest</em></SortTh>
-                  <th>Graham fit<em className="sub2">entry → latest</em></th>
-                  <SortTh id="review" sort={sort} onSort={sortBy}>Review</SortTh>
                 </tr></thead>
                 <tbody>{sorted.map((position) => {
-                  const reviews = reviewChanges(position);
                   const quotePending = position.quote_after_latest_trade === false;
                   return (
                     <tr key={position.cik} onClick={() => setSelectedCik(position.cik)}>
@@ -231,12 +218,6 @@ export default function Portfolio({ data, loading, error, query = "", onRecordTr
                       <td className="num" data-label="Portfolio weight">{percent(position.portfolio_weight_pct)}</td>
                       <td className="num" data-label="P/E">
                         <span className="pair">{multiple(position.entry_valuation?.pe)} → <b>{multiple(position.current_valuation?.pe)}</b></span>
-                      </td>
-                      <td data-label="Graham fit"><FitPair entry={position.entry_alignment} current={position.current_alignment} /></td>
-                      <td data-label="Review">
-                        {reviews.length ? <span className="review-badge">{reviews.length} deterioration{reviews.length === 1 ? "" : "s"}</span>
-                          : quotePending ? <span className="pending-badge">New quote needed</span>
-                            : <span className="stable-badge">No PASS→FAIL</span>}
                       </td>
                     </tr>
                   );
@@ -389,29 +370,12 @@ function ManualAssetsTab({ type, assets, filtered, query, currency, error, onAdd
 }
 
 
-function FitPair({ entry, current }) {
-  return <span className="fit-pair">{fit(entry)} <span>→</span> <b>{fit(current)}</b></span>;
-}
-
-
-function fit(alignment) {
-  const e = alignment?.enterprising;
-  const d = alignment?.defensive;
-  if (!e && !d) return "—";
-  const side = (label, value) => value ? `${label} ${value.passed}/${value.total}` : `${label} —`;
-  return `${side("E", e)} · ${side("D", d)}`;
-}
-
-
 function PositionDetail({ position, onClose, onRecordTrade, onDeleteTrade }) {
   useEffect(() => {
     const esc = (event) => event.key === "Escape" && onClose();
     window.addEventListener("keydown", esc);
     return () => window.removeEventListener("keydown", esc);
   }, [onClose]);
-  const entryByN = Object.fromEntries(position.entry_criteria.map((criterion) => [criterion.n, criterion]));
-  const currentByN = Object.fromEntries(position.current_criteria.map((criterion) => [criterion.n, criterion]));
-  const reviews = reviewChanges(position);
   const decision = position.entry_snapshot;
   const quotePending = position.quote_after_latest_trade === false;
 
@@ -437,46 +401,9 @@ function PositionDetail({ position, onClose, onRecordTrade, onDeleteTrade }) {
         </div>
 
         {quotePending && <div className="portfolio-quote-warning compact" role="status">
-          <b>The latest screener quote predates this position's latest trade.</b> Values and P&amp;L below are a dated reference.
-          Price-dependent PASS→FAIL changes are withheld from exit review until a newer quote is exported.
+          <b>The latest screener quote predates this position's latest trade.</b> Values and P&amp;L below are a dated reference
+          until a newer quote is exported.
         </div>}
-
-        <section className="criteria-section">
-          <div className="criteria-title"><div><h3>Exit-review signals</h3>
-            <p>A signal asks for review; Graham's entry tests are not an automatic sell rule.</p></div></div>
-          {reviews.length ? (
-            <ul className="review-list">{reviews.map((change) => (
-              <li key={change.n} className={change.price_dependent ? "price" : "fundamental"}>
-                <b>Criterion {change.n}: {CRITERIA[change.n]}</b>
-                <span>PASS → FAIL · {change.price_dependent ? "price-dependent" : "filing/fundamental"}</span>
-              </li>
-            ))}</ul>
-          ) : quotePending
-            ? <p className="pending-callout">Price-dependent review is waiting for a post-trade quote.</p>
-            : <p className="stable-callout">No criterion has deteriorated from PASS to FAIL.</p>}
-        </section>
-
-        <section className="criteria-section">
-          <div className="criteria-title"><div><h3>Criteria at execution versus latest screen</h3>
-            <p>Purchase values use the actual fill price; non-price evidence is the immutable decision snapshot.</p></div></div>
-          <table className="criteria-clean portfolio-criteria">
-            <thead><tr><th>Criterion</th><th>At execution</th><th>Latest screen</th><th>Change</th></tr></thead>
-            <tbody>{[1, 2, 3, 4, 5, 7].map((n) => {
-              const before = entryByN[n] ?? {};
-              const after = currentByN[n] ?? {};
-              const changed = before.status !== after.status;
-              const preTradeValuation = quotePending && (n === 1 || n === 7);
-              return <tr key={n}>
-                <td><b>{n}. {CRITERIA[n]}</b></td>
-                <td><Status value={before.status} /> <small>{criterionValue(before)}</small></td>
-                <td><Status value={after.status} /> <small>{criterionValue(after)}</small></td>
-                <td>{preTradeValuation ? <span className="dim">pre-trade reference</span>
-                  : changed ? `${before.status ?? "—"} → ${after.status ?? "—"}`
-                    : <span className="dim">unchanged</span>}</td>
-              </tr>;
-            })}</tbody>
-          </table>
-        </section>
 
         <section className="criteria-section">
           <div className="criteria-title"><div><h3>Valuation at execution versus latest screen</h3>
@@ -517,17 +444,6 @@ function PositionDetail({ position, onClose, onRecordTrade, onDeleteTrade }) {
 
 function Metric({ label, sub, value, tone: toneClass = "" }) {
   return <div className="metric"><span>{label}{sub && <em>{sub}</em>}</span><b className={toneClass}>{value}</b></div>;
-}
-
-
-function Status({ value }) {
-  return <span className={`criterion-status ${String(value ?? "INSUFFICIENT_DATA").toLowerCase()}`}>{value ?? "UNKNOWN"}</span>;
-}
-
-
-function criterionValue(criterion) {
-  if (criterion.value == null) return "";
-  return criterion.n === 5 ? percent(criterion.value) : multiple(criterion.value);
 }
 
 

@@ -5,7 +5,6 @@
     python -m screener.sync daily                   catch up via the daily index
     python -m screener.sync derive                  recompute dashboard-eligible snapshots
     python -m screener.sync derive --all-snapshots  recompute every cached snapshot
-    python -m screener.sync events                  material 8-K items from each filing index
     python -m screener.sync cover                   what each filing's cover says the ticker is
     python -m screener.sync export                  write dashboard.json
     python -m screener.sync quotes                  refresh every dashboard quote
@@ -26,23 +25,26 @@ import json
 import math
 import os
 import sys
+import tempfile
 import zipfile
-from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
+from concurrent.futures import Executor, ProcessPoolExecutor, ThreadPoolExecutor, as_completed
+from contextlib import contextmanager
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
+from statistics import median
 
 import httpx
 
-from . import ch13, evidence, pricestats, profiles, sectors, store
+from . import evidence, pricestats, profiles, sectors, store
 from . import normalize
+from .balance import (STALE_FOR_PRICING_DAYS, oldest_end, settled_debt,
+                      tangible_book_inputs, tangible_book_refusal)
 from .normalize import PendingFilingFactsError, UnsupportedFilerError, build_snapshot
-from .screens.enterprising import (PE_MAX, PRICE_TO_TBV_MAX, STALE_FOR_PRICING_DAYS,
-                                   YIELD_IMPLAUSIBLE, evaluate, settled_debt)
 from .sources import cover, dera, indexes, ifrs_workbook, jpx
 from .sources import insiders as insider_data
-from .sources.edinet import (EdinetClient, EdinetError, annual_filings,
-                             directors as edinet_directors)
+from .sources import edinet
+from .sources.edinet import EdinetClient, EdinetError, directors as edinet_directors
 from .sources.edinet_mapper import ADAPTER_KIND as EDINET_ADAPTER, build_edinet_companyfacts
 from .sources.edgar import EdgarClient, EdgarError, NoXbrlDataError
 from .sources.prices import YahooPriceProvider
@@ -65,6 +67,18 @@ def _statement_source_namespace(snap) -> str:
     )
     return (statement_anchor.provenance.tag.partition(":")[0]
             if statement_anchor is not None else "us-gaap")
+
+
+@contextmanager
+def _cancellable(pool: Executor):
+    """An executor that drops queued work when its job stops early.
+
+    A cancelled job raises out of its loop; without this the pool's exit would
+    still run every queued filer before the cancellation took effect."""
+    try:
+        yield pool
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
 
 
 def _print_progress(message: str, done: int = 0, total: int = 0) -> None:
@@ -153,18 +167,6 @@ def _duration_source(fact, unit: str | None = None) -> dict | None:
     return src
 
 
-def _series_mix(series: dict) -> dict | None:
-    """Which tag served which years — only when the series switched tags, so the
-    reader sees a scope change (ProfitLoss beside NetIncomeLoss) instead of a
-    silently uniform-looking history."""
-    tags: dict[str, list[int]] = {}
-    for year, fact in series.items():
-        tags.setdefault(fact.provenance.tag, []).append(year)
-    if len(tags) <= 1:
-        return None
-    return {tag: sorted(years) for tag, years in tags.items()}
-
-
 def _without_filing(companyfacts: dict, filing: tuple[str, str]) -> dict:
     """A Company Facts view before an incomplete accession appeared.
 
@@ -191,11 +193,11 @@ def _without_filing(companyfacts: dict, filing: tuple[str, str]) -> dict:
     return {**companyfacts, "facts": facts}
 
 
-def _derive(cik: str, ticker: str, facts: dict, quote=None,
+def _derive(cik: str, ticker: str, facts: dict,
             dimensioned: dict | None = None,
             receipt: dict | None = None, *,
             assume_absent_zero: bool = False) -> tuple[str, dict | None]:
-    """Snapshot + screen result, flattened for the dashboard."""
+    """Snapshot flattened for the dashboard."""
     pending: dict | None = None
     try:
         snap = build_snapshot(ticker, cik, facts, assume_absent_zero=assume_absent_zero,
@@ -223,7 +225,6 @@ def _derive(cik: str, ticker: str, facts: dict, quote=None,
         return "foreign", None
     except Exception as exc:  # a malformed filing must not stop a 4,000-company run
         return "error", {"error": repr(exc)[:200]}
-    r = evaluate(snap, quote)
     # A current cross-period balance mismatch can deliberately withhold total
     # assets from the UI. Statement history is independent evidence, so infer its
     # namespace from any surviving core balance fact instead of silently falling
@@ -282,13 +283,19 @@ def _derive(cik: str, ticker: str, facts: dict, quote=None,
     if fills_strict_gap:
         latest_conservative_return["status"] = "CONSERVATIVE_LOWER_BOUND"
         latest_conservative_return["note"] = (
-            "Discovery-only lower bound: only absent optional deductions were "
-            "bounded at zero; exact reported returns and Graham verdicts are unchanged."
+            "Lower-bound estimate: absent optional deductions are counted as zero. "
+            "Exact reported returns are shown separately."
         )
     else:
         latest_conservative_return = None
     if receipt and receipt.get("ratio"):
         _restate_historical_ratios(historical_ratios, Decimal(str(receipt["ratio"])))
+    dividend_years = _dividend_years(snap)
+    # already on the receipt basis: the ratio restatement above must not touch it
+    for year in dividend_years:
+        if year in snap.annual_dividends_per_share:
+            historical_ratios.setdefault(year, {})["dividends_per_share"] = float(
+                snap.annual_dividends_per_share[year].value)
     settled_debt_value = settled_debt(snap)[0]
     lease_adjusted_debt = (
         settled_debt_value + snap.operating_lease_liability.value
@@ -298,8 +305,6 @@ def _derive(cik: str, ticker: str, facts: dict, quote=None,
     row = {
         "cik": cik,
         "ticker": ticker,
-        "verdict": r.verdict.value,
-        "n_pass": sum(1 for c in r.criteria if c.status.value == "PASS"),
         "ttm_eps": float(snap.ttm_eps) if snap.ttm_eps is not None else None,
         # What the trailing figure actually is. The composite is FY + YTD - prior
         # YTD, but where a quarter is missing or contradicts, the engine falls back
@@ -308,7 +313,7 @@ def _derive(cik: str, ticker: str, facts: dict, quote=None,
         "ttm_basis": _ttm_basis(snap),
         "ttm_eps_vintage": {d: float(v) for d, v in snap.ttm_eps_vintage.items()},
         "balance_sheet_date": snap.balance_sheet_date.isoformat() if snap.balance_sheet_date else None,
-        "annual_eps": {str(y): float(v) for y, v in r.annual_eps_series.items()},
+        "annual_eps": {str(y): float(f.value) for y, f in sorted(snap.annual_eps.items())},
         "annual_net_income": {str(y): float(f.value)
                               for y, f in sorted(snap.annual_net_income.items())},
         # The weighted denominator reported in the filing. The panel formerly
@@ -316,33 +321,37 @@ def _derive(cik: str, ticker: str, facts: dict, quote=None,
         # EPS numerator has a narrower scope (ZWS continuing operations, LP units).
         "annual_weighted_shares": {str(y): float(f.value)
                                    for y, f in sorted(snap.annual_share_counts.items())},
+        # dividends as reported for each of the ten fiscal-year slots; a year with
+        # no reported figure is absent, never zero
+        "annual_dividends_per_share": _dividend_series(
+            snap.annual_dividends_per_share, dividend_years),
+        "annual_dividends_paid": _dividend_series(snap.annual_dividends_paid, dividend_years),
+        "dividend_sources": {
+            "per_share": {str(y): _duration_source(
+                snap.annual_dividends_per_share[y], f"{snap.reporting_currency}/shares")
+                for y in dividend_years if y in snap.annual_dividends_per_share},
+            "paid": {str(y): _duration_source(
+                snap.annual_dividends_paid[y], snap.reporting_currency)
+                for y in dividend_years if y in snap.annual_dividends_paid},
+        },
+        # the yield is struck on the company's newest fiscal year, and only when
+        # that year reported dividends per share
+        "dividend_yield_year": (dividend_years[-1] if dividend_years
+                                and dividend_years[-1] in snap.annual_dividends_per_share
+                                else None),
         # Retained as engine evidence: EPS nets preferred dividends while the
         # income tag generally does not.
         "annual_preferred_dividends": {str(y): float(v) for y, v in
                                        sorted(snap.annual_preferred_dividends.items())} or None,
         "ttm_net_income": float(snap.ttm_net_income) if snap.ttm_net_income is not None else None,
-        "assumptions": list(r.assumptions),
-        "earnings_quality": list(snap.earnings_quality),
+        "assumptions": sorted(snap.assumed_zero),
+        # prose_gaps reads the share-conversion note at export
         "context_notes": list(snap.context_notes),
-        "tax_record": snap.tax_record,
-        # why the engine withheld the price criteria, when it did: apply_price must
-        # not settle a criterion that was refused for a reason a price cannot fix
+        # the earnings and the share count describe different securities: export
+        # withholds P/E and P/TBV rather than pricing either
         "basis_conflict": snap.basis_conflict,
-        # reported beside the verdict, never inside it — see models.EpsGrowth
-        "eps_growth": {
-            "base_fiscal_year": r.eps_growth.base_fiscal_year,
-            "base_eps": float(r.eps_growth.base_eps),
-            "latest_fiscal_year": r.eps_growth.latest_fiscal_year,
-            "latest_eps": float(r.eps_growth.latest_eps),
-        } if r.eps_growth else None,
-        "criteria": [
-            {"n": c.criterion, "status": c.status.value,
-             "value": float(c.value) if c.value is not None else None,
-             "note": c.note}
-            for c in r.criteria
-        ],
-        # kept so criteria 1 and 7 (and market cap) can be recomputed against a live
-        # price without refetching anything
+        # kept so P/E, P/TBV and market cap can be priced at export without
+        # refetching anything
         "tbvps": _tbvps(snap),
         "bvps": _bvps(snap),
         "ncavps": _ncavps(snap),
@@ -356,9 +365,6 @@ def _derive(cik: str, ticker: str, facts: dict, quote=None,
         "ttm_revenue": float(snap.ttm_revenue) if snap.ttm_revenue is not None else None,
         "annual_operating_income": {str(y): float(f.value)
                                     for y, f in sorted(snap.annual_operating_income.items())},
-        "dividend_record": snap.dividend_record,
-        "ch13": ch13.eps_stats({y: f.value for y, f in snap.annual_eps.items()}),
-        # profitability: never a criterion, the same way ROIC is not
         "profitability": _profitability(snap, historical_ratios),
         "debt_to_equity": _debt_to_equity(snap),
         # the same ratios at each of the last fiscal year ends, each struck on its
@@ -380,23 +386,23 @@ def _derive(cik: str, ticker: str, facts: dict, quote=None,
         "lease_adjusted_debt": (
             float(lease_adjusted_debt) if lease_adjusted_debt is not None else None),
         "lease_cost": float(snap.lease_cost.value) if snap.lease_cost else None,
-        "fixed_charge_coverage": (
-            float(snap.fixed_charge_coverage.value)
-            if snap.fixed_charge_coverage else None),
         # Employee options as a share of the count they will dilute. Absent for the
         # filers that grant restricted stock instead, and absent is not zero.
         "options": (float(snap.options_outstanding.value)
                     if snap.options_outstanding else None),
         "rsus": float(snap.rsus_outstanding.value) if snap.rsus_outstanding else None,
         **_equity_awards(snap),
-        # What criterion 3 actually weighed, rollup and parts already reconciled.
-        # The panel adds it to the market value of the common to price the whole
+        # Borrowings with rollup and parts already reconciled. The panel adds it to the market value of the common to price the whole
         # enterprise, and None here means unknown rather than debt-free.
         "debt": float(settled_debt_value) if settled_debt_value is not None else None,
         "total_assets": float(snap.total_assets.value) if snap.total_assets else None,
         "total_liabilities": (float(snap.total_liabilities.value)
                               if snap.total_liabilities else None),
         "preferred_stock": float(snap.preferred_stock.value) if snap.preferred_stock else None,
+        # P/TBV meets the price on tangible book's oldest input, pieces of sums included
+        "tangible_book_asof": _iso(oldest_end(tangible_book_inputs(snap))),
+        # tangible book refused for a reason a price cannot fix: no P/TBV at any price
+        "tangible_book_withheld": tangible_book_refusal(snap),
         "earnings_asof": max((f.provenance.period_end for f in snap.ttm_eps_inputs
                               if f.provenance.period_end), default=None) and
                          max(f.provenance.period_end for f in snap.ttm_eps_inputs
@@ -407,11 +413,6 @@ def _derive(cik: str, ticker: str, facts: dict, quote=None,
         # the cover page's own count, kept only so a depositary ratio can be seen:
         # a receipt count on the cover beside an ordinary count in the statements
         "cover_shares": float(snap.cover_shares.value) if snap.cover_shares else None,
-        "dividend_per_share": float(snap.dividend_per_share)
-                              if snap.dividend_per_share is not None else None,
-        "recurring_dividend_per_share": (
-            float(snap.recurring_dividend_per_share.value)
-            if snap.recurring_dividend_per_share is not None else None),
         "owner_earnings": _owner_earnings_row(snap),
         "short_term_debt": (float(snap.short_term_debt.value) if snap.short_term_debt
                             else 0.0 if {"debt", "short_term_debt"}
@@ -422,9 +423,6 @@ def _derive(cik: str, ticker: str, facts: dict, quote=None,
                                     if snap.noncontrolling_interest else None),
         "temporary_equity": (float(snap.temporary_equity.value)
                              if snap.temporary_equity else None),
-        # the payment fact behind criterion 5 — covers whatever span the filer
-        # tagged (its period end sits in sources.dividend)
-        "dividend": float(snap.dividend.value) if snap.dividend else None,
         # per-figure provenance: which tag, in which filing, dated when — the
         # reader can open the exact document behind every number
         "sources": {name: src for name, src in (
@@ -445,7 +443,6 @@ def _derive(cik: str, ticker: str, facts: dict, quote=None,
             ("total_debt", _source(snap.total_debt)),
             ("operating_lease_liability", _source(snap.operating_lease_liability)),
             ("lease_cost", _duration_source(snap.lease_cost, snap.reporting_currency)),
-            ("fixed_charge_coverage", _source(snap.fixed_charge_coverage)),
             *((name, _source(fact)) for name, fact in asset_sources.items()),
             ("options", _source(snap.options_outstanding)),
             ("rsus", _source(snap.rsus_outstanding)),
@@ -456,23 +453,10 @@ def _derive(cik: str, ticker: str, facts: dict, quote=None,
             ("noncontrolling_interest", _source(snap.noncontrolling_interest)),
             ("shares", _source(snap.shares_outstanding)),
             ("weighted_shares", _source(_newest(snap.annual_share_counts))),
-            ("dividend", _source(snap.dividend)),
-            ("recurring_dividend_per_share",
-             _duration_source(
-                 snap.recurring_dividend_per_share,
-                 f"{snap.reporting_currency}/shares")),
             # the newest annual earnings figure: which element stated it, and in
             # which filing — a restatement changes both
             ("eps", _source(snap.annual_eps[max(snap.annual_eps)]) if snap.annual_eps else None),
         ) if src is not None},
-        # scope-switch disclosure: annual series stitched from more than one tag
-        "series_mix": {name: mix for name, mix in (
-            ("eps", _series_mix(snap.annual_eps)),
-            ("weighted_shares", _series_mix(snap.annual_share_counts)),
-            ("net_income", _series_mix(snap.annual_net_income)),
-            ("revenue", _series_mix(snap.annual_revenue)),
-            ("gross_profit", _series_mix(snap.annual_gross_profit)),
-        ) if mix is not None} or None,
     }
     adapter = facts.get("_adapter") or {}
     if snap.reporting_currency != "USD":
@@ -497,17 +481,17 @@ def _derive(cik: str, ticker: str, facts: dict, quote=None,
     return ("pending_facts" if pending is not None else "ok"), row
 
 
-def _derive_evidence(bundle: evidence.EvidenceBundle, quote=None, *,
+def _derive_evidence(bundle: evidence.EvidenceBundle, *,
                      assume_absent_zero: bool = False) -> tuple[str, dict | None]:
     """The sole production entry point from assembled evidence to a snapshot.
 
-    Stored dashboard rows remain filing-strict for every Graham criterion.  They
-    also carry a compact, separately labelled all-missing-as-zero calculation for
-    the Return Quality discovery column, matching the detail panel's default
-    assumption mode without allowing those assumptions into a verdict.
+    Stored dashboard rows remain filing-strict.  They also carry a compact,
+    separately labelled all-missing-as-zero calculation for the Return Quality
+    discovery column, matching the detail panel's default assumption mode
+    without letting those assumptions into the strict figures.
     """
     result = _derive(
-        bundle.cik, bundle.ticker, bundle.facts, quote=quote,
+        bundle.cik, bundle.ticker, bundle.facts,
         dimensioned=bundle.dimensioned, receipt=bundle.receipt,
         assume_absent_zero=assume_absent_zero,
     )
@@ -516,7 +500,7 @@ def _derive_evidence(bundle: evidence.EvidenceBundle, quote=None, *,
         return result
 
     assumed_status, assumed_row = _derive(
-        bundle.cik, bundle.ticker, bundle.facts, quote=quote,
+        bundle.cik, bundle.ticker, bundle.facts,
         dimensioned=bundle.dimensioned, receipt=bundle.receipt,
         assume_absent_zero=True,
     )
@@ -572,8 +556,7 @@ def _return_quality_assumption(row: dict) -> dict:
         "note": (
             "The company detail's zero-assumption values are discovery estimates, "
             "not lower bounds. Return estimates require positive capital for "
-            "ranking and retain their assumption labels. These estimates do not "
-            "change Graham criteria or verdicts."
+            "ranking and retain their assumption labels."
         ),
     }
 
@@ -587,7 +570,7 @@ def _restate_historical_ratios(ratios: dict, receipt_ratio: Decimal) -> None:
     if receipt_ratio <= 0 or receipt_ratio == 1:
         return
     for values in ratios.values():
-        for key in ("bvps", "tbvps", "ncavps"):
+        for key in ("bvps", "tbvps", "ncavps", "sps"):
             if values.get(key) is not None:
                 values[key] *= float(receipt_ratio)
 
@@ -604,10 +587,8 @@ def _profitability(snap, historical_ratios: dict | None = None) -> dict | None:
 
     Chapter 13 compares four companies on the first two — the margin says how much
     of each dollar of sales the business keeps, and the return on book value says
-    what the shareholders' own capital earns. Neither decides anything here: the six
-    criteria are cheapness, stability and solvency, and a company earning two cents
-    on the dollar is not thereby disqualified. But it is a different business from
-    one earning twenty, and the screen was showing neither figure.
+    what the shareholders' own capital earns. A company earning two cents on the
+    dollar is a different business from one earning twenty.
 
     Return on book is deliberately absent where a fiscal year's earnings would have
     to be divided by a balance sheet from a different era — the defect the audit
@@ -1037,6 +1018,65 @@ def _strip_detail_only_evidence(row: dict) -> None:
         estimate.pop("operating_return_evidence", None)
 
 
+# What dashboard.json carries: the fields the browser reads...
+_DISPLAYED_FIELDS = frozenset({
+    "cik", "ticker", "name", "sector", "industry", "exchange", "incorporation",
+    "graham_profile", "index_memberships", "listed",
+    "price", "price_asof", "price_session", "market_state", "market_state_asof",
+    "market_timezone", "price_source", "quote_refresh_warning",
+    "price_history_warning", "data_pending",
+    "currency", "quote_currency", "reporting_currency", "price_reporting_currency", "fx",
+    "shares", "ttm_eps", "ttm_basis", "ttm_revenue", "bvps", "ncavps", "tbvps",
+    "pe", "ptbv", "annual_eps", "annual_revenue", "annual_weighted_shares",
+    "current_assets", "current_liabilities", "long_term_debt", "short_term_debt",
+    "debt", "operating_lease_liability", "lease_adjusted_debt", "debt_to_equity",
+    "equity_awards", "awards_basis", "balance_sheet_date",
+    "dividend_yield", "dividend_yield_year", "annual_dividends_per_share",
+    "annual_dividends_paid", "price_stats", "prose_gaps",
+    "profitability", "operating_returns", "operating_returns_estimate",
+    "return_quality_assumption", "owner_earnings", "annual_ratios",
+    "management_holdings",
+})
+# ...and the evidence `make audit` and `make verify-coverage` check those
+# displayed figures against, read from the same shipped payload.
+_VERIFIED_EVIDENCE_FIELDS = frozenset({
+    "sources", "total_assets", "total_liabilities", "goodwill", "intangibles",
+    "preferred_stock", "noncontrolling_interest", "temporary_equity", "total_debt",
+    "options", "rsus", "lease_cost", "asset_quality", "receipt", "cover_shares",
+    "annual_net_income", "annual_gross_profit", "annual_operating_income",
+    "dividend_sources",
+})
+# The company route re-prices the ratio history on the shipped split basis.
+SHIPPED_FIELDS = _DISPLAYED_FIELDS | _VERIFIED_EVIDENCE_FIELDS | {"price_history_basis"}
+_SHIPPED_PRICE_STATS = frozenset({
+    "high_52w", "average_3y", "pct_below_52w_high", "pct_above_52w_low",
+    "pct_below_3y_high", "pct_vs_3y_average", "price_to_3y_median",
+})
+
+
+def ship_row(row: dict) -> dict:
+    """Reduce one priced, enriched row to what dashboard.json ships, in place.
+
+    Export and the regression harness both call this, so they compare the same
+    shape. Engine-only inputs (filing events, staleness dates, share-basis
+    conflicts) have been read by then and stay in the stored snapshot."""
+    _strip_detail_only_evidence(row)
+    for key in [key for key in row if key not in SHIPPED_FIELDS]:
+        del row[key]
+    if isinstance(row.get("price_stats"), dict):
+        row["price_stats"] = {key: value for key, value in row["price_stats"].items()
+                              if key in _SHIPPED_PRICE_STATS}
+    holdings = row.get("management_holdings")
+    if isinstance(holdings, dict):
+        holdings.pop("percent_withheld", None)
+        holdings.pop("source", None)
+        for person in (*(holdings.get("people") or ()),
+                       *(holdings.get("possibly_former") or ())):
+            if isinstance(person, dict):
+                person.pop("last_filed", None)
+    return row
+
+
 def _owner_earnings_row(snap) -> dict | None:
     """Serialize owner-earnings evidence without inventing maintenance capex.
 
@@ -1135,9 +1175,9 @@ def _owner_earnings_row(snap) -> dict | None:
         cell = {
             # Compatibility names are retained while the clearer display names
             # keep consumers from treating either proxy as definitive owner earnings.
-            "all_capex_floor": float(item.all_capex_floor.value),
+            "all_capex_floor": fact_value(item.all_capex_floor),
             "maintenance_estimate": float(item.maintenance_estimate.value),
-            "earnings_after_total_capex": float(item.all_capex_floor.value),
+            "earnings_after_total_capex": fact_value(item.all_capex_floor),
             "reported_earnings_assumption": float(item.maintenance_estimate.value),
             "free_cash_flow": fact_value(item.free_cash_flow),
             "free_cash_flow_after_stock_compensation": fact_value(
@@ -1334,8 +1374,8 @@ def _owner_earnings_row(snap) -> dict | None:
 def _ncavps(snap) -> float | None:
     """Net current asset value per share — Graham's most conservative yardstick:
     current assets less every liability, ignoring fixed assets entirely, divided by
-    shares. Distinct from the net current assets in criterion 3, which subtracts
-    only current liabilities."""
+    shares. Distinct from working capital, which subtracts only current
+    liabilities."""
     need = (snap.current_assets, snap.total_liabilities, snap.shares_outstanding)
     if any(f is None for f in need) or snap.shares_outstanding.value <= 0:
         return None
@@ -1349,8 +1389,8 @@ def _ncavps(snap) -> float | None:
 
 
 def _bvps(snap) -> float | None:
-    """Plain book value per share — intangibles included, unlike criterion 7's
-    tangible variant, because chapter 13's P/B and earnings-on-book use the full
+    """Plain book value per share — intangibles included, unlike the tangible
+    variant behind P/TBV, because chapter 13's P/B and earnings-on-book use the full
     equity. Preferred and minority interest are deducted the same way _tbvps does."""
     need = (snap.total_assets, snap.total_liabilities, snap.shares_outstanding)
     if any(f is None for f in need) or snap.shares_outstanding.value <= 0:
@@ -1518,6 +1558,8 @@ def metadata(conn, progress=_print_progress) -> None:
                 ticker=tickers[0] if tickers else None,
                 name=d.get("name") or None,
             )
+            store.set_incorporation(conn, cik, d.get("stateOfIncorporation"),
+                                    d.get("stateOfIncorporationDescription"))
             filings = d.get("filings") or {}
             first = [f["filingFrom"] for f in (filings.get("files") or []) if f.get("filingFrom")]
             recent_dates = (filings.get("recent") or {}).get("filingDate") or []
@@ -1538,7 +1580,7 @@ def _dera_tags() -> tuple[frozenset[str], frozenset[str]]:
     can never drift apart."""
     per_share = frozenset(
         normalize.EPS_TAGS + normalize.EPS_BASIC_TAGS + (normalize.EPS_CONTINUING_TAG,)
-        + tuple(tag for tag, unit in normalize.DIVIDEND_TAGS if "USD/shares" in unit)
+        + normalize.DIVIDEND_PER_SHARE_TAGS
         + tuple(normalize.IFRS_PER_SHARE_TAGS)
     )
     wanted = frozenset(
@@ -1547,7 +1589,7 @@ def _dera_tags() -> tuple[frozenset[str], frozenset[str]]:
         + normalize.NET_INCOME_TAGS + normalize.REVENUE_TAGS
         + normalize.OPERATING_INCOME_TAGS + normalize.PRETAX_TAGS
         + normalize.DA_EXTENSION_TAGS
-        + tuple(tag for tag, _ in normalize.DIVIDEND_TAGS)
+        + normalize.DIVIDEND_PER_SHARE_TAGS + normalize.DIVIDENDS_PAID_TAGS
         + tuple(normalize.IFRS_SOURCE_TAGS)
         + ("Assets", "Liabilities", "AssetsCurrent", "LiabilitiesCurrent",
            "CommonStockSharesOutstanding", "EntityCommonStockSharesOutstanding",
@@ -1623,73 +1665,6 @@ def listing_age(conn, progress=_print_progress) -> None:
     progress("done", len(todo), len(todo))
 
 
-def material_events(submissions: dict) -> tuple[list[dict], str | None]:
-    """Material 8-K items in a submissions index, and the oldest filing it shows.
-
-    Which items count is `profiles.EVENT_ITEMS`, beside the notes they become —
-    an item is stored only where something is prepared to say what it means.
-
-    The index holds the filer's most recent thousand filings. For nearly every
-    company that is its whole history, but a prolific one buries years under
-    Form 4s — Wells Fargo's thousand reach back fourteen months — so the scan
-    reports the date it could see back to. A window is only claimable when the
-    data covers it.
-    """
-    recent = (submissions.get("filings") or {}).get("recent") or {}
-    dates = recent.get("filingDate") or []
-    events = []
-    for form, filed, codes, accn in zip(recent.get("form") or [], dates,
-                                        recent.get("items") or [],
-                                        recent.get("accessionNumber") or []):
-        if not form.startswith("8-K"):
-            continue
-        for item in (codes or "").split(","):
-            if (item := item.strip()) in profiles.EVENT_ITEMS:
-                events.append({"filed": filed, "item": item, "accn": accn})
-    return events, min(dates) if dates else None
-
-
-def events(conn, progress=_print_progress) -> None:
-    """What each company's own filing index says happened to it.
-
-    Restatements, bankruptcy, delisting notices, accelerated debt and auditor
-    changes are reported as 8-K item numbers, which makes them the only company
-    events readable without opening a document. XBRL cannot express any of them:
-    a withdrawn financial statement is a statement about facts, not a fact.
-    """
-    edgar = EdgarClient()
-    store.migrate(conn)
-    ciks = store.dashboard_ciks(conn)
-    progress(f"scanning filing indexes for {len(ciks)} companies", 0, len(ciks))
-
-    def scan(cik: str):
-        """Fetch and read one index inside the worker: an index is megabytes and
-        what it yields is a handful of dates, so only the dates travel back."""
-        try:
-            d = edgar.submissions(cik)
-            return (cik, *material_events(d), d.get("stateOfIncorporation"),
-                    d.get("stateOfIncorporationDescription"))
-        except Exception:  # one unreadable index must not stop a 6,000-company scan
-            return cik, None, None, None, None
-
-    found = done = 0
-    # the SEC's ten-per-second cap is enforced inside the client, so a small pool
-    # spends the wait on network latency instead of adding to it
-    with ThreadPoolExecutor(max_workers=8) as pool:
-        for cik, seen, scanned_from, inc, inc_name in pool.map(scan, ciks):
-            done += 1
-            if seen is None:
-                continue
-            store.set_events(conn, cik, seen, scanned_from)
-            store.set_incorporation(conn, cik, inc, inc_name)
-            found += len(seen)
-            if done % 200 == 0:
-                conn.commit()
-                progress(f"scanning filing indexes — {found} events", done, len(ciks))
-    conn.commit()
-    progress("done", len(ciks), len(ciks))
-
-
 def insiders(conn, progress=_print_progress) -> None:
     """Current management holdings for every company (P-18).
 
@@ -1706,7 +1681,12 @@ def insiders(conn, progress=_print_progress) -> None:
         insider_data.fold(insider_data.download(quarter, url, edgar.cache_dir, edgar.user_agent),
                           issuers, latest)
         progress(f"insider filings through {quarter}", i, len(urls))
-    us = insider_data.management(latest)
+    # the registered title of the class each company's ticker prices picks the
+    # share class its insiders' holdings are counted in
+    class_titles = {r["cik"]: r["title"] for r in conn.execute(
+        """SELECT c.cik, s.title FROM company c
+           JOIN security_cover s ON s.cik = c.cik AND s.symbol = c.ticker""")}
+    us = insider_data.management(latest, class_titles)
 
     japan = []
     for (cik,) in conn.execute("SELECT cik FROM company WHERE cik GLOB 'E[0-9]*'").fetchall():
@@ -1897,7 +1877,7 @@ def cover_pages(conn, progress=_print_progress, *, foreign_only: bool = False,
         return cik, accn, [], identity
 
     done = ratios = 0
-    with ThreadPoolExecutor(max_workers=8) as pool:
+    with _cancellable(ThreadPoolExecutor(max_workers=8)) as pool:
         for cik, accn, found, identity in pool.map(read, todo):
             done += 1
             inc, inc_name, first_filed, last_filing = identity
@@ -1918,25 +1898,33 @@ def cover_pages(conn, progress=_print_progress, *, foreign_only: bool = False,
 
 
 def daily(conn, days: int = 7, progress=_print_progress) -> None:
-    """One ~1MB file per day names every company that filed. Refetch only those."""
+    """One ~1MB file per day names every company that filed. Refetch only those.
+
+    The scan resumes the day after the last index read; ``days`` sets only the
+    first scan's reach. A day is recorded as read only after its filers are
+    stored. A missing index (404) is a weekend, a holiday or a day not yet
+    published; any other failure stops the scan so the next run retries it."""
     edgar = EdgarClient()
     tickers = _index_tickers(conn, edgar)
     loader = evidence.EvidenceLoader(conn, edgar)
     end = store.today()
     last = store.get_state(conn, "last_daily_index")
-    start = max(end - timedelta(days=days),
-                (store.today() - timedelta(days=days)) if not last else
-                __import__("datetime").date.fromisoformat(last) + timedelta(days=1))
+    day = (date.fromisoformat(last) + timedelta(days=1) if last
+           else end - timedelta(days=days))
     filed: dict[str, str] = {}
-    day = start
     while day <= end:
         url = DAILY_INDEX_URL.format(year=day.year, qtr=(day.month - 1) // 3 + 1,
                                      ymd=day.strftime("%Y%m%d"))
         try:
             text = edgar._get_text(url)
-        except EdgarError:
+        except NoXbrlDataError:
             day += timedelta(days=1)
-            continue  # weekends and holidays have no index
+            continue
+        except EdgarError as exc:
+            progress(f"daily index for {day} could not be read ({exc}); "
+                     "the scan stops here and resumes from this day next run")
+            break
+        found: dict[str, str] = {}
         for line in text.splitlines():
             if not line.startswith(normalize.FINANCIAL_FORMS):
                 continue
@@ -1945,13 +1933,14 @@ def daily(conn, days: int = 7, progress=_print_progress) -> None:
                 continue
             cik_field = next((p.strip() for p in parts if p.strip().isdigit()), None)
             if cik_field:
-                filed[f"{int(cik_field):010d}"] = day.isoformat()
-        progress(f"scanning {day} — {len(filed)} filers found")
+                found[f"{int(cik_field):010d}"] = day.isoformat()
+        for cik, when in found.items():
+            store.upsert_company(conn, cik, *tickers.get(cik, (None, None)), last_filing=when)
         store.set_state(conn, "last_daily_index", day.isoformat())
+        conn.commit()
+        filed.update(found)
+        progress(f"scanned {day} — {len(filed)} filers found")
         day += timedelta(days=1)
-    for cik, when in filed.items():
-        store.upsert_company(conn, cik, *tickers.get(cik, (None, None)), last_filing=when)
-    conn.commit()
 
     pending = store.needs_refetch(conn)
     progress(f"{len(pending)} companies filed since last sync", 0, len(pending))
@@ -2085,24 +2074,70 @@ def _merge_edinet_facts(previous: dict | None, incoming: dict) -> dict:
     return out
 
 
+def _resolve_tse_listings(conn, listings: dict, progress) -> None:
+    """Japanese companies the current TSE list no longer names cannot be bought."""
+    gone = store.resolve_external_listings(
+        conn, "TSE", {f"{code}.T" for code in listings})
+    conn.commit()
+    if gone:
+        progress(f"{gone} Japanese companies are no longer on the TSE list")
+
+
 def _edinet_filings(client, start: date, end: date, listings: dict,
-                    only_code: str | None):
-    """Annual EDINET reports of currently TSE-listed companies, in filing order."""
-    if end < start:
-        raise ValueError("EDINET end date precedes start date")
-    day = start
-    while day <= end:
-        for record in annual_filings(client.documents_on(day.isoformat())):
-            code = record.get("secCode") or ""
-            if len(code) != 5 or not code.endswith("0"):
-                continue
-            local_code = code[:-1]
-            if only_code is not None and local_code != only_code:
-                continue
-            listed = listings.get(local_code)
-            if listed is not None:
-                yield record, f"{local_code}.T", listed
-        day += timedelta(days=1)
+                    only_code: str | None, progress=_print_progress):
+    """Annual EDINET reports of currently TSE-listed companies, in filing order,
+    and every document EDINET lists as withdrawn."""
+    records, withdrawn, checked = edinet.annual_index(client, start, end)
+    progress(f"EDINET lists read through {checked}; {len(withdrawn)} withdrawn documents")
+    filings = []
+    for record in records:
+        code = record.get("secCode") or ""
+        if len(code) != 5 or not code.endswith("0"):
+            continue
+        local_code = code[:-1]
+        if only_code is not None and local_code != only_code:
+            continue
+        listed = listings.get(local_code)
+        if listed is not None:
+            filings.append((record, f"{local_code}.T", listed))
+    return filings, withdrawn
+
+
+def _purge_withdrawn_edinet(conn, cache: Path, withdrawn: set[str], progress) -> int:
+    """Remove withdrawn reports, and corrections of them, from stored bundles.
+
+    The company is marked for re-derive. A withdrawn correction leaves its year
+    empty: the original it replaced is restored only by `edinet-rebuild`."""
+    if not withdrawn:
+        return 0
+    purged = 0
+    for path in sorted(cache.glob("companyfacts_E*.json")):
+        bundle = json.loads(path.read_text())
+        adapter = bundle.get("_adapter") or {}
+        if adapter.get("kind") != EDINET_ADAPTER:
+            continue
+        dropped = [report for report in adapter.get("reports") or ()
+                   if report["document"] in withdrawn or report.get("corrects") in withdrawn]
+        if not dropped:
+            continue
+        gone = {report["document"] for report in dropped}
+        adapter["reports"] = [report for report in adapter["reports"]
+                              if report["document"] not in gone]
+        for tagdata in (bundle.get("facts") or {}).get("canonical", {}).values():
+            for unit, entries in tagdata.get("units", {}).items():
+                tagdata["units"][unit] = [entry for entry in entries
+                                          if entry.get("accn") not in gone]
+        temporary = path.with_suffix(".json.tmp")
+        temporary.write_text(json.dumps(bundle, separators=(",", ":")), encoding="utf-8")
+        temporary.replace(path)
+        store.mark_snapshot_dirty(conn, bundle["cik"], "EDINET report withdrawn")
+        purged += 1
+        progress(f"EDINET {bundle['cik']}: withdrawn {', '.join(sorted(gone))} removed"
+                 + ("; run edinet-rebuild to restore the report a withdrawn correction "
+                    "replaced" if any(report.get("corrects") and report["document"] in withdrawn
+                                      for report in dropped) else ""))
+    conn.commit()
+    return purged
 
 
 def _store_edinet(conn, cache: Path, ticker: str, listed: dict, bundle: dict,
@@ -2134,18 +2169,19 @@ def import_edinet(conn, start: date, end: date, *, client: EdinetClient | None =
     client = client or EdinetClient()
     listings = listings if listings is not None else jpx.fetch_listed_companies()
     cache = Path(cache_dir) if cache_dir is not None else EdgarClient().cache_dir
+    _resolve_tse_listings(conn, listings, progress)
+    filings, withdrawn = _edinet_filings(client, start, end, listings, only_code, progress)
+    _purge_withdrawn_edinet(conn, cache, withdrawn, progress)
     imported = 0
     skipped = 0
-    for record, ticker, listed in _edinet_filings(client, start, end, listings, only_code):
+    for record, ticker, listed in filings:
         document_id = record["docID"]
         archive_path = cache / "edinet" / f"{document_id}.zip"
-        if archive_path.exists():
-            archive = archive_path.read_bytes()
-        else:
-            archive = client.xbrl_archive(document_id)
         try:
+            archive = (archive_path.read_bytes() if archive_path.exists()
+                       else client.xbrl_archive(document_id))
             source = build_edinet_companyfacts(record, archive, ticker=ticker)
-        except ValueError as exc:
+        except (ValueError, EdinetError) as exc:
             skipped += 1
             progress(f"EDINET {document_id} skipped: {exc}")
             continue
@@ -2211,8 +2247,10 @@ def rebuild_edinet(conn, start: date, end: date, *, client: EdinetClient | None 
     client = client or EdinetClient()
     listings = listings if listings is not None else jpx.fetch_listed_companies()
     cache = Path(cache_dir) if cache_dir is not None else EdgarClient().cache_dir
+    _resolve_tse_listings(conn, listings, progress)
     companies: dict[str, list] = {}
-    for filing in _edinet_filings(client, start, end, listings, only_code):
+    filings, _ = _edinet_filings(client, start, end, listings, only_code, progress)
+    for filing in filings:
         companies.setdefault(filing[0]["edinetCode"], []).append(filing)
     tasks = [(filings, str(cache)) for filings in companies.values()]
     if workers > 1:
@@ -2239,7 +2277,7 @@ def rebuild_edinet(conn, start: date, end: date, *, client: EdinetClient | None 
                 progress("rebuilding EDINET companies", i, len(tasks))
     finally:
         if pool is not None:
-            pool.shutdown()
+            pool.shutdown(cancel_futures=True)
     progress(f"rebuilt {rebuilt} of {len(tasks)} EDINET companies")
     return rebuilt
 
@@ -2265,7 +2303,7 @@ def derive(conn, progress=_print_progress, *, all_snapshots: bool = False,
         ticker, receipt = loader.identity(cik, ticker)
         tasks.append((cik, ticker, receipt, str(edgar.cache_dir)))
 
-    with ProcessPoolExecutor(max_workers=max(1, workers)) as pool:
+    with _cancellable(ProcessPoolExecutor(max_workers=max(1, workers))) as pool:
         futures = [pool.submit(_derive_cached_worker, task) for task in tasks]
         for i, future in enumerate(as_completed(futures), 1):
             cik, result = future.result()
@@ -2278,18 +2316,6 @@ def derive(conn, progress=_print_progress, *, all_snapshots: bool = False,
     conn.commit()
     progress("done")
 
-_DORMANT_DAYS = 200   # a filer silent this long has stopped, not merely gone stale
-
-
-def _span(days: int) -> str:
-    """A gap in words. `days // 365` printed "1 years" for everything from 451 to
-    723 days, most of which are nearer two."""
-    if days < 545:
-        return f"{round(days / 30.4)} months"
-    years = days / 365
-    return f"{years:.1f} years" if years < 10 else f"{round(years)} years"
-
-
 def _too_stale(asof: str | None, price_asof: str | None) -> int | None:
     """Days between the fundamentals and the price, when that gap is too wide to value."""
     if not asof or not price_asof:
@@ -2298,143 +2324,82 @@ def _too_stale(asof: str | None, price_asof: str | None) -> int | None:
     return gap if gap > STALE_FOR_PRICING_DAYS else None
 
 
+_CENT = Decimal("0.01")
+
+
+def _multiple(price: Decimal, per_share) -> float | None:
+    """Price over a positive per-share figure, rounded half-even to cents for display."""
+    if per_share is None or per_share <= 0:
+        return None
+    return float((price / Decimal(str(per_share))).quantize(_CENT))
+
+
 def apply_price(row: dict, price: float | None) -> dict:
-    """Criteria 1 and 7 are the only price-dependent tests. Snapshots are stored
-    price-free (they change only when the company files), so the valuation
-    criteria are settled here — pure arithmetic over ttm_eps and tbvps, no I/O.
-    Portfolio execution snapshots mirror these two thresholds server-side; the
-    browser only displays settled criteria."""
+    """Price the stored, price-free snapshot: P/E and P/TBV are settled here,
+    once, at export. Pure arithmetic over ttm_eps and tbvps, no I/O."""
     # A symbol absent from SEC's current company/ticker mapping has no verified
     # security identity.  Yahoo may still return a stale quote, or may later reuse
     # the symbol for another issuer; neither may be joined to this CIK's filings.
-    # Rows without a `listed` key are direct/unit-test callers and retain the
-    # historical API contract.  Exported rows always carry the key.
+    # Rows without a `listed` key are direct/unit-test callers.  Exported rows
+    # always carry the key.
     if "listed" in row and row.get("listed") not in PRICEABLE_LISTINGS:
         price = None
         for field in ("price", "price_asof", "price_session", "market_state",
                       "market_timezone", "market_state_asof", "price_source"):
             row.pop(field, None)
-    crit = {c["n"]: c for c in row["criteria"]}
     valuation_price = _valuation_price(row, price)
     if (_quote_currency(row) != _reporting_currency(row)
             and valuation_price is not None):
         row["price_reporting_currency"] = float(valuation_price)
     else:
         row.pop("price_reporting_currency", None)
-    asset_quality = row.get("asset_quality") or {}
-    asset_quality.pop("market_cap_to_net_cash", None)
-    if (valuation_price is not None and row.get("shares") is not None
-            and asset_quality.get("net_cash") is not None
-            and asset_quality["net_cash"] > 0):
-        asset_quality["market_cap_to_net_cash"] = (
-            float(valuation_price) * row["shares"] / asset_quality["net_cash"])
-    if valuation_price is not None and not row.get("basis_conflict"):
-        eps, tbvps = row.get("ttm_eps"), row.get("tbvps")
-        # Snapshots are intentionally price-free.  Once export has supplied a
-        # live price, do not retain a stale "price quote" token in an otherwise
-        # incomplete tangible-book explanation.
-        for n in (1, 7):
-            note = crit[n].get("note")
-            if isinstance(note, str) and note.startswith("missing: "):
-                missing = [item.strip() for item in note.removeprefix("missing: ").split(",")]
-                missing = [item for item in missing if item != "price quote"]
-                crit[n]["note"] = "missing: " + ", ".join(missing) if missing else None
-        pa = row.get("price_asof")
-        # a dormant filer keeps its ticker; valuing today's price against its last
-        # figures from years ago produces a confident, meaningless number
-        stale_eps = _too_stale(row.get("earnings_asof"), pa)
-        stale_bs = _too_stale(row.get("balance_sheet_date"), pa)
-        if stale_eps:
-            # Whether the company stopped filing is a question the filing index
-            # answers, and the store already holds it: Brookfield filed a 10-Q nine
-            # days before this price and was being told it had gone quiet. Absent a
-            # filing date, the gap alone is stated and nothing is inferred from it.
-            filed = row.get("last_filing")
-            dormant = not filed or (date.fromisoformat(pa[:10])
-                                    - date.fromisoformat(filed[:10])).days > _DORMANT_DAYS
-            crit[1].update(status="INSUFFICIENT_DATA", value=None,
-                           note=f"newest earnings are {_span(stale_eps)} older than this price"
-                                + ("; the company appears to have stopped filing" if dormant
-                                   else f", though it filed on {filed[:10]} — the earnings "
-                                        "element it uses has gone stale, not the company"))
-            eps = None
-        if stale_bs:
-            crit[7].update(status="INSUFFICIENT_DATA", value=None,
-                           note=f"balance sheet is {_span(stale_bs)} older than this price")
-            tbvps = None
-        if eps is not None:
-            if eps <= 0:
-                crit[1].update(status="FAIL", value=None,
-                               note="TTM EPS non-positive; P/E undefined")
-            else:
-                price_d, eps_d = valuation_price, Decimal(str(eps))
-                pe = round(float(price_d) / eps, 2)  # display only
-                crit[1].update(status="PASS" if price_d < PE_MAX * eps_d else "FAIL",
-                               value=pe, note=None)
-        dps = row.get("recurring_dividend_per_share")
-        if dps is not None and crit[5]["status"] == "PASS":
-            pct = round(dps / float(valuation_price) * 100, 2)
-            # The engine refuses to publish a yield above par — it means the price
-            # and the payment describe different securities — and this pass used to
-            # publish it anyway, up to 2,240,506%.
-            if pct <= float(YIELD_IMPLAUSIBLE):
-                crit[5]["value"] = pct
-                # ...and the engine's own note is evidence, not decoration: appending
-                # keeps the aggregate-tag and unknown-payer disclosures it wrote.
-                source = ((row.get("sources") or {}).get("recurring_dividend_per_share") or {})
-                quarter = source.get("end")
-                currency = _reporting_currency(row)
-                amount = (f"${dps:,.2f}" if currency == "USD"
-                          else f"{dps:,.2f} {currency}")
-                paid = (f"{amount} per share annualized from the latest ordinary "
-                        "quarterly rate"
-                        + (f" reported for the quarter ended {quarter}" if quarter else "")
-                        + "; special dividends excluded")
-                trailing = row.get("dividend_per_share")
-                if trailing is not None and trailing != dps:
-                    trailing_amount = (f"${trailing:,.2f}" if currency == "USD"
-                                       else f"{trailing:,.2f} {currency}")
-                    paid += (f"; trailing cash was {trailing_amount} per share "
-                             "including any specials")
-                crit[5]["note"] = f"{crit[5]['note']}; {paid}" if crit[5].get("note") else paid
-            else:
-                crit[5]["value"] = None
-                crit[5]["note"] = ((crit[5].get("note") or "")
-                                   + f"; yield of {pct}% is not meaningful against this price").lstrip("; ")
-        elif crit[5]["status"] == "PASS":
-            missing = ("pays a dividend, but no reliable recurring rate is available "
-                       "from direct quarterly per-share filing facts")
-            crit[5]["value"] = None
-            crit[5]["note"] = (f"{crit[5]['note']}; {missing}"
-                               if crit[5].get("note") and missing not in crit[5]["note"]
-                               else crit[5].get("note") or missing)
-        if tbvps is not None:
-            if tbvps <= 0:
-                crit[7].update(status="FAIL", value=None, note="non-positive tangible book value")
-            else:
-                price_d, tbvps_d = valuation_price, Decimal(str(tbvps))
-                ptbv = round(float(price_d) / tbvps, 2)  # display only
-                crit[7].update(status="PASS" if price_d < PRICE_TO_TBV_MAX * tbvps_d else "FAIL",
-                               value=ptbv, note=None)
-    elif price is not None and _quote_currency(row) != _reporting_currency(row):
-        missing_fx = (f"{_quote_currency(row)} to {_reporting_currency(row)} "
-                      "exchange rate")
-        for number in (1, 7):
-            note = crit[number].get("note")
-            if isinstance(note, str) and note.startswith("missing: "):
-                items = [item.strip() for item in note.removeprefix("missing: ").split(",")]
-                items = [missing_fx if item == "price quote" else item for item in items]
-                crit[number]["note"] = "missing: " + ", ".join(dict.fromkeys(items))
-    statuses = {c["status"] for c in row["criteria"]}
-    row["n_pass"] = sum(1 for c in row["criteria"] if c["status"] == "PASS")
-    # a measured failure outranks an unknown: see _verdict in screens/enterprising
-    row["verdict"] = (
-        "FAIL" if "FAIL" in statuses
-        else "INDETERMINATE" if "INSUFFICIENT_DATA" in statuses
-        else "INDETERMINATE" if "NOT_APPLICABLE" in statuses
-        else "PASS"
-    )
+    row["pe"] = row["ptbv"] = row["dividend_yield"] = None
+    # the earnings and the share count describe different securities: neither
+    # per-share figure can be priced
+    if valuation_price is None or row.get("basis_conflict"):
+        return row
+    price_asof = row.get("price_asof")
+    # a dormant filer keeps its ticker; valuing today's price against its last
+    # figures from years ago produces a confident, meaningless number
+    if not _too_stale(row.get("earnings_asof"), price_asof):
+        row["pe"] = _multiple(valuation_price, row.get("ttm_eps"))
+    book_asof = row.get("tangible_book_asof") or row.get("balance_sheet_date")
+    if not row.get("tangible_book_withheld") and not _too_stale(book_asof, price_asof):
+        row["ptbv"] = _multiple(valuation_price, row.get("tbvps"))
+    dividend_source = ((row.get("dividend_sources") or {}).get("per_share") or {}).get(
+        str(row.get("dividend_yield_year")))
+    if not _too_stale((dividend_source or {}).get("end"), price_asof):
+        row["dividend_yield"] = _dividend_yield(row, valuation_price)
     return row
+
+
+def _dividend_years(snap) -> list[int]:
+    """The ten fiscal-year slots the yearly tables use, oldest first, ending at the
+    company's newest fiscal year."""
+    years = (set(snap.annual_net_income) | set(snap.annual_eps) | set(snap.annual_revenue)
+             | set(snap.annual_dividends_per_share) | set(snap.annual_dividends_paid))
+    if not years:
+        return []
+    newest = max(years)
+    return list(range(newest - 9, newest + 1))
+
+
+def _dividend_series(series: dict, years: list[int]) -> dict[str, float] | None:
+    return {str(y): float(series[y].value) for y in years if y in series} or None
+
+
+def _dividend_yield(row: dict, price: Decimal) -> float | None:
+    """Newest fiscal year's dividends per share over the price on the statement
+    basis, in per cent."""
+    year = row.get("dividend_yield_year")
+    dps = (row.get("annual_dividends_per_share") or {}).get(str(year)) if year else None
+    if dps is None or dps < 0 or not price:
+        return None
+    return round(float(Decimal(str(dps)) / price * 100), 4)
+
+
+def _iso(day) -> str | None:
+    return day.isoformat() if day else None
 
 
 def _newest(series: dict) -> object | None:
@@ -2442,95 +2407,176 @@ def _newest(series: dict) -> object | None:
     return series[max(series)] if series else None
 
 
-_HISTORY_COVERAGE_SLACK = 45
 _HISTORY_POINT_SLACK = 8
 _HISTORY_REVISION_TOLERANCE = Decimal("0.05")
-_SPLIT_EVENT_LOOKBACK = 7
+# Used only to read a series stored before its split basis was recorded: an
+# adjusted series stored this close to a split came from a refresh that had not
+# yet compared it with the filings.
+_LEGACY_SPLIT_LOOKBACK = 7
+
+
+def _close_to(actual: Decimal, expected: Decimal) -> bool:
+    return abs(actual / expected - 1) <= _HISTORY_REVISION_TOLERANCE
+
+
+def _positive_closes(closes) -> tuple:
+    return tuple((d, Decimal(str(value))) for d, value in closes
+                 if Decimal(str(value)).is_finite() and Decimal(str(value)) > 0)
+
+
+def _split_key(day, factor) -> tuple[str, str]:
+    day = day.isoformat() if hasattr(day, "isoformat") else str(day)
+    return day, format(Decimal(str(factor)).normalize(), "f")
+
+
+def _split_step(overlap, splits, i) -> Decimal | None:
+    """How far the stored and refreshed closes diverge across split ``i``.
+
+    The ratio of the two series just before the split, over the ratio just after
+    it, is that split's own contribution, whatever the other splits did."""
+    day = splits[i][0]
+    start = splits[i - 1][0] if i else date.min
+    end = splits[i + 1][0] if i + 1 < len(splits) else date.max
+    before = [new / old for d, old, new in overlap if start <= d < day]
+    after = [new / old for d, old, new in overlap if day <= d < end]
+    if not before:
+        return None
+    return median(before) / (median(after) if after else Decimal(1))
 
 
 def _validated_price_history(
-    old_fetched: datetime | None,
     old_closes,
+    old_basis: dict | None,
     new_closes,
     split_events=(),
-    per_share_restatement_factors=(),
-) -> tuple[tuple | None, str | None]:
-    """Accept a provider history only when revisions have an evidenced cause.
+    old_fetched: datetime | None = None,
+):
+    """Accept a provider history only when every revision has an evidenced cause.
 
-    Small candle corrections are harmless. A split can legitimately rescale every
-    pre-event close only after the filing-derived per-share history proves the same
-    factor. Until then, reconstruct contemporaneous closes: a split-adjusted price
-    divided by an unadjusted EPS or BVPS silently corrupts every historical multiple.
-    Unexplained rescaling and suddenly truncated coverage retain the stored series.
+    Returns ``(closes, applied, unreflected, warning)``. The returned closes are
+    always on the provider's split-adjusted basis, the basis of today's quote,
+    and ``applied`` names the splits that basis includes. ``unreflected`` are the
+    splits this refresh newly applied to stored closes: the filing-derived
+    per-share history may not reflect them yet. ``old_basis`` is the stored
+    series' record; ``None`` means it predates the record, and its basis is read
+    from the overlap instead. A rejected refresh returns ``closes=None``.
     """
-    new = tuple((d, Decimal(str(value))) for d, value in new_closes
-                if Decimal(str(value)).is_finite() and Decimal(str(value)) > 0)
+    new = _positive_closes(new_closes)
     if not new:
-        return None, "the provider returned no positive historical closes"
+        return None, None, (), "the provider returned no positive historical closes"
     if any(new[i][0] <= new[i - 1][0] for i in range(1, len(new))):
-        return None, "the provider returned duplicate or unordered history dates"
+        return None, None, (), "the provider returned duplicate or unordered history dates"
+    splits = sorted((d, Decimal(str(f))) for d, f in split_events
+                    if Decimal(str(f)).is_finite() and Decimal(str(f)) > 0)
 
-    old = tuple((d, Decimal(str(value))) for d, value in old_closes
-                if Decimal(str(value)).is_finite() and Decimal(str(value)) > 0)
+    old = _positive_closes(old_closes)
     if not old:
-        return new, None
-    if new[0][0] > old[0][0] + timedelta(days=_HISTORY_COVERAGE_SLACK):
-        return None, "the refreshed history lost its oldest coverage"
+        return new, tuple(splits), (), None
     if new[-1][0] < old[-1][0] - timedelta(days=14):
-        return None, "the refreshed history ends before the stored history"
-    if len(new) + _HISTORY_POINT_SLACK < len(old):
-        return None, "the refreshed history unexpectedly lost weekly observations"
-
+        return None, None, (), "the refreshed history ends before the stored history"
+    # The provider window rolls forward; older stored weeks are kept, not lost.
+    # Only weeks inside the refreshed span must still be present.
+    if len(new) + _HISTORY_POINT_SLACK < sum(1 for d, _ in old if d >= new[0][0]):
+        return None, None, (), "the refreshed history unexpectedly lost weekly observations"
     old_by_date = dict(old)
     overlap = [(d, old_by_date[d], value) for d, value in new if d in old_by_date]
     if len(old) >= 20 and len(overlap) < 8:
-        return None, "too few dates overlap the stored history to validate it"
+        return None, None, (), "too few dates overlap the stored history to validate it"
 
-    floor = ((old_fetched.date() - timedelta(days=_SPLIT_EVENT_LOOKBACK))
-             if old_fetched is not None else date.max)
-    recent_splits = [(d, Decimal(str(factor))) for d, factor in split_events
-                     if d >= floor and Decimal(str(factor)) > 0]
-    basis_factors = tuple(Decimal(str(factor)) for factor in per_share_restatement_factors
-                          if Decimal(str(factor)).is_finite()
-                          and Decimal(str(factor)) > 0)
+    stored_applied = ({tuple(key) for key in old_basis.get("applied", ())}
+                      if old_basis is not None else None)
+    legacy_floor = ((old_fetched.date() - timedelta(days=_LEGACY_SPLIT_LOOKBACK))
+                    if old_fetched is not None else date.max)
+    applied, moved, unreflected = [], [], []
+    for i, (day, factor) in enumerate(splits):
+        if stored_applied is not None and _split_key(day, factor) in stored_applied:
+            applied.append((day, factor))
+            continue
+        if not any(d < day for d, _ in old):
+            applied.append((day, factor))   # touches no stored close
+            continue
+        step = _split_step(overlap, splits, i)
+        if step is not None and _close_to(step, factor):
+            applied.append((day, factor))
+            moved.append((day, factor))
+        elif step is not None and _close_to(step, Decimal(1)):
+            if stored_applied is None:
+                # both series carry it; a legacy series stored adjusted right
+                # after the split was never compared with the filings
+                applied.append((day, factor))
+                if day >= legacy_floor:
+                    unreflected.append((day, factor))
+            # with a recorded basis: the provider has not applied it yet
+        elif stored_applied is None:
+            applied.append((day, factor))   # legacy, no evidence: stored reflects it
+        else:
+            applied.append((day, factor))   # recorded basis predates the split
+            moved.append((day, factor))
 
-    def expected_factor(day: date) -> Decimal:
-        expected = Decimal(1)
-        for split_day, factor in recent_splits:
+    def expected(day: date) -> Decimal:
+        factor = Decimal(1)
+        for split_day, split_factor in moved:
             if day < split_day:
-                expected *= factor
-        return expected
+                factor *= split_factor
+        return factor
 
-    def close_to(actual: Decimal, expected: Decimal) -> bool:
-        return abs(actual / expected - 1) <= _HISTORY_REVISION_TOLERANCE
-
-    def filing_proves(expected: Decimal) -> bool:
-        return any(close_to(factor, expected) for factor in basis_factors)
-
-    bad = 0
-    needs_contemporaneous_basis = False
-    for day, old_value, new_value in overlap:
-        expected = expected_factor(day)
-        actual = new_value / old_value
-        if close_to(actual, Decimal(1)):
-            if expected != 1 and not filing_proves(expected):
-                needs_contemporaneous_basis = True
-            continue
-        if expected != 1 and close_to(actual, expected):
-            if filing_proves(expected):
-                continue
-            needs_contemporaneous_basis = True
-            continue
-        bad += 1
+    bad = sum(1 for d, old_value, new_value in overlap
+              if not _close_to(new_value / old_value, expected(d)))
     if bad > max(2, len(overlap) // 20):
-        return None, "historical closes were rescaled without matching split evidence"
-    if needs_contemporaneous_basis:
-        contemporaneous = tuple(
-            (day, value / expected_factor(day)) for day, value in new)
-        return contemporaneous, (
-            "the provider declared a split that the filing-derived per-share history "
-            "does not yet reflect; contemporaneous historical closes remain in use")
-    return new, None
+        return None, None, (), "historical closes were rescaled without matching split evidence"
+    # Older stored weeks are restated onto the refreshed basis, never dropped:
+    # a tolerated bad candle says nothing about the weeks before the window.
+    older = tuple((d, value * expected(d)) for d, value in old if d < new[0][0])
+    return older + new, tuple(applied), tuple(moved) + tuple(unreflected), None
+
+
+def _per_share_reference(row: dict | None) -> dict:
+    """The filing-derived per-share figures a split must later be seen to restate."""
+    row = row or {}
+    return {
+        "annual_eps": dict(row.get("annual_eps") or {}),
+        "annual_ratios": {
+            year: {field: values.get(field) for field in ("bvps", "tbvps", "ncavps")}
+            for year, values in (row.get("annual_ratios") or {}).items()
+        },
+    }
+
+
+def _settle_split_basis(old_basis: dict | None, applied, unreflected,
+                        previous: dict | None, row: dict) -> dict:
+    """The price-basis record: applied splits, and those filings do not yet show.
+
+    A split leaves the pending list once the filing-derived per-share history is
+    seen to restate by its factor, against the figures recorded when the split
+    was first applied or between the previous export and this one."""
+    applied_keys = {_split_key(d, f) for d, f in applied}
+    recent = _per_share_restatement_factors(previous, row)
+
+    def proved(factor: str, extra=()) -> bool:
+        return any(_close_to(seen, Decimal(factor)) for seen in (*recent, *extra))
+
+    pending = []
+    for entry in (old_basis or {}).get("pending", ()):
+        if (entry["day"], entry["factor"]) not in applied_keys:
+            continue
+        if proved(entry["factor"],
+                  _per_share_restatement_factors(entry.get("reference"), row)):
+            continue
+        pending.append(entry)
+    known = {(entry["day"], entry["factor"]) for entry in pending}
+    for day, factor in unreflected:
+        key = _split_key(day, factor)
+        if key in known or proved(key[1]):
+            continue
+        pending.append({"day": key[0], "factor": key[1],
+                        "reference": _per_share_reference(previous or row)})
+    return {"applied": sorted(list(key) for key in applied_keys), "pending": pending}
+
+
+def _pending_splits(basis: dict | None) -> list:
+    """Payload form of the splits historical multiples must undo."""
+    return [[entry["day"], float(entry["factor"])]
+            for entry in (basis or {}).get("pending", ())]
 
 
 def _per_share_restatement_factors(previous: dict | None, row: dict) -> tuple[Decimal, ...]:
@@ -2600,7 +2646,20 @@ def _price_the_ratio_history(row: dict, closes, fx_closes=()) -> None:
     if not ratios or not closes:
         return
     vintage = row.get("ttm_eps_vintage") or {}
-    by_date = sorted((d.isoformat() if hasattr(d, "isoformat") else str(d), c) for d, c in closes)
+    # Closes are stored split-adjusted. A split the filings do not yet show is
+    # undone, so price and per-share figures stay on one basis.
+    pending = (row.get("price_history_basis") or {}).get("pending_splits") or ()
+
+    def contemporaneous(day: str, close) -> float:
+        for split_day, factor in pending:
+            if day < split_day:
+                close = float(close) / float(factor)
+        return close
+
+    by_date = sorted(
+        (iso, contemporaneous(iso, c))
+        for iso, c in ((d.isoformat() if hasattr(d, "isoformat") else str(d), c)
+                       for d, c in closes))
     cross_currency = _quote_currency(row) != _reporting_currency(row)
     fx_by_date = sorted(
         (day.isoformat() if hasattr(day, "isoformat") else str(day), rate)
@@ -2629,76 +2688,24 @@ def _price_the_ratio_history(row: dict, closes, fx_closes=()) -> None:
         eps = vintage.get(cutoff)
         if eps and eps > 0:
             values["pe"] = round(price / float(eps), 2)
-        for key, book in (("pb", "bvps"), ("ptbv", "tbvps"), ("pncav", "ncavps")):
+        for key, book in (("pb", "bvps"), ("ptbv", "tbvps"), ("pncav", "ncavps"), ("ps", "sps")):
             if values.get(book, 0) > 0:
                 values[key] = round(price / values[book], 2)
 
 
 def _price_stats_row(row: dict, closes) -> dict | None:
-    """Where the price sits in its own five-year history. Never a criterion."""
-    warning = (row.get("price_history_warning") or {}).get("note", "")
-    if ("filing-derived per-share history does not yet reflect" in warning
-            or not closes or not row.get("price")):
+    """Where the price sits in its own five-year history. Never a criterion.
+
+    The stored closes are on today's split-adjusted basis unless their basis is
+    unknown: a series stored before the basis was recorded and since flagged."""
+    basis = row.get("price_history_basis") or {}
+    if basis.get("known") is False or not closes or not row.get("price"):
         return None
     series = tuple((d, Decimal(str(c))) for d, c in closes)
     stats = pricestats.compute(series, Decimal(str(row["price"])))
     if stats is None:
         return None
     return {k: float(v) if isinstance(v, Decimal) else v for k, v in stats.items()}
-
-
-_PEER_MINIMUM = 5           # fewer than this and the median describes nothing
-_EFFICIENCY_GAP = 0.66      # a margin this far under the peer median is worth stating
-
-
-def _mark_peer_efficiency(rows: list[dict]) -> None:
-    """Operating margin against the median of the company's own industry.
-
-    Graham's sixth Penn Central signal was that its operating ratio had long run
-    far worse than a comparable railroad's — the kind of gap that says the
-    business is weaker than its peers whatever the reported earnings say. It is
-    the one measure here that no single filing can produce, because it needs
-    every other filer in the industry, so it is computed at export.
-    """
-    margins: dict[str, list[float]] = {}
-    for row in rows:
-        margin = _operating_margin(row)
-        if margin is None:
-            continue
-        row["_margin"] = margin
-        industry = row.get("industry")
-        if industry:
-            margins.setdefault(industry, []).append(margin)
-    for row in rows:
-        margin = row.pop("_margin", None)
-        industry = row.get("industry")
-        peers = margins.get(industry or "", ())
-        if margin is None or len(peers) < _PEER_MINIMUM:
-            continue
-        ordered = sorted(peers)
-        mid = len(ordered) // 2
-        median = ordered[mid] if len(ordered) % 2 else (ordered[mid - 1] + ordered[mid]) / 2
-        row["peer_efficiency"] = {
-            "margin": round(margin * 100, 1),
-            "industry_median": round(median * 100, 1),
-            "peers": len(ordered),
-            # only a shortfall is worth a reader's attention, and only against a
-            # peer group that is itself profitable
-            "behind": bool(median > 0 and margin < median * _EFFICIENCY_GAP),
-        }
-
-
-def _operating_margin(row: dict) -> float | None:
-    """Latest fiscal year where the company reported both operating income and
-    revenue. Banks and insurers report no operating subtotal and get none."""
-    income = row.get("annual_operating_income") or {}
-    revenue = row.get("annual_revenue") or {}
-    shared = sorted(set(income) & set(revenue), reverse=True)
-    for year in shared[:1]:
-        sales = revenue[year]
-        if sales and sales > 0:
-            return income[year] / sales
-    return None
 
 
 def _mark_memberships(rows: list[dict], progress) -> None:
@@ -2781,6 +2788,41 @@ def _set_fx(row: dict, record: dict | None) -> None:
     }
 
 
+_FX_CACHE_MAX_AGE_DAYS = 7   # an older stored rate is not a current rate
+
+
+def _usable_cached_fx(record: dict | None, today: date | None = None) -> dict | None:
+    """A stored rate, when the provider fails, only while it is still current."""
+    if record is None:
+        return None
+    age = ((today or store.today()) - date.fromisoformat(record["asof"][:10])).days
+    return {**record, "cached": True} if age <= _FX_CACHE_MAX_AGE_DAYS else None
+
+
+def _attach_fx(row: dict, record: dict | None) -> None:
+    """Set the row's rate and the one warning that describes it."""
+    reporting = _reporting_currency(row)
+    row.pop("fx_warning", None)
+    if record is None:
+        # a retained quote may carry an older rate; without a current one the
+        # valuation is withheld, as the warning says
+        row.pop("fx", None)
+        row["fx_warning"] = {
+            "kind": "FX_UNAVAILABLE",
+            "note": (f"No USD to {reporting} exchange rate was available; "
+                     "accounting ratios remain usable, but price-based "
+                     "valuation is withheld"),
+        }
+        return
+    _set_fx(row, record)
+    if record.get("cached"):
+        row["fx_warning"] = {
+            "kind": "FX_CACHED",
+            "note": (f"The provider did not return a USD to {reporting} rate; the "
+                     f"stored rate as of {record['asof'][:10]} is used"),
+        }
+
+
 def _valuation_price(row: dict, price) -> Decimal | None:
     """Raw traded price restated into the monetary statement unit."""
     try:
@@ -2816,6 +2858,57 @@ def _retain_previous_quote(row: dict, previous: dict | None) -> bool:
     return True
 
 
+def _refresh_price_history(conn, row: dict, history, previous: dict | None):
+    """Validate one refreshed weekly history and store it with its split basis."""
+    cik = row["cik"]
+    old_fetched, old_closes = store.price_history_record(conn, cik)
+    old_basis = store.price_basis(conn, cik)
+    closes, applied, unreflected, warning = _validated_price_history(
+        old_closes, old_basis, history.closes, history.splits, old_fetched)
+    basis = None
+    if closes:
+        basis = _settle_split_basis(old_basis, applied, unreflected, previous, row)
+        store.set_price_history(conn, cik, closes)
+    elif old_basis is not None:
+        # the stored series stands, but filings may since have shown its splits
+        basis = _settle_split_basis(
+            old_basis, old_basis.get("applied", ()), (), previous, row)
+    if basis is not None:
+        store.set_price_basis(conn, cik, basis)
+    if warning is not None:
+        row["price_history_warning"] = {
+            "kind": "HISTORY_REJECTED",
+            "note": warning + "; the previously validated history remains in use",
+        }
+    elif basis and basis["pending"]:
+        row["price_history_warning"] = {
+            "kind": "SPLIT_NOT_IN_FILINGS",
+            "note": ("the provider declared a split that the filing-derived per-share "
+                     "history does not yet reflect; historical multiples use "
+                     "contemporaneous closes"),
+        }
+    return closes
+
+
+def _attach_price_basis(conn, row: dict, closes, previous: dict | None) -> None:
+    """State the split basis of the closes the payload is built from.
+
+    A series stored before its basis was recorded is on today's adjusted basis
+    unless the export that last stored it raised a history warning; that one
+    stays unknown, with its statistics withheld, until a full refresh reads its
+    basis from the overlap."""
+    if not closes:
+        row.pop("price_history_basis", None)
+        return
+    basis = store.price_basis(conn, row["cik"])
+    if basis is not None:
+        row["price_history_basis"] = {"known": True, "pending_splits": _pending_splits(basis)}
+    elif (previous or {}).get("price_history_warning"):
+        row["price_history_basis"] = {"known": False, "pending_splits": []}
+    else:
+        row["price_history_basis"] = {"known": True, "pending_splits": []}
+
+
 def export(conn, with_prices: bool = True, progress=_print_progress,
            *, quote_only: bool = False) -> None:
     """Write the whole universe as one JSON file — the UI fetches it once.
@@ -2844,7 +2937,7 @@ def export(conn, with_prices: bool = True, progress=_print_progress,
         # Calls are independent. Hourly refreshes ask only for the one-day chart;
         # full exports also replace the five-year weekly history.
         try:
-            with ThreadPoolExecutor(max_workers=12) as pool:
+            with _cancellable(ThreadPoolExecutor(max_workers=12)) as pool:
                 fetch = prices.quote if quote_only else prices.history
 
                 def fetch_row(row):
@@ -2910,22 +3003,12 @@ def export(conn, with_prices: bool = True, progress=_print_progress,
                             "closes": list(history.closes),
                         }
                     else:
-                        cached = store.fx_history(conn, "USD", currency)
+                        cached = _usable_cached_fx(store.fx_history(conn, "USD", currency))
                         if cached is not None:
                             fx_records[currency] = cached
                 for row in rows:
-                    reporting = _reporting_currency(row)
-                    if reporting == "USD":
-                        continue
-                    record = fx_records.get(reporting)
-                    _set_fx(row, record)
-                    if record is None:
-                        row["fx_warning"] = {
-                            "kind": "FX_UNAVAILABLE",
-                            "note": (f"No USD to {reporting} exchange rate was available; "
-                                     "accounting ratios remain usable, but price-based "
-                                     "valuation is withheld"),
-                        }
+                    if _reporting_currency(row) != "USD":
+                        _attach_fx(row, fx_records.get(_reporting_currency(row)))
         finally:
             prices.close()
         # the series is written once per company, so a later `derive` can rebuild
@@ -2935,19 +3018,8 @@ def export(conn, with_prices: bool = True, progress=_print_progress,
             history = row.pop("_history", None)
             closes = None
             if history is not None:
-                old_fetched, old_closes = store.price_history_record(conn, row["cik"])
-                closes, warning = _validated_price_history(
-                    old_fetched, old_closes, history.closes, history.splits,
-                    _per_share_restatement_factors(
-                        previous_rows.get(row["cik"]), row))
-                if warning is not None:
-                    row["price_history_warning"] = {
-                        "kind": "HISTORY_REJECTED",
-                        "note": (warning if closes else
-                                 warning + "; the previously validated history remains in use"),
-                    }
-                if closes:
-                    store.set_price_history(conn, row["cik"], closes)
+                closes = _refresh_price_history(
+                    conn, row, history, previous_rows.get(row["cik"]))
             elif quote_only:
                 prior = previous_rows.get(row["cik"], {})
                 if prior.get("price_history_warning"):
@@ -2956,6 +3028,8 @@ def export(conn, with_prices: bool = True, progress=_print_progress,
             closes_by_cik[row["cik"]] = [] if row.get("listed") not in PRICEABLE_LISTINGS else (
                 closes or store.price_history(conn, row["cik"])
             )
+            _attach_price_basis(conn, row, closes_by_cik[row["cik"]],
+                                previous_rows.get(row["cik"]))
             row["price_stats"] = _price_stats_row(row, closes_by_cik[row["cik"]])
         conn.commit()
     else:
@@ -2965,6 +3039,8 @@ def export(conn, with_prices: bool = True, progress=_print_progress,
             for r in rows
         }
         for row in rows:
+            _attach_price_basis(conn, row, closes_by_cik[row["cik"]],
+                                previous_rows.get(row["cik"]))
             row["price_stats"] = _price_stats_row(row, closes_by_cik[row["cik"]])
     DASHBOARD_JSON.parent.mkdir(parents=True, exist_ok=True)
     if with_prices and not quote_only:  # full refresh owns the changing index lists
@@ -2974,7 +3050,6 @@ def export(conn, with_prices: bool = True, progress=_print_progress,
             prior = previous_rows.get(row["cik"], {})
             if prior.get("index_memberships"):
                 row["index_memberships"] = prior["index_memberships"]
-    _mark_peer_efficiency(rows)
     for row in rows:
         row.update(profiles.enrich(row))
     for row in rows:
@@ -2984,21 +3059,22 @@ def export(conn, with_prices: bool = True, progress=_print_progress,
         _price_the_ratio_history(
             row, closes_by_cik.get(row["cik"]) or [],
             (fx_record or {}).get("closes") or [])
-    for row in rows:  # engine-internal series with no reader in the payload
-        row.pop("ttm_eps_vintage", None)
-        _strip_detail_only_evidence(row)
-        # the event scan is read by the notes above; the raw item codes would be
-        # a second, unrendered copy of what those notes already say
-        row.pop("filing_events", None)
-        row.pop("events_from", None)
-        row.pop("last_filing", None)   # read by apply_price, not by the panel
+    for row in rows:
+        ship_row(row)
     refreshed_at = store._now()
     payload = {"generated": refreshed_at, "engine_version": store.ENGINE_VERSION, "rows": rows}
     # Readers see either the complete old payload or the complete new one, never
     # a partially-written 35 MB JSON document during an hourly replacement.
-    temporary = DASHBOARD_JSON.with_suffix(".json.tmp")
-    temporary.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
-    temporary.replace(DASHBOARD_JSON)
+    # A unique name, so a concurrent export cannot write into this one's file.
+    handle, temporary = tempfile.mkstemp(
+        dir=DASHBOARD_JSON.parent, prefix=f"{DASHBOARD_JSON.stem}.", suffix=".json.tmp")
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as out:
+            out.write(json.dumps(payload, separators=(",", ":")))
+        os.replace(temporary, DASHBOARD_JSON)
+    except BaseException:
+        Path(temporary).unlink(missing_ok=True)
+        raise
     store.set_state(conn, "last_export", refreshed_at)
     if with_prices:
         store.set_state(conn, "last_quote_refresh", refreshed_at)
@@ -3019,7 +3095,7 @@ def quotes(conn, progress=_print_progress) -> None:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("command", choices=["bootstrap", "bulk", "metadata", "daily",
-                                        "derive", "export", "quotes", "listing-age", "events", "insiders",
+                                        "derive", "export", "quotes", "listing-age", "insiders",
                                         "cover", "dera", "ifrs-import", "edinet-import", "edinet-rebuild",
                                         "status"])
     ap.add_argument("--limit", type=int)
@@ -3049,8 +3125,6 @@ def main(argv=None) -> int:
         derive(conn, all_snapshots=args.all_snapshots)
     elif args.command == "listing-age":
         listing_age(conn)
-    elif args.command == "events":
-        events(conn)
     elif args.command == "insiders":
         insiders(conn)
     elif args.command == "cover":

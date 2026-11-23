@@ -32,26 +32,4 @@ export function epsEvidence(annual) {
   };
 }
 
-/** Net income is only an exception signal when it materially disagrees with EPS. */
-export function earningsQuality(annualEps, annualNetIncome) {
-  const eps = annualEps ?? {};
-  const income = annualNetIncome ?? {};
-  const years = Object.keys(eps).map(Number).filter((year) => Number.isFinite(year) && income[year] != null)
-    .sort((a, b) => a - b).slice(-5);
-  if (years.length < 3) return null;
-  const first = years[0], last = years.at(-1);
-  const epsMove = fractionalMove(eps[first], eps[last]);
-  const incomeMove = fractionalMove(income[first], income[last]);
-  if (epsMove == null || incomeMove == null) return null;
-  if (epsMove >= 0.15 && incomeMove <= -0.15)
-    return { label: "EPS ↑ · NI ↓", title: `EPS rose while net income fell from FY${first} to FY${last}; inspect share count and earnings quality.` };
-  if (epsMove <= -0.15 && incomeMove >= 0.15)
-    return { label: "EPS ↓ · NI ↑", title: `EPS fell while net income rose from FY${first} to FY${last}; inspect dilution and per-share economics.` };
-  return null;
-}
-
 function average(values) { return values.reduce((sum, value) => sum + value, 0) / values.length; }
-function fractionalMove(first, last) {
-  const base = Math.abs(first);
-  return base >= 0.05 ? (last - first) / base : null;
-}

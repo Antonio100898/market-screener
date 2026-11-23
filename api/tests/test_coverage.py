@@ -113,14 +113,6 @@ def test_latest_filing_detail_gaps_have_explicit_scope_rules():
     ):
         assert any(rx.search(tag) for rx, _ in coverage._OOS_COMPILED)
 
-    # These two are useful earnings-quality inputs, not registry exemptions.
-    chain_tags = coverage._read_chain_tags()
-    assert "OtherNonrecurringIncomeExpense" in chain_tags
-    assert "OtherNonrecurringExpense" in chain_tags
-    assert "SaleAndLeasebackTransactionGainLossNet" in chain_tags
-    assert "InducedConversionOfConvertibleDebtExpense" in chain_tags
-    assert "AmountRecognizedInIncomeDueToInflationaryAccounting" in chain_tags
-
 
 def test_identity_check_skips_continuing_operations_eps_against_total_income():
     def fact(value, tag):

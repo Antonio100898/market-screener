@@ -315,8 +315,11 @@ def test_long_term_debt_total_tag_not_double_counted_in_short_bucket():
     gaap["LongTermDebtCurrent"] = tagdata("USD", [inst("2026-03-31", 11e9, accn="q126")])
     gaap["CommercialPaper"] = tagdata("USD", [inst("2026-03-31", 2e9, accn="q126")])
     s = build(gaap)
-    assert float(s.long_term_debt.value) == 100e9  # includes current maturities already
-    assert float(s.short_term_debt.value) == 2e9  # only genuine short-term borrowings
+    # long = due after a year; short = everything due within a year; the total is
+    # the LongTermDebt rollup (current maturities inside) plus commercial paper
+    assert float(s.long_term_debt.value) == 89e9
+    assert float(s.short_term_debt.value) == 13e9
+    assert float(s.total_debt.value) == 102e9
 
 
 def test_foreign_statement_sums_disjoint_borrowings_and_funding_notes_lx_style():
@@ -331,6 +334,7 @@ def test_foreign_statement_sums_disjoint_borrowings_and_funding_notes_lx_style()
     assert float(s.long_term_debt.value) == 202.572e6
     assert float(s.short_term_debt.value) == 10e6
     assert len(s.long_term_debt.provenance.components) == 2
+    assert float(s.total_debt.value) == 212.572e6
 
 
 def test_foreign_combined_debt_total_does_not_absorb_its_note_component_pmec_style():
@@ -342,8 +346,10 @@ def test_foreign_combined_debt_total_does_not_absorb_its_note_component_pmec_sty
     gaap["LongTermDebtCurrent"] = tagdata("USD", [
         inst("2025-12-31", 8.481e6, form="20-F", accn="f25", filed="2026-04-29")])
     s = build(gaap)
-    assert float(s.long_term_debt.value) == 12.812e6
-    assert s.short_term_debt is None
+    # the 12.812M combined line holds 8.481M due within a year
+    assert float(s.long_term_debt.value) == 4.331e6
+    assert float(s.short_term_debt.value) == 8.481e6
+    assert float(s.total_debt.value) == 12.812e6
 
 
 def test_nci_extracted_when_liabilities_are_direct():
@@ -650,8 +656,6 @@ def test_explicit_absent_debt_opt_in_reaches_owner_capital_and_dashboard_fields(
     assert row["debt"] == row["total_debt"] == 0
     assert row["long_term_debt"] == row["short_term_debt"] == 0
     assert row["debt_to_equity"] == 0
-    assert {criterion["n"]: criterion for criterion in row["criteria"]}[3]["note"].startswith(
-        "assumed 0")
 
 
 def test_explicit_short_debt_zero_keeps_filed_long_debt_in_combined_ratio():
@@ -679,9 +683,6 @@ def test_explicit_short_debt_zero_keeps_filed_long_debt_in_combined_ratio():
     assert row["short_term_debt"] == 0
     assert row["total_debt"] is None  # no filing-backed rollup was invented
     assert row["debt_to_equity"] == pytest.approx(25 / 600, abs=0.0001)
-    criterion = {item["n"]: item for item in row["criteria"]}[3]
-    assert criterion["status"] in {"PASS", "FAIL"}
-    assert "assumed 0 for short-term debt" in criterion["note"]
 
 
 def test_operating_capital_reads_current_debt_even_when_long_debt_includes_it():
@@ -2298,8 +2299,9 @@ def test_proved_table_scale_is_repaired_before_split_rebasing():
     snapshot = build(gaap)
     year = snapshot.owner_earnings.annual[2018]
 
-    assert snapshot.annual_share_counts[2018].value == Decimal("46921000")
+    assert snapshot.annual_share_counts[2018].value == Decimal("93842000")
     assert "scaled 1000x" in snapshot.annual_share_counts[2018].provenance.concept
+    assert "later split" in snapshot.annual_share_counts[2018].provenance.concept
     assert year.diluted_shares.value == Decimal("93842000")
     assert round(float(year.maintenance_estimate_per_share.value), 6) == round(100e6 / 93842000, 6)
     assert "later split" in year.diluted_shares.provenance.concept
@@ -2485,11 +2487,15 @@ def test_at_one_date_the_larger_debt_figure_is_the_whole_one():
     gaap["LongTermDebtNoncurrent"] = tagdata("USD", [inst("2026-03-31", 30e9, accn="q126")])
     gaap["LongTermDebt"] = tagdata("USD", [inst("2026-03-31", 33e9, accn="q126")])
     s = build(gaap)
-    assert float(s.long_term_debt.value) == 33e9
-    # ...and the plain tag's own current twin must not be counted a second time
-    assert "LongTermDebtCurrent" not in (
-        s.short_term_debt.provenance.tag if s.short_term_debt else "")
-    assert s.long_term_debt.provenance.tag == "us-gaap:LongTermDebt"
+    # the noncurrent line is what is due after a year; the rollup is the total
+    assert float(s.long_term_debt.value) == 30e9
+    assert float(s.total_debt.value) == 33e9
+    # a noncurrent "line" under half of the rollup is a note fragment
+    gaap["LongTermDebtNoncurrent"] = tagdata("USD", [inst("2026-03-31", 5.411e6, accn="q126")])
+    gaap["LongTermDebt"] = tagdata("USD", [inst("2026-03-31", 526.016e6, accn="q126")])
+    s = build(gaap)
+    assert float(s.total_debt.value) == 526.016e6
+    assert s.long_term_debt.value != Decimal("5411000")
 
 
 def test_parent_only_liabilities_derivation_skips_nci():
@@ -2518,7 +2524,9 @@ def test_stale_debt_rollup_loses_to_fresher_parts():
     gaap["DebtAndCapitalLeaseObligations"] = tagdata("USD", [inst("2025-09-30", 947e3, accn="q325", filed="2025-11-05")])
     gaap["LongTermDebt"] = tagdata("USD", [inst("2025-12-31", 180.9e6, form="10-K", accn="k25", filed="2026-02-15")])
     s = build(gaap)
-    assert s.total_debt is None
+    # the stale rollup is dropped; the fresh LongTermDebt rollup is the total
+    assert float(s.total_debt.value) == 180.9e6
+    assert s.total_debt.provenance.tag == "us-gaap:LongTermDebt"
     assert float(s.long_term_debt.value) == 180.9e6
 
     # counterexample: rollup at the same period end as the parts is kept
@@ -2553,9 +2561,10 @@ def test_notes_plus_loans_summed_realty_income_style():
     gaap["ConvertibleNotesPayable"] = tagdata("USD", [inst("2026-03-31", 5e9, accn="q126")])
     gaap["LongTermDebtCurrent"] = tagdata("USD", [inst("2026-03-31", 1e9, accn="q126")])
     s = build(gaap)
-    assert float(s.long_term_debt.value) == 25091.6e6 + 2760.4e6
-    # notes totals include the current portion: the ltd_current slot is suppressed
-    assert s.short_term_debt is None
+    # notes totals include their current portion: it moves to the short bucket
+    assert float(s.long_term_debt.value) == 25091.6e6 + 2760.4e6 - 1e9
+    assert float(s.short_term_debt.value) == 1e9
+    assert float(s.total_debt.value) == 25091.6e6 + 2760.4e6
 
 
 def test_notes_and_loans_parent_rollup_wins_over_the_pair():
@@ -2599,8 +2608,10 @@ def test_combined_finance_lease_tag_suppresses_its_current_twin_boeing_style():
     gaap["FinanceLeaseLiabilityCurrent"] = tagdata("USD", [inst("2026-03-31", 40e6, accn="q126")])
     gaap["LongTermDebtCurrent"] = tagdata("USD", [inst("2026-03-31", 5e9, accn="q126")])
     s = build(gaap)
-    assert float(s.long_term_debt.value) == 30e9 + 111e6
-    assert float(s.short_term_debt.value) == 5e9  # lease current NOT double counted
+    # the 40M current lease part counts once, in the short bucket
+    assert float(s.long_term_debt.value) == 30e9 + 71e6
+    assert float(s.short_term_debt.value) == 5e9 + 40e6
+    assert float(s.total_debt.value) == 35e9 + 111e6
 
 
 def test_noncurrent_lease_tag_still_lets_the_current_lease_count():
@@ -2926,25 +2937,6 @@ def test_liquidation_preference_is_the_last_resort_eikon_style():
     assert float(build(gaap).temporary_equity.value) == 1159.8e6
 
 
-def test_impairment_rollup_note_only_without_a_specific_line_gis_style():
-    base = dict(GAAP)
-    base["IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest"] = \
-        tagdata("USD", [dur("2026-01-01", "2026-03-31", 2e9, form="10-Q", accn="q126", filed="2026-05-05")])
-    gaap = dict(base)
-    gaap["GoodwillImpairmentLoss"] = tagdata("USD", [
-        dur("2026-01-01", "2026-03-31", 302.9e6, form="10-Q", accn="q126", filed="2026-05-05")])
-    gaap["GoodwillAndIntangibleAssetImpairment"] = tagdata("USD", [
-        dur("2026-01-01", "2026-03-31", 1750e6, form="10-Q", accn="q126", filed="2026-05-05")])
-    notes = [n["text"] for n in build(gaap).earnings_quality]
-    assert not any("rollup" in n or "Goodwill and intangible" in n for n in notes)
-
-    gaap = dict(base)
-    gaap["GoodwillAndIntangibleAssetImpairment"] = tagdata("USD", [
-        dur("2026-01-01", "2026-03-31", 1750e6, form="10-Q", accn="q126", filed="2026-05-05")])
-    notes = [n["text"] for n in build(gaap).earnings_quality]
-    assert any("goodwill and intangible impairment" in n.lower() for n in notes)
-
-
 def test_combined_debt_rollup_including_current_maturities_jpm_style():
     gaap = dict(GAAP)
     gaap["LongTermDebtAndCapitalLeaseObligationsIncludingCurrentMaturities"] = \
@@ -2968,9 +2960,10 @@ def test_combined_senior_notes_suppress_only_their_current_twin_syf_style():
     gaap["SeniorNotesCurrent"] = tagdata("USD", [inst("2026-03-31", 1e9, accn="q126")])
     gaap["OtherNotesPayableCurrent"] = tagdata("USD", [inst("2026-03-31", 200e6, accn="q126")])
     s = build(gaap)
-    assert float(s.long_term_debt.value) == 7.7e9
-    # senior-current inside the combined tag; other notes still count
-    assert float(s.short_term_debt.value) == 200e6
+    # the 1.0bn senior-current part of the combined tag is due within a year
+    assert float(s.long_term_debt.value) == 6.7e9
+    assert float(s.short_term_debt.value) == 1.2e9
+    assert float(s.total_debt.value) == 7.9e9
 
 
 def test_other_loans_payable_and_junior_subordinated_notes_and_warehouse():

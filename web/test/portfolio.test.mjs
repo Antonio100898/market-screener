@@ -3,33 +3,8 @@ import assert from "node:assert/strict";
 
 import {
   matchesPortfolio, matchesPortfolioAsset, openPortfolioCiks, portfolioHoldingCount,
-  reviewChanges,
+  prefillPrice,
 } from "../src/portfolio.js";
-
-
-test("a pre-trade quote cannot create a price-dependent exit-review signal", () => {
-  const position = {
-    quote_after_latest_trade: false,
-    criterion_changes: [
-      { n: 1, from: "PASS", to: "FAIL", price_dependent: true },
-      { n: 3, from: "PASS", to: "FAIL", price_dependent: false },
-    ],
-  };
-
-  assert.deepEqual(reviewChanges(position).map((change) => change.n), [3]);
-});
-
-
-test("a post-trade quote can create a price-dependent exit-review signal", () => {
-  const position = {
-    quote_after_latest_trade: true,
-    criterion_changes: [
-      { n: 1, from: "PASS", to: "FAIL", price_dependent: true },
-    ],
-  };
-
-  assert.deepEqual(reviewChanges(position).map((change) => change.n), [1]);
-});
 
 
 test("portfolio search matches ticker and company name case-insensitively", () => {
@@ -76,4 +51,13 @@ test("portfolio holding count includes stocks, bonds and crypto", () => {
     assets: { bonds: [{ id: 1 }, { id: 2 }], crypto: [{ id: 3 }] },
   }), 4);
   assert.equal(portfolioHoldingCount({ summary: { holdings: 7 } }), 7);
+});
+
+test("a fill price is pre-filled only from a quote in the ledger currency", () => {
+  assert.equal(prefillPrice({ price: 101.5 }, "USD"), "101.5", "US rows quote in USD");
+  assert.equal(prefillPrice({ price: 13.47, quote_currency: "USD", currency: "CNY" }, "USD"), "13.47");
+  assert.equal(prefillPrice({ price: 1300, quote_currency: "JPY", currency: "JPY" }, "USD"), "",
+    "a yen quote never becomes a dollar fill price");
+  assert.equal(prefillPrice({ price: null }, "USD"), "");
+  assert.equal(prefillPrice(null, "USD"), "");
 });

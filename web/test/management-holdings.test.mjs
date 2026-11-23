@@ -17,7 +17,7 @@ async function render(t, row) {
   return renderToStaticMarkup(React.createElement(Detail, {
     row: {
       ticker: "TEST", name: "Holdings fixture", cik: "0000000001",
-      criteria: [1, 2, 3, 4, 5, 7].map((n) => ({ n, status: "INSUFFICIENT_DATA", value: null })),
+      pe: null, ptbv: null,
       ...row,
     },
     onClose() {},
@@ -47,6 +47,6 @@ test("management holdings show unknown, a lower-bound total and possibly former 
 
 test("a company without any management filing shows unknown, not zero", async (t) => {
   const markup = await render(t, {});
-  assert.match(markup, /Unknown: no director or officer holding/);
+  assert.match(markup, /Management holdings<\/h3><p>Unknown<\/p>/);
   assert.doesNotMatch(markup, /Total: 0/);
 });

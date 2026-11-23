@@ -96,13 +96,6 @@ prose warning is useful context but is not a sufficient calculation guard. The
 interim export guard enforces this today; the persistent security model should
 make the rule structural rather than dependent on a `listed` field.
 
-## Next boundary: one evaluator
-
-Store a structured, price-free `FinancialSnapshot`. At API/export time, deserialize
-it and call `screens.enterprising.evaluate(snapshot, quote)`. Retire the duplicate
-criterion implementation in `sync.apply_price` only after payload-parity tests pin
-all notes, staleness decisions, strict boundaries, and verdict precedence.
-
 ## Next boundary: dependency-aware invalidation
 
 The current engine version is one global cache key. Any calculation change marks

@@ -9,16 +9,17 @@ result before claiming completion. Proposals, code, and tests do not authorize
 overriding them. Obtain an explicit owner decision for conflicts and record the
 approved change. Follow `AGENTS.md` for the full repository workflow and gates.
 
-Graham screening is an existing calculation set, not the product boundary.
+Owner decision 2026-11-23: Graham criteria tests removed; the product shows ratios
+and evidence only. Keep the UI as it is and remove code and payload fields it does not use.
 
-Screens every US-listed SEC filer against Graham's Enterprising Investor criteria
-(Intelligent Investor, ch. 15), from primary XBRL filings with per-figure provenance.
+Covers US-listed SEC filers and TSE-listed EDINET filers, from primary XBRL filings
+with per-figure provenance.
 
 ## Layout
 
 ```
 api/   Python. Layers: sources/ (EDGAR, Yahoo, index lists) -> normalize.py
-       (facts -> Snapshot) -> screens/ (criteria) -> api.py (FastAPI).
+       (facts -> Snapshot) -> sync.py (derive/export) -> api.py (FastAPI).
        store.py: SQLite at ~/.cache/graham-screener/screener.db; raw filings cached as files.
 web/   React SPA (Vite, no runtime deps beyond React). One fetch of dashboard.json,
        all filtering/sorting client-side.
@@ -26,26 +27,15 @@ web/   React SPA (Vite, no runtime deps beyond React). One fetch of dashboard.js
 
 ## Invariants — do not break
 
-- **Criteria are numbered 1, 2, 3, 4, 5, 7.** There is no 6 (Graham's growth test
-  is disclosed, never scored). Always look up by number (`byN`), never by position.
-- **Snapshots are stored price-free.** Criteria 1 and 7 are settled once, at
-  export, by `sync.apply_price()`. There is no client-side mirror: `web/src/screen.js`
-  reads the statuses the export already settled and never recomputes a criterion
-  from a price. Four documents claimed such a mirror existed until the audit of
-  2026-08-21; `priceToPass()` — "what price would clear the tests" — is the only
-  price arithmetic in the browser, and it is a different question. If a client-side
-  refresh is ever built, that is when the two-places rule starts to apply.
-- **Missing is never zero in evidence or Graham grades.** A figure with no evidence
-  stays INSUFFICIENT. Company detail defaults to the flagged
-  `?assume_absent_zero=true` view and can switch back to strict values. Return
+- **Snapshots are stored price-free.** P/E and P/TBV are settled once, at export,
+  by `sync.apply_price()`; `sync.ship_row()` is the one payload allowlist, used by
+  export, regress and the company route.
+- **Missing is never zero in evidence.** A figure with no evidence stays missing.
+  Company detail uses the `?assume_absent_zero=true` view. Return
   Quality prefers measured inputs and excludes returns without positive capital.
   Unreported debt may be assumed zero with disclosure; validated estimated
   ROIC/RONTA receive 75% credit. Missing inputs earn no scoring credit. Keep their
   weights and apply the missing-penalty rules in `product/personal-research.md`.
-  Neither view may alter a stored criterion or verdict.
-- **Grade precedence** (pinned by `web/test/grade.test.mjs`): definitive non-price
-  FAIL → BLOCKED, any uncomputable criterion → UNGRADEABLE, valuation-only fails →
-  NEAR-PASS/CLOSE. The engine verdict ranks a measured FAIL above INDETERMINATE.
 - **Ingest incrementally and reconcile source changes.** New filings, verified
   corrections, withdrawals, and changed source responses follow
   `product/shared-data.md`. An existing filing ID does not prove unchanged content.
@@ -56,7 +46,7 @@ web/   React SPA (Vite, no runtime deps beyond React). One fetch of dashboard.js
   `make derive-all` remains available for exhaustive cache maintenance.
 - **Stale facts are missing facts.** Instant facts >400 days older than the
   balance sheet are dropped; fundamentals >450 days older than the quote withhold
-  the price criteria.
+  P/E and P/TBV.
 - **Foreign forms require a coherent basis.** A current 20-F/40-F filer enters
   only when that annual filing carries a US-GAAP or standard IFRS balance sheet
   in one identifiable ISO currency and its current cover exactly matches the
@@ -70,14 +60,14 @@ web/   React SPA (Vite, no runtime deps beyond React). One fetch of dashboard.js
 
 ## Proving a change
 
-Unit tests pin synthetic fixtures; they cannot tell you what a change did to 5,892
-real companies. Two harnesses answer that, and both must be run after an engine
+Unit tests pin synthetic fixtures; they cannot tell you what a change did to
+every real company. Two harnesses answer that, and both must be run after an engine
 change — every defect this project has shipped was found by a one-off script, and
 several of those scripts were themselves wrong.
 
 ```sh
-make regress                   # every field of every row vs the shipped payload
-make audit                     # every displayed number vs the fact it names
+make regress ARGS=--all        # every field of every row vs the shipped payload (default: 600-row sample)
+make audit ARGS=--all          # every displayed number vs the fact it names (default: a spread)
 make audit-filings             # ...and vs the statement the company published
 ```
 

@@ -1,12 +1,3 @@
-/** PASS→FAIL changes that are meaningful after the position's latest trade. */
-export function reviewChanges(position) {
-  return (position.criterion_changes ?? []).filter((change) =>
-    change.from === "PASS" && change.to === "FAIL"
-      && (position.quote_after_latest_trade !== false || !change.price_dependent)
-  );
-}
-
-
 /** Portfolio search mirrors Research's phrase/word OR behavior. */
 export function matchesPortfolio(position, query) {
   const phrase = String(query ?? "").trim().toLowerCase();
@@ -44,4 +35,13 @@ export function openPortfolioCiks(portfolio) {
   return new Set((portfolio?.positions ?? [])
     .filter((position) => Number(position?.quantity) > 0 && position?.cik)
     .map((position) => position.cik));
+}
+
+
+/** A screen quote is a usable fill-price default only when it is already in the
+ * ledger currency; a yen quote must never pre-fill a USD field. */
+export function prefillPrice(row, baseCurrency) {
+  if (row?.price == null) return "";
+  const quote = row.quote_currency ?? row.currency ?? "USD";
+  return quote === baseCurrency ? row.price.toString() : "";
 }

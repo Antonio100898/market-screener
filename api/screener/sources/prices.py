@@ -48,7 +48,7 @@ class YahooPriceProvider:
             resp.raise_for_status()
             return resp.json()["chart"]["result"][0]
         except _BAD:
-            return None  # unavailable is the protocol's signal -> criteria 1/7 go INSUFFICIENT
+            return None  # unavailable is the protocol's signal -> P/E and P/TBV stay unknown
 
     @staticmethod
     def _periods(meta: dict) -> dict[str, tuple[int, int]]:
@@ -126,13 +126,14 @@ class YahooPriceProvider:
         return self._quote_from(result, expected_currency=expected_currency) if result else None
 
     def history(self, ticker: str, expected_currency: str = "USD") -> PriceHistory | None:
-        """Five years of weekly closes, and the live quote that comes with them.
+        """Ten years of weekly closes, and the live quote that comes with them.
 
-        Weekly history and an extended-hours quote use different intervals. The
-        second, small intraday request is necessary because a weekly bar contains
-        only regular-session closes.
+        Ten years prices every fiscal year end in the ratio history. Weekly
+        history and an extended-hours quote use different intervals. The second,
+        small intraday request is necessary because a weekly bar contains only
+        regular-session closes.
         """
-        result = self._chart(ticker, "5y", "1wk")
+        result = self._chart(ticker, "10y", "1wk")
         if not result:
             return None
         quote_result = self._chart(ticker, "1d", "5m", include_pre_post=True)

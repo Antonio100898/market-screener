@@ -10,21 +10,14 @@ import pytest
 from screener import store, sync
 from screener.models import PriceHistory, Quote
 from screener.sources.prices import YahooPriceProvider
-from screener.sync import (apply_price, material_events, _restate_historical_ratios,
+from screener.sync import (apply_price, _restate_historical_ratios,
                            _statement_source_namespace, _validated_price_history)
 
 from tests.helpers import build
 
 
-def row(ttm=5.0, tbvps=10.0, others="PASS"):
-    return {
-        "ttm_eps": ttm, "tbvps": tbvps,
-        "criteria": [
-            {"n": 1, "status": "INSUFFICIENT_DATA", "value": None, "note": "no price"},
-            *[{"n": n, "status": others, "value": None, "note": None} for n in (2, 3, 4, 5)],
-            {"n": 7, "status": "INSUFFICIENT_DATA", "value": None, "note": "no price"},
-        ],
-    }
+def row(ttm=5.0, tbvps=10.0):
+    return {"ttm_eps": ttm, "tbvps": tbvps}
 
 
 def test_receipt_rebases_historical_per_share_books_only():
@@ -36,9 +29,9 @@ def test_receipt_rebases_historical_per_share_books_only():
 
 
 def test_fractional_receipt_rebases_historical_books_too():
-    ratios = {2025: {"bvps": 4.0, "tbvps": 3.0, "ncavps": 1.0}}
+    ratios = {2025: {"bvps": 4.0, "tbvps": 3.0, "ncavps": 1.0, "sps": 2.0}}
     _restate_historical_ratios(ratios, Decimal("0.4"))
-    assert ratios[2025] == pytest.approx({"bvps": 1.6, "tbvps": 1.2, "ncavps": 0.4})
+    assert ratios[2025] == pytest.approx({"bvps": 1.6, "tbvps": 1.2, "ncavps": 0.4, "sps": 0.8})
 
 
 def test_statement_namespace_survives_a_withheld_ifrs_asset_total():
@@ -109,7 +102,7 @@ def test_return_quality_assumption_serializes_only_ranking_inputs_and_disclosure
     assert payload["debt_to_equity"] == 0.0
     assert payload["applied"] == ["cash", "debt", "intangibles"]
     assert payload["input_assumptions"]["debt_to_equity"] == ["debt"]
-    assert "do not change Graham criteria or verdicts" in payload["note"]
+    assert "Graham" not in payload["note"] and "criteria" not in payload["note"]
 
 
 @pytest.mark.parametrize("capital", [-20.397, 0, None, float("nan"), float("inf")])
@@ -192,80 +185,40 @@ def test_production_derivation_keeps_strict_row_and_attaches_assumed_quality(mon
     assert payload["return_quality_assumption"]["applied"] == ["debt", "intangibles"]
 
 
-def test_price_settles_valuation_criteria():
-    r = apply_price(row(ttm=5.0, tbvps=10.0), price=40.0)  # P/E 8, P/TBV 4
-    c = {x["n"]: x for x in r["criteria"]}
-    assert c[1]["status"] == "PASS" and c[1]["value"] == 8.0
-    assert c[7]["status"] == "FAIL" and c[7]["value"] == 4.0
-    assert r["verdict"] == "FAIL"
+def test_price_settles_pe_and_ptbv():
+    r = apply_price(row(ttm=5.0, tbvps=10.0), price=40.0)
+    assert r["pe"] == 8.0
+    assert r["ptbv"] == 4.0
 
 
 def test_us_quote_is_converted_to_the_statement_currency_before_valuation():
     priced = row(ttm=3000.0, tbvps=20000.0)
     priced.update(
         reporting_currency="JPY", quote_currency="USD", shares=10,
-        asset_quality={"net_cash": 600000},
         fx={"base": "USD", "counter": "JPY", "rate": 150,
             "asof": "2026-09-01", "source": "test-fx"},
     )
 
     out = apply_price(priced, price=200.0)
-    criteria = {item["n"]: item for item in out["criteria"]}
 
     assert out["price_reporting_currency"] == 30000.0
-    assert criteria[1]["value"] == 10.0
-    assert criteria[7]["value"] == 1.5
-    assert out["asset_quality"]["market_cap_to_net_cash"] == 0.5
+    assert out["pe"] == 10.0
+    assert out["ptbv"] == 1.5
 
 
 def test_cross_currency_valuation_stays_unknown_without_explicit_fx():
     priced = row(ttm=3000.0, tbvps=20000.0)
     priced.update(reporting_currency="JPY", quote_currency="USD")
-    for item in priced["criteria"]:
-        if item["n"] in (1, 7):
-            item["note"] = "missing: price quote"
 
     out = apply_price(priced, price=200.0)
-    criteria = {item["n"]: item for item in out["criteria"]}
 
     assert "price_reporting_currency" not in out
-    assert criteria[1]["status"] == "INSUFFICIENT_DATA"
-    assert criteria[1]["note"] == "missing: USD to JPY exchange rate"
-    assert criteria[7]["note"] == "missing: USD to JPY exchange rate"
+    assert out["pe"] is None and out["ptbv"] is None
 
 
-def test_price_adds_market_cap_to_positive_filing_backed_net_cash_only():
-    priced = row()
-    priced.update(shares=10, asset_quality={"net_cash": 50})
-    out = apply_price(priced, price=20)
-    assert out["asset_quality"]["market_cap_to_net_cash"] == 4
-
-    priced = row()
-    priced.update(shares=10, asset_quality={"net_cash": -50,
-                                            "market_cap_to_net_cash": 99})
-    out = apply_price(priced, price=20)
-    assert out["asset_quality"].get("market_cap_to_net_cash") is None
-
-
-def test_live_price_removes_obsolete_missing_price_quote_note():
-    r = row(ttm=5.0, tbvps=None)
-    r["criteria"][-1]["note"] = "missing: intangibles, price quote"
-    out = apply_price(r, price=40.0)
-    c7 = {x["n"]: x for x in out["criteria"]}[7]
-    assert c7["status"] == "INSUFFICIENT_DATA"
-    assert c7["note"] == "missing: intangibles"
-
-
-def test_every_criterion_passing_gives_pass_verdict():
-    r = apply_price(row(ttm=5.0, tbvps=40.0), price=40.0)  # P/E 8, P/TBV 1.0
-    assert r["n_pass"] == 6
-    assert r["verdict"] == "PASS"
-
-
-def test_missing_price_leaves_criteria_unknown():
+def test_missing_price_leaves_multiples_unknown():
     r = apply_price(row(), price=None)
-    assert r["verdict"] == "INDETERMINATE"
-    assert all(c["status"] == "INSUFFICIENT_DATA" for c in r["criteria"] if c["n"] in (1, 7))
+    assert r["pe"] is None and r["ptbv"] is None
 
 
 def test_unlisted_security_refuses_a_quote_for_its_old_symbol():
@@ -278,24 +231,16 @@ def test_unlisted_security_refuses_a_quote_for_its_old_symbol():
 
     out = apply_price(r, price=40.0)
 
-    by_n = {c["n"]: c for c in out["criteria"]}
     assert "price" not in out
     assert "price_asof" not in out
     assert not ({"price_session", "market_state", "market_timezone",
                  "market_state_asof", "price_source"} & set(out))
-    assert by_n[1]["status"] == "INSUFFICIENT_DATA" and by_n[1]["value"] is None
-    assert by_n[7]["status"] == "INSUFFICIENT_DATA" and by_n[7]["value"] is None
-    assert out["verdict"] == "INDETERMINATE"
+    assert out["pe"] is None and out["ptbv"] is None
 
 
-def test_negative_eps_fails_rather_than_unknown():
-    r = apply_price(row(ttm=-2.0), price=40.0)
-    assert {c["n"]: c for c in r["criteria"]}[1]["status"] == "FAIL"
-
-
-def test_not_applicable_never_yields_pass(tmp_path):
-    r = apply_price(row(ttm=5.0, tbvps=40.0, others="NOT_APPLICABLE"), price=40.0)
-    assert r["verdict"] == "INDETERMINATE"
+def test_non_positive_eps_and_book_have_no_multiple():
+    r = apply_price(row(ttm=-2.0, tbvps=0.0), price=40.0)
+    assert r["pe"] is None and r["ptbv"] is None
 
 
 def test_store_roundtrip_and_staleness(tmp_path):
@@ -511,7 +456,7 @@ def test_historical_multiples_use_the_exchange_rate_at_each_fiscal_end():
         "ttm_eps_vintage": {"2025-12-31": 300.0},
         "annual_ratios": {2025: {
             "end": "2025-12-31", "bvps": 2000.0,
-            "tbvps": 1800.0, "ncavps": 1000.0,
+            "tbvps": 1800.0, "ncavps": 1000.0, "sps": 600.0,
         }},
     }
 
@@ -527,6 +472,7 @@ def test_historical_multiples_use_the_exchange_rate_at_each_fiscal_end():
     assert cell["price"] == 3000.0
     assert cell["pe"] == 10.0
     assert cell["pb"] == 1.5
+    assert cell["ps"] == 5.0
 
 
 def test_history_requests_extended_bars_only_for_intraday_quote(monkeypatch):
@@ -547,7 +493,7 @@ def test_history_requests_extended_bars_only_for_intraday_quote(monkeypatch):
     provider._http.close()
 
     assert history is not None
-    assert calls == [("5y", "1wk", False), ("1d", "5m", True)]
+    assert calls == [("10y", "1wk", False), ("1d", "5m", True)]
 
 
 def test_quote_only_export_updates_all_rows_and_retains_a_dated_quote_on_failure(
@@ -595,7 +541,7 @@ def test_quote_only_export_updates_all_rows_and_retains_a_dated_quote_on_failure
     monkeypatch.setattr(sync.store, "set_state", lambda _conn, key, value: states.__setitem__(key, value))
     monkeypatch.setattr(sync, "apply_price", lambda row_, _price: row_)
     monkeypatch.setattr(sync, "_price_stats_row", lambda _row, _closes: None)
-    monkeypatch.setattr(sync, "_mark_peer_efficiency", lambda _rows: None)
+    monkeypatch.setattr(sync, "_attach_price_basis", lambda *_args: None)
     monkeypatch.setattr(sync.profiles, "enrich", lambda _row: {})
     monkeypatch.setattr(sync, "_price_the_ratio_history", lambda _row, _closes, _fx=(): None)
 
@@ -613,56 +559,175 @@ def test_quote_only_export_updates_all_rows_and_retains_a_dated_quote_on_failure
     assert states["last_quote_refresh_updated"] == "1"
     assert states["last_quote_refresh_failed"] == "1"
     assert provider.closed is True
-    assert not dashboard.with_suffix(".json.tmp").exists()
+    assert not list(tmp_path.glob("*.tmp"))
 
 
-def test_history_rejects_unexplained_rescaling_and_truncation():
-    fetched = datetime(2026, 8, 20, tzinfo=timezone.utc)
-    old = tuple((date(2026, 1, 1) + timedelta(days=7 * i), Decimal("10"))
-                for i in range(30))
+def _weeks(start, n, value):
+    return tuple((start + timedelta(days=7 * i), Decimal(str(value))) for i in range(n))
+
+
+_TRACKED = {"applied": [], "pending": []}
+
+
+def test_history_rejects_unexplained_rescaling_and_keeps_older_weeks():
+    old = _weeks(date(2026, 1, 1), 30, 10)
     rescaled = tuple((day, value * 10) for day, value in old)
-    accepted, warning = _validated_price_history(fetched, old, rescaled)
+    accepted, _, _, warning = _validated_price_history(old, _TRACKED, rescaled)
     assert accepted is None and "without matching split" in warning
 
-    accepted, warning = _validated_price_history(fetched, old, old[-5:])
-    assert accepted is None and ("oldest coverage" in warning or "observations" in warning)
+    # A shorter provider window keeps the stored weeks before it.
+    accepted, _, _, warning = _validated_price_history(old, _TRACKED, old[-10:])
+    assert warning is None and accepted == old
+
+    # A rolling window extends the stored series instead of being rejected.
+    later = tuple((old[-1][0] + timedelta(days=7 * i), Decimal("11")) for i in range(1, 9))
+    accepted, _, _, warning = _validated_price_history(old, _TRACKED, old[10:] + later)
+    assert warning is None and accepted == old + later
+
+    # Weeks missing inside the refreshed span still reject it.
+    accepted, _, _, warning = _validated_price_history(old, _TRACKED, old[:5] + old[-10:])
+    assert accepted is None and "observations" in warning
 
 
-def test_history_accepts_a_corroborated_reverse_split_restatement():
-    fetched = datetime(2026, 8, 20, tzinfo=timezone.utc)
-    split_day = date(2026, 8, 22)
-    old = tuple((date(2026, 7, 1) + timedelta(days=7 * i), Decimal("2"))
-                for i in range(8))
-    new = tuple((day, value * (10 if day < split_day else 1)) for day, value in old)
-
-    accepted, warning = _validated_price_history(
-        fetched, old, new, ((split_day, Decimal("10")),), (Decimal("10"),))
-
+def test_one_bad_candle_does_not_drop_the_older_weeks():
+    old = _weeks(date(2025, 1, 6), 60, 10)
+    new = tuple((day, Decimal("11") if i == 30 else value)
+                for i, (day, value) in enumerate(old[10:]))
+    accepted, _, _, warning = _validated_price_history(old, _TRACKED, new)
     assert warning is None
-    assert accepted == new
+    assert accepted[:10] == old[:10] and accepted[10:] == new
 
 
-def test_history_keeps_contemporaneous_prices_until_filings_match_the_split():
-    fetched = datetime(2026, 8, 20, tzinfo=timezone.utc)
+def test_a_new_split_is_stored_adjusted_and_older_weeks_are_restated():
+    split_day = date(2026, 8, 24)
+    old = _weeks(date(2026, 1, 5), 33, 2)          # unadjusted, ends at the split
+    new = tuple((day, value * 10) for day, value in old[5:]) + (
+        (split_day + timedelta(days=7), Decimal("20")),)
+    accepted, applied, unreflected, warning = _validated_price_history(
+        old, _TRACKED, new, ((split_day, Decimal("10")),))
+    assert warning is None
+    # every close, kept or refreshed, is on today's adjusted basis
+    assert {value for _, value in accepted} == {Decimal("20")}
+    assert accepted[0][0] == old[0][0]
+    assert applied == ((split_day, Decimal("10")),)
+    assert unreflected == ((split_day, Decimal("10")),)
+
+
+def test_split_stays_pending_until_the_filings_restate_and_never_freezes_history():
+    split_day = date(2026, 8, 24)
+    old = _weeks(date(2026, 1, 5), 33, 2)
+    adjusted = tuple((day, value * 10) for day, value in old)
+    previous = {"annual_eps": {"2025": -2}, "annual_ratios": {"2025": {"bvps": 4}}}
+    accepted, applied, unreflected, _ = _validated_price_history(
+        old, _TRACKED, adjusted, ((split_day, Decimal("10")),))
+    basis = sync._settle_split_basis(_TRACKED, applied, unreflected, previous, previous)
+    assert sync._pending_splits(basis) == [["2026-08-24", 10.0]]
+
+    # Weeks later the same adjusted history validates against the record: no
+    # rescale is expected, and the split stays pending while filings are unchanged.
+    later = adjusted[3:] + ((split_day + timedelta(days=7), Decimal("21")),)
+    again, applied, unreflected, warning = _validated_price_history(
+        accepted, basis, later, ((split_day, Decimal("10")),))
+    assert warning is None and again[-1][1] == Decimal("21")
+    assert unreflected == ()
+    basis = sync._settle_split_basis(basis, applied, unreflected, previous, previous)
+    assert len(basis["pending"]) == 1
+
+    # A filing restates the per-share history by the split's factor; the record
+    # written when the split appeared proves it, whatever the last export saw.
+    restated = {"annual_eps": {"2025": -20}, "annual_ratios": {"2025": {"bvps": 40}}}
+    basis = sync._settle_split_basis(basis, applied, (), restated, restated)
+    assert basis["pending"] == []
+
+
+def test_filings_already_restated_settle_the_split_at_once():
     split_day = date(2026, 8, 22)
-    old = tuple((date(2026, 7, 1) + timedelta(days=7 * i), Decimal("2"))
-                for i in range(8))
+    old = _weeks(date(2026, 7, 1), 8, 2)
+    new = tuple((day, value * (10 if day < split_day else 1)) for day, value in old)
+    accepted, applied, unreflected, warning = _validated_price_history(
+        old, _TRACKED, new, ((split_day, Decimal("10")),))
+    previous = {"annual_eps": {"2025": -2}}
+    current = {"annual_eps": {"2025": -20}}
+    basis = sync._settle_split_basis(_TRACKED, applied, unreflected, previous, current)
+    assert warning is None and accepted == new and basis["pending"] == []
+
+
+def test_legacy_contemporaneous_series_heals_on_the_next_full_refresh():
+    split_day = date(2026, 8, 24)
+    # stored before the basis was recorded: pre-split closes left unadjusted
+    legacy = _weeks(date(2026, 1, 5), 33, 2) + _weeks(split_day, 4, 20)
+    new = tuple((day, Decimal("20")) for day, _ in legacy[5:])
+    accepted, applied, unreflected, warning = _validated_price_history(
+        legacy, None, new, ((split_day, Decimal("10")),),
+        datetime(2026, 9, 20, tzinfo=timezone.utc))
+    assert warning is None
+    assert {value for _, value in accepted} == {Decimal("20")}
+    assert unreflected == ((split_day, Decimal("10")),)
+
+
+def test_legacy_adjusted_series_stored_right_after_a_split_is_compared_with_filings():
+    split_day = date(2026, 8, 22)
     adjusted = tuple((day, value * (10 if day < split_day else 1))
-                     for day, value in old)
+                     for day, value in _weeks(date(2026, 7, 1), 8, 2))
+    accepted, applied, unreflected, warning = _validated_price_history(
+        adjusted, None, adjusted, ((split_day, Decimal("10")),),
+        datetime(2026, 8, 23, tzinfo=timezone.utc))
+    assert warning is None and accepted == adjusted
+    assert unreflected == ((split_day, Decimal("10")),)
 
-    accepted, warning = _validated_price_history(
-        fetched, old, adjusted, ((split_day, Decimal("10")),))
 
-    assert accepted == old
-    assert "per-share history does not yet reflect" in warning
+def test_historical_multiples_undo_a_split_the_filings_do_not_show():
+    priced = {
+        "price_history_basis": {"known": True, "pending_splits": [["2026-08-24", 10.0]]},
+        "ttm_eps_vintage": {},
+        "annual_ratios": {2025: {"end": "2025-12-31", "bvps": 4.0}},
+    }
+    sync._price_the_ratio_history(priced, [(date(2025, 12, 29), 20.0)])
+    assert priced["annual_ratios"][2025]["price"] == 2.0
+    assert priced["annual_ratios"][2025]["pb"] == 0.5
 
-    # A prior buggy refresh may already have stored the adjusted series. The same
-    # declared event still lets the validator repair it without a ticker override.
-    repaired, warning = _validated_price_history(
-        datetime(2026, 8, 23, tzinfo=timezone.utc), adjusted, adjusted,
-        ((split_day, Decimal("10")),))
-    assert repaired == old
-    assert "per-share history does not yet reflect" in warning
+
+def test_price_stats_follow_the_recorded_basis_not_warning_text():
+    closes = ((date(2026, 8, 1), Decimal("10")),
+              (date(2026, 8, 8), Decimal("12")))
+    unknown = {"price": 20, "price_history_basis": {"known": False, "pending_splits": []}}
+    assert sync._price_stats_row(unknown, closes) is None
+    pending = {"price": 20, "price_history_basis": {
+        "known": True, "pending_splits": [["2026-08-24", 10.0]]}}
+    assert sync._price_stats_row(pending, closes)["high_52w"] == 20.0
+
+
+def test_a_legacy_series_is_unknown_only_after_a_history_warning(tmp_path):
+    conn = store.connect(tmp_path / "t.db")
+    closes = [(date(2026, 8, 1), Decimal("10"))]
+    store.set_price_history(conn, "1", closes)
+    plain, flagged = {"cik": "1"}, {"cik": "1"}
+    sync._attach_price_basis(conn, plain, closes, {"cik": "1"})
+    sync._attach_price_basis(conn, flagged, closes, {
+        "cik": "1", "price_history_warning": {"note": "rejected"}})
+    assert plain["price_history_basis"]["known"] is True
+    assert flagged["price_history_basis"]["known"] is False
+    store.set_price_basis(conn, "1", {"applied": [["2026-08-24", "10"]], "pending": [
+        {"day": "2026-08-24", "factor": "10", "reference": {}}]})
+    sync._attach_price_basis(conn, flagged, closes, flagged)
+    assert flagged["price_history_basis"] == {
+        "known": True, "pending_splits": [["2026-08-24", 10.0]]}
+
+
+def test_refresh_records_the_basis_and_states_a_pending_split(tmp_path):
+    conn = store.connect(tmp_path / "t.db")
+    split_day = date(2026, 8, 24)
+    old = _weeks(date(2026, 1, 5), 33, 2)
+    store.set_price_history(conn, "1", old)
+    store.set_price_basis(conn, "1", _TRACKED)
+    history = PriceHistory(quote=None, closes=tuple((d, v * 10) for d, v in old),
+                           splits=((split_day, Decimal("10")),))
+    row_ = {"cik": "1", "annual_eps": {"2025": -2}}
+    closes = sync._refresh_price_history(conn, row_, history, dict(row_))
+    assert closes is not None
+    assert row_["price_history_warning"]["kind"] == "SPLIT_NOT_IN_FILINGS"
+    assert store.price_basis(conn, "1")["pending"][0]["day"] == "2026-08-24"
+    assert store.price_history(conn, "1")[0][1] == 20.0
 
 
 def test_per_share_changes_supply_the_independent_split_basis():
@@ -676,18 +741,6 @@ def test_per_share_changes_supply_the_independent_split_basis():
     }
     factors = sync._per_share_restatement_factors(previous, current)
     assert factors == (Decimal("10"), Decimal("10"), Decimal("10"))
-
-
-def test_price_stats_are_withheld_while_price_and_filing_split_bases_differ():
-    row_ = {
-        "price": 20,
-        "price_history_warning": {"note": (
-            "the provider declared a split that the filing-derived per-share history "
-            "does not yet reflect; contemporaneous historical closes remain in use")},
-    }
-    closes = ((date(2026, 8, 1), Decimal("10")),
-              (date(2026, 8, 8), Decimal("12")))
-    assert sync._price_stats_row(row_, closes) is None
 
 
 def test_routine_recompute_defers_ineligible_cache_rows_until_they_can_surface(tmp_path):
@@ -743,11 +796,7 @@ def test_dormant_filer_gets_no_pe_or_ptbv():
     r.update(earnings_asof="2010-12-31", balance_sheet_date="2010-12-31",
              price_asof="2026-08-14T20:00:00+00:00")
     out = apply_price(r, price=40.0)
-    c = {x["n"]: x for x in out["criteria"]}
-    assert c[1]["status"] == "INSUFFICIENT_DATA" and c[1]["value"] is None
-    assert c[7]["status"] == "INSUFFICIENT_DATA" and c[7]["value"] is None
-    assert "stopped filing" in c[1]["note"]
-    assert out["verdict"] == "INDETERMINATE"
+    assert out["pe"] is None and out["ptbv"] is None
 
 
 def test_recent_filer_still_priced_normally():
@@ -755,9 +804,7 @@ def test_recent_filer_still_priced_normally():
     r.update(earnings_asof="2026-06-30", balance_sheet_date="2026-06-30",
              price_asof="2026-08-14T20:00:00+00:00")
     out = apply_price(r, price=40.0)
-    c = {x["n"]: x for x in out["criteria"]}
-    assert c[1]["status"] == "PASS" and c[1]["value"] == 8.0
-    assert c[7]["status"] == "PASS"
+    assert out["pe"] == 8.0 and out["ptbv"] == 1.0
 
 
 def test_annual_only_filer_within_the_lag_is_not_penalised():
@@ -766,7 +813,7 @@ def test_annual_only_filer_within_the_lag_is_not_penalised():
     r.update(earnings_asof="2025-06-30", balance_sheet_date="2025-06-30",
              price_asof="2026-08-14T20:00:00+00:00")
     out = apply_price(r, price=40.0)
-    assert {x["n"]: x for x in out["criteria"]}[1]["status"] == "PASS"
+    assert out["pe"] == 8.0 and out["ptbv"] == 1.0
 
 
 def test_missing_table_is_created_on_an_existing_database(tmp_path):
@@ -821,9 +868,8 @@ def test_index_membership_parsers():
     assert len(nasdaq100(n_html)) == 101  # first row is the header
 
 
-def test_row_carries_per_figure_provenance_and_series_mix():
-    """Release 3b: every extracted figure names its tag and filing; a series
-    stitched from two tags discloses which years came from which."""
+def test_row_carries_per_figure_provenance():
+    """Release 3b: every extracted figure names its tag and filing."""
     from tests.helpers import GAAP, facts_doc, tagdata, dur
     from screener.sync import _derive
 
@@ -852,13 +898,8 @@ def test_row_carries_per_figure_provenance_and_series_mix():
     assert row["annual_weighted_shares"]["2025"] == 9.6e9
     assert row["sources"]["weighted_shares"]["tag"] == (
         "us-gaap:WeightedAverageNumberOfDilutedSharesOutstanding")
-    recurring = row["sources"]["recurring_dividend_per_share"]
-    assert recurring["start"] == "2026-01-01"
-    assert recurring["end"] == "2026-03-31"
-    assert recurring["unit"] == "USD/shares"
-    mix = row["series_mix"]["eps"]
-    assert mix["us-gaap:EarningsPerShareBasicAndDiluted"] == [2021]
-    assert 2025 in mix["us-gaap:EarningsPerShareDiluted"]
+    # quarterly per-share facts are not a fiscal year's dividends
+    assert row["annual_dividends_per_share"] is None
 
 
 def test_asset_quality_and_lease_metrics_are_payload_evidence_not_assumptions():
@@ -890,126 +931,16 @@ def test_asset_quality_and_lease_metrics_are_payload_evidence_not_assumptions():
     assert quality["net_cash"] == 30e9
     assert row["operating_lease_liability"] == 30e9
     assert row["lease_adjusted_debt"] == 50e9
-    assert row["fixed_charge_coverage"] == pytest.approx(10.8)
     assert row["sources"]["inventory"]["accn"] == "q126"
-    assert row["sources"]["fixed_charge_coverage"]["components"]
 
 
-def test_peer_efficiency_needs_a_real_peer_group():
-    from screener.sync import _mark_peer_efficiency
-    def company(ticker, industry, income, revenue):
-        return {"ticker": ticker, "industry": industry,
-                "annual_operating_income": {"2025": income}, "annual_revenue": {"2025": revenue}}
-    # a group of six: five healthy, one far behind
-    rows = [company(f"P{i}", "Railroads", 30, 100) for i in range(5)]
-    rows.append(company("LAGGARD", "Railroads", 10, 100))
-    # a company alone in its industry has no median to be measured against
-    rows.append(company("ALONE", "Zeppelins", 1, 100))
-    _mark_peer_efficiency(rows)
-    laggard = next(r for r in rows if r["ticker"] == "LAGGARD")
-    assert laggard["peer_efficiency"]["behind"] is True
-    assert laggard["peer_efficiency"]["industry_median"] == 30.0
-    assert next(r for r in rows if r["ticker"] == "P0")["peer_efficiency"]["behind"] is False
-    assert "peer_efficiency" not in next(r for r in rows if r["ticker"] == "ALONE")
-    assert all("_margin" not in r for r in rows)
-
-
-# --- what a filing index proves happened ---
-
-def submissions(rows, extra=()):
-    """A submissions index shaped like SEC's: parallel arrays, one per filing."""
-    forms, dates, items, accns = zip(*rows) if rows else ((), (), (), ())
-    return {"filings": {"recent": {
-        "form": list(forms) + [f for f, *_ in extra],
-        "filingDate": list(dates) + [d for _, d, *_ in extra],
-        "items": list(items) + ["" for _ in extra],
-        "accessionNumber": list(accns) + [a for *_, a in extra],
-    }}}
-
-
-def test_material_items_are_read_and_the_rest_ignored():
-    seen, scanned_from = material_events(submissions([
-        ("8-K", "2026-03-02", "4.02,9.01", "a-1"),   # non-reliance, with an exhibit
-        ("8-K", "2025-11-10", "2.02,9.01", "a-2"),   # results of operations: routine
-        ("8-K", "2024-06-01", "5.02", "a-3"),        # officer change: cannot be read
-        ("10-K", "2026-02-15", "", "a-4"),
-    ]))
-    assert seen == [{"filed": "2026-03-02", "item": "4.02", "accn": "a-1"}]
-    assert scanned_from == "2024-06-01"
-
-
-def test_the_window_is_what_the_index_could_show():
-    """Wells Fargo's thousand most recent filings reach back fourteen months. A
-    scan may only claim the window its data covers."""
-    _, scanned_from = material_events(submissions([("8-K", "2025-06-05", "3.01", "a-1")]))
-    assert scanned_from == "2025-06-05"
-
-
-def test_an_index_with_no_filings_claims_no_window():
-    assert material_events({"filings": {"recent": {}}}) == ([], None)
-
-
-def test_events_round_trip_and_replace_wholesale(tmp_path):
-    conn = store.connect(tmp_path / "t.db")
-    store.upsert_company(conn, "0000000001", "TEST", "Test Co")
-    store.put_snapshot(conn, "0000000001", "ok", {"cik": "0000000001", "ticker": "TEST"})
-    store.set_events(conn, "0000000001", [
-        {"filed": "2026-03-02", "item": "4.02", "accn": "a-1"},
-        {"filed": "2025-01-05", "item": "3.01", "accn": "a-2"},
-    ], "2021-01-01")
-    row_ = store.dashboard_rows(conn)[0]
-    assert [e["item"] for e in row_["filing_events"]] == ["3.01", "4.02"]  # oldest first
-    assert row_["events_from"] == "2021-01-01"
-    # a rescan is the whole truth about its window: an amended index drops rows
-    store.set_events(conn, "0000000001", [
-        {"filed": "2026-03-02", "item": "4.02", "accn": "a-1"}], "2022-01-01")
-    row_ = store.dashboard_rows(conn)[0]
-    assert [e["item"] for e in row_["filing_events"]] == ["4.02"]
-    assert row_["events_from"] == "2022-01-01"
-
-
-def test_a_company_never_scanned_is_distinguishable_from_one_with_no_events(tmp_path):
-    conn = store.connect(tmp_path / "t.db")
-    store.upsert_company(conn, "0000000002", "NEW", "New Co")
-    store.put_snapshot(conn, "0000000002", "ok", {"cik": "0000000002", "ticker": "NEW"})
-    row_ = store.dashboard_rows(conn)[0]
-    assert row_["filing_events"] == [] and row_["events_from"] is None
-
-
-def test_the_price_pass_does_not_resurrect_a_criterion_the_engine_refused():
+def test_a_share_basis_conflict_withholds_both_multiples():
     """SM Energy's earnings are struck on 115.0M weighted shares while its current
-    count is 237.5M. The engine withholds criterion 1 for it, and apply_price used to
-    recompute the ratio from ttm_eps anyway and ship PASS."""
+    count is 237.5M. Neither per-share figure can be priced against the quote."""
     r = row(ttm=5.64, tbvps=10.0)
     r["basis_conflict"] = "FY2025 earnings are struck on 115.0M weighted shares..."
     out = apply_price(r, price=30.0)
-    c = {x["n"]: x for x in out["criteria"]}
-    assert c[1]["status"] == "INSUFFICIENT_DATA" and c[1]["value"] is None
-    assert c[7]["status"] == "INSUFFICIENT_DATA"
-
-
-def test_a_yield_above_par_is_not_published():
-    """29 rows shipped a yield over 100%, topping at 2,240,506%. The engine refuses
-    them; the export pass was publishing them regardless."""
-    r = row(ttm=5.0, tbvps=10.0)
-    r["recurring_dividend_per_share"] = 1770000.0
-    out = apply_price(r, price=79.0)
-    c5 = {x["n"]: x for x in out["criteria"]}[5]
-    assert c5["value"] is None and "not meaningful" in c5["note"]
-
-
-def test_price_uses_recurring_dividend_and_discloses_special_inclusive_cash():
-    r = row(ttm=5.0, tbvps=10.0)
-    r["dividend_per_share"] = 4.40
-    r["recurring_dividend_per_share"] = 1.40
-    r["sources"] = {"recurring_dividend_per_share": {"end": "2026-05-02"}}
-
-    out = apply_price(r, price=43.48)
-
-    c5 = {x["n"]: x for x in out["criteria"]}[5]
-    assert c5["value"] == 3.22
-    assert "special dividends excluded" in c5["note"]
-    assert "trailing cash was $4.40" in c5["note"]
+    assert out["pe"] is None and out["ptbv"] is None
 
 
 def test_profitability_includes_finkles_return_on_net_tangible_assets():
@@ -1037,8 +968,7 @@ def test_profitability_includes_finkles_return_on_net_tangible_assets():
                                           "provenance": debt_provenance})()
         short_term_debt = type("F", (), {"value": Decimal("5000000"),
                                            "provenance": debt_provenance})()
-        # The rollup is smaller than the complete long + short representation;
-        # debt/equity must use the same conservative reconciliation as criterion 3.
+        # The total is the company's own figure by meaning; D/E uses it as is.
         total_debt = type("F", (), {"value": Decimal("32000000"),
                                       "provenance": debt_provenance})()
         assumed_zero = frozenset()
@@ -1057,7 +987,7 @@ def test_profitability_includes_finkles_return_on_net_tangible_assets():
     assert p["on_equity"] == 24.0        # 12M on 50M average common equity
     assert p["on_net_tangible_assets"] == 26.67  # 12M on 45M after intangibles
     assert p["net_tangible_assets"] == 45_000_000
-    assert _debt_to_equity(Snap()) == round(35 / 60, 4)
+    assert _debt_to_equity(Snap()) == round(32 / 60, 4)
 
     Snap.intangibles = None
     assert _profitability(Snap())["on_net_tangible_assets"] is None
@@ -1289,12 +1219,12 @@ def test_the_regression_harness_ignores_only_live_inputs_it_cannot_reproduce():
     shipped quote and must not be carried over from the baseline."""
     from screener.regress import VOLATILE, _flat, _moved
 
-    assert "price" in VOLATILE and "ttm_eps_vintage" in VOLATILE
+    assert "price" in VOLATILE and "pe" not in VOLATILE
     # nested figures are attributed to their own field, not to the whole object
     assert _flat({"annual_eps": {"2020": 1.76}, "price": 9,
-                  "criteria": [{"n": 1, "status": "PASS"}]}) == {
+                  "prose_gaps": [{"what": "x"}]}) == {
         "annual_eps.2020": 1.76,
-        "criteria": '[{"n": 1, "status": "PASS"}]',
+        "prose_gaps": '[{"what": "x"}]',
     }
     # a rounded last decimal is not a change; a sign flip is
     assert not _moved(1.7600, 1.76001)
@@ -1607,3 +1537,240 @@ def test_a_declared_scale_the_statement_contradicts_is_not_a_wrong_figure():
     assert _only_the_scale_differs(19_400_715, 19_400_715_000_000) is True
     assert _only_the_scale_differs(24_246_000, 24_049_000) is False    # a real difference
     assert _only_the_scale_differs(0, 5) is False
+
+
+def test_preserved_snapshot_is_marked_current_and_names_its_engine(tmp_path):
+    conn = store.connect(tmp_path / "pending.db")
+    cik = "0000000001"
+    store.upsert_company(conn, cik, "TEST", "Test company")
+    store.put_snapshot(conn, cik, "ok", {"cik": cik, "criteria": []})
+    conn.execute("UPDATE snapshot SET engine_version = 180")
+
+    store.put_snapshot(conn, cik, "pending_facts", {"data_pending": {
+        "filed": "2026-10-06", "accession": "new", "note": "facts pending."}})
+
+    stored = conn.execute("SELECT engine_version, data FROM snapshot").fetchone()
+    data = json.loads(stored["data"])
+    assert stored["engine_version"] == store.ENGINE_VERSION
+    assert data["computed_by_engine"] == 180
+    assert "engine version 180" in data["data_pending"]["note"]
+    assert store.needs_recompute(conn) == []
+    assert store.needs_refetch(conn) == [cik]
+
+
+def _daily_harness(monkeypatch, conn, responses):
+    calls = []
+
+    class Edgar:
+        def _get_text(self, url):
+            day = url.rsplit(".", 2)[-2]
+            calls.append(day)
+            outcome = responses.get(day, sync.NoXbrlDataError("not found"))
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+
+    monkeypatch.setattr(sync, "EdgarClient", Edgar)
+    monkeypatch.setattr(sync, "_index_tickers", lambda *_: {})
+    monkeypatch.setattr(sync.evidence, "EvidenceLoader", lambda *_: None)
+    monkeypatch.setattr(sync.store, "today", lambda: date(2026, 11, 23))
+    monkeypatch.setattr(sync, "cover_pages", lambda *_a, **_k: None)
+    monkeypatch.setattr(sync, "derive", lambda *_a, **_k: None)
+    monkeypatch.setattr(sync.store, "needs_refetch", lambda _conn: [])
+    return calls
+
+
+def test_daily_resumes_after_the_last_index_however_long_ago(tmp_path, monkeypatch):
+    conn = store.connect(tmp_path / "daily.db")
+    store.set_state(conn, "last_daily_index", "2026-11-01")
+    line = "10-K   Example Corp   0000000042   2026-11-03   edgar/data/42/x.txt"
+    calls = _daily_harness(monkeypatch, conn, {"20261103": line})
+
+    sync.daily(conn, days=7, progress=lambda *_: None)
+
+    assert calls[0] == "20261102"
+    assert store.get_state(conn, "last_daily_index") == "2026-11-03"
+    assert conn.execute("SELECT last_filing FROM company WHERE cik = '0000000042'"
+                        ).fetchone()[0] == "2026-11-03"
+
+
+def test_daily_stops_at_a_failed_business_day_instead_of_skipping_it(tmp_path, monkeypatch):
+    conn = store.connect(tmp_path / "daily.db")
+    store.set_state(conn, "last_daily_index", "2026-11-18")
+    line = "10-Q   Example Corp   0000000042   2026-11-20   edgar/data/42/x.txt"
+    calls = _daily_harness(monkeypatch, conn, {
+        "20261119": sync.EdgarError("HTTP 503"), "20261120": line})
+
+    sync.daily(conn, progress=lambda *_: None)
+
+    assert calls == ["20261119"]
+    assert store.get_state(conn, "last_daily_index") == "2026-11-18"
+
+
+def test_cancelled_scan_records_only_days_whose_filers_were_stored(tmp_path, monkeypatch):
+    conn = store.connect(tmp_path / "daily.db")
+    store.set_state(conn, "last_daily_index", "2026-11-18")
+    line = "10-Q   Example Corp   0000000042   2026-11-19   edgar/data/42/x.txt"
+    _daily_harness(monkeypatch, conn, {"20261119": line, "20261120": line})
+
+    def cancel(message, *_):
+        raise RuntimeError("cancelled")
+
+    with pytest.raises(RuntimeError):
+        sync.daily(conn, progress=cancel)
+
+    assert store.get_state(conn, "last_daily_index") == "2026-11-19"
+    assert conn.execute("SELECT COUNT(*) FROM company").fetchone()[0] == 1
+
+
+def test_cached_fx_is_used_only_while_current_and_is_disclosed():
+    cached = {"base": "USD", "counter": "JPY", "rate": 150.0,
+              "asof": "2026-11-20T00:00:00+00:00", "source": "test"}
+    assert sync._usable_cached_fx(cached, date(2026, 12, 1)) is None
+    usable = sync._usable_cached_fx(cached, date(2026, 11, 23))
+
+    priced = {"reporting_currency": "JPY", "fx_warning": {"kind": "FX_UNAVAILABLE"}}
+    sync._attach_fx(priced, usable)
+    assert priced["fx"]["rate"] == 150.0
+    assert priced["fx_warning"]["kind"] == "FX_CACHED"
+
+    fresh = {k: v for k, v in cached.items()}
+    sync._attach_fx(priced, fresh)
+    assert "fx_warning" not in priced
+
+    sync._attach_fx(priced, None)
+    assert "fx" not in priced and priced["fx_warning"]["kind"] == "FX_UNAVAILABLE"
+
+
+def test_cancelled_job_drops_queued_work():
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+
+    release = threading.Event()
+    started = []
+
+    def task(i):
+        started.append(i)
+        release.wait(1)
+
+    with pytest.raises(RuntimeError):
+        with sync._cancellable(ThreadPoolExecutor(max_workers=1)) as pool:
+            for i in range(20):
+                pool.submit(task, i)
+            release.set()
+            raise RuntimeError("cancelled")
+    assert len(started) < 20
+
+
+def test_tse_list_clears_japanese_companies_it_no_longer_names(tmp_path):
+    conn = store.connect(tmp_path / "jp.db")
+    for cik, ticker, exchange in (("E1", "1301.T", "TSE"), ("E2", "1302.T", "TSE"),
+                                  ("DE", "ADS.DE", "XETRA")):
+        store.upsert_company(conn, cik, ticker, cik)
+        conn.execute("UPDATE company SET listed = 'external', exchange = ? WHERE cik = ?",
+                     (exchange, cik))
+
+    assert store.resolve_external_listings(conn, "TSE", set()) == 0
+    assert store.resolve_external_listings(conn, "TSE", {"1301.T"}) == 1
+    listed = dict(conn.execute("SELECT cik, listed FROM company").fetchall())
+    assert listed == {"E1": "external", "E2": None, "DE": "external"}
+
+
+def test_valuation_ratios_round_half_even_to_cents():
+    out = apply_price(row(ttm=2.0, tbvps=2.0), price=20.27)   # exactly 10.135
+    assert out["pe"] == 10.14
+    assert out["ptbv"] == 10.14
+
+
+def test_book_value_staleness_uses_its_oldest_input():
+    priced = row(ttm=5.0, tbvps=40.0)
+    priced.update(balance_sheet_date="2026-06-30", tangible_book_asof="2024-06-30",
+                  price_asof="2026-11-20T21:00:00+00:00")
+    out = apply_price(priced, price=40.0)
+    assert out["ptbv"] is None
+    assert out["pe"] == 8.0
+
+
+def test_withheld_tangible_book_is_never_priced():
+    priced = row(ttm=5.0, tbvps=40.0)
+    priced["tangible_book_withheld"] = (
+        "an input is dated 2021-12-31, 1600 days before the 2026-06-30 balance sheet")
+    assert apply_price(priced, price=40.0)["ptbv"] is None
+
+
+def test_row_states_the_oldest_book_input_and_any_refusal():
+    from tests.helpers import GAAP, facts_doc
+
+    status, derived = sync._derive("0000000001", "TEST", facts_doc(GAAP))
+    assert status == "ok"
+    assert derived["tangible_book_asof"] <= derived["balance_sheet_date"]
+    assert derived["tangible_book_withheld"] is None
+    assert not {"criteria", "verdict", "n_pass", "ch13", "eps_growth"} & set(derived)
+
+
+def test_shipped_row_keeps_displayed_and_audited_fields_only():
+    shipped = sync.ship_row({
+        "cik": "1", "pe": 8.0, "ptbv": 1.0, "sources": {}, "listed": "y",
+        "criteria": [], "verdict": "FAIL", "alignment": {}, "context_notes": [],
+        "last_filing": "2026-01-01",
+        "price_stats": {"high_52w": 10.0, "drawdown_weeks": 3},
+        "management_holdings": {"total_shares": 5, "source": "x",
+                                "people": [{"name": "A", "last_filed": "y"}]},
+    })
+    assert set(shipped) == {"cik", "pe", "ptbv", "sources", "listed",
+                            "price_stats", "management_holdings"}
+    assert shipped["price_stats"] == {"high_52w": 10.0}
+    assert shipped["management_holdings"] == {"total_shares": 5, "people": [{"name": "A"}]}
+
+
+def test_insider_share_class_flag_is_stored_and_reaches_the_payload(tmp_path):
+    conn = store.connect(tmp_path / "insiders.db")
+    person = {"cik": "1", "source": "SEC", "person": "9", "name": "A. Director",
+              "title": "Director", "shares": 600.0, "indirect_shares": 0.0,
+              "filed": "2026-10-01", "accn": "a1", "form": "4",
+              "last_filed": "2026-10-01", "mixed_classes": True}
+    store.set_insider_holdings(conn, "SEC", [person])
+    store.set_insider_holdings(conn, "EDINET", [{**person, "cik": "E1", "source": "EDINET",
+                                                 "mixed_classes": None}])
+    held = store.insider_holdings_by_cik(conn)
+    assert held["1"][0]["mixed_classes"] is True
+    assert held["E1"][0]["mixed_classes"] is False
+
+    store.upsert_company(conn, "1", "TEST", "Test")
+    store.put_snapshot(conn, "1", "ok", {"cik": "1", "shares": 1000.0})
+    summary = store.dashboard_rows(conn)[0]["management_holdings"]
+    assert summary["percent_withheld_reason"] == "the total adds several share classes"
+
+
+def test_an_existing_insider_table_gains_the_share_class_column(tmp_path):
+    import sqlite3
+    path = tmp_path / "old.db"
+    store.connect(path).close()
+    raw = sqlite3.connect(path)
+    raw.execute("DROP TABLE insider_holding")
+    raw.execute("CREATE TABLE insider_holding (cik TEXT, source TEXT, person TEXT, "
+                "name TEXT, title TEXT, shares REAL, indirect_shares REAL, filed TEXT, "
+                "accn TEXT, form TEXT, last_filed TEXT, PRIMARY KEY (cik, person))")
+    raw.commit()
+    raw.close()
+    conn = store.connect(path)
+    assert "mixed_classes" in {r[1] for r in conn.execute("PRAGMA table_info(insider_holding)")}
+
+
+def test_insiders_count_the_class_the_ticker_prices(tmp_path, monkeypatch):
+    conn = store.connect(tmp_path / "insiders.db")
+    store.upsert_company(conn, "0000000001", "TEST", "Test")
+    store.set_cover(conn, "0000000001", [{"symbol": "TEST", "title": "Class A Common Stock"}],
+                    "accn1")
+    seen = {}
+
+    class Edgar:
+        user_agent = "test"
+        cache_dir = tmp_path
+
+    monkeypatch.setattr(sync, "EdgarClient", Edgar)
+    monkeypatch.setattr(sync.insider_data, "quarter_urls", lambda *_: {})
+    monkeypatch.setattr(sync.insider_data, "management",
+                        lambda latest, class_titles=None: seen.update(class_titles) or [])
+    sync.insiders(conn, progress=lambda *_: None)
+    assert seen == {"0000000001": "Class A Common Stock"}

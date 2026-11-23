@@ -7,13 +7,11 @@ export function below(pct) {
   return n === 0 ? "0%" : `−${n}%`;
 }
 
-/** Weeks are the unit the price series comes in; nobody thinks in 137 of them. */
-export function spell(weeks) {
-  if (weeks == null) return "—";
-  if (weeks < 8) return `${weeks} week${weeks === 1 ? "" : "s"}`;
-  const months = Math.round(weeks / 4.35);
-  if (months < 18) return `${months} months`;
-  const years = Math.floor(months / 12);
-  const rest = months % 12;
-  return rest ? `${years}y ${rest}m` : `${years} years`;
+const SYMBOLS = { USD: "$", EUR: "€", GBP: "£", JPY: "¥" };
+
+/** Prefix for an amount: the four familiar symbols, otherwise the ISO code, so a
+ * CNY or CAD figure is never shown with a dollar sign. Missing means USD. */
+export function currencySymbol(currency) {
+  const code = currency ?? "USD";
+  return SYMBOLS[code] ?? `${code} `;
 }

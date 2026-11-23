@@ -44,3 +44,16 @@ export function compareRows(a, b, sorts, valueOf) {
   }
   return (a.ticker ?? "").localeCompare(b.ticker ?? "");
 }
+
+const LEGACY_SORT_KEYS = new Set(["grade", "ptbv", "fit"]);
+const DEFAULT_TABLE_SORT = { key: "mcap", dir: 1 };
+
+/** A saved sort restricted to the table's sortable keys. Retired grade/fit keys
+ * become market cap (largest first), and an empty result falls back to it too, so
+ * the default order is a real sort on a visible column. */
+export function tableSort(saved, allowed) {
+  const kept = normalizeSort(saved)
+    .map((item) => (LEGACY_SORT_KEYS.has(item.key) ? { ...DEFAULT_TABLE_SORT } : item))
+    .filter((item) => allowed.has(item.key));
+  return kept.length ? normalizeSort(kept) : [{ ...DEFAULT_TABLE_SORT }];
+}

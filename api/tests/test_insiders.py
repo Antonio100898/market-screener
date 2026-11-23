@@ -167,3 +167,110 @@ def test_shared_indirect_block_counts_once_and_overlap_withholds_percent():
     assert out["total_shares"] == 1_150 and out["percent_of_outstanding"] == 57.5
     out = insiders.summary([a, b], 1_000, today=date(2026, 11, 21))
     assert out["percent_of_outstanding"] is None and out["percent_withheld"] is True
+
+
+def _quarter_with_periods(tmp_path, name, submissions, owners, trans=(), holdings=()):
+    """Submissions as (accn, filed, period, form, none_owned)."""
+    path = tmp_path / f"{name}.zip"
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("SUBMISSION.tsv", _tsv(
+            "ACCESSION_NUMBER\tFILING_DATE\tPERIOD_OF_REPORT\tDOCUMENT_TYPE\tISSUERCIK\t"
+            "NO_SECURITIES_OWNED",
+            [f"{a}\t{f}\t{p}\t{form}\t{ISSUER}\t{none}" for a, f, p, form, none in submissions]))
+        z.writestr("REPORTINGOWNER.tsv", _tsv(
+            "ACCESSION_NUMBER\tRPTOWNERCIK\tRPTOWNERNAME\tRPTOWNER_RELATIONSHIP\tRPTOWNER_TITLE",
+            [f"{a}\tP1\tDOE JANE\tDirector\t" for a, *_ in submissions]))
+        z.writestr("NONDERIV_TRANS.tsv", _tsv(
+            "ACCESSION_NUMBER\tNONDERIV_TRANS_SK\tSECURITY_TITLE\tTRANS_DATE\t"
+            "SHRS_OWND_FOLWNG_TRANS\tDIRECT_INDIRECT_OWNERSHIP\tNATURE_OF_OWNERSHIP", trans))
+        z.writestr("NONDERIV_HOLDING.tsv", _tsv(
+            "ACCESSION_NUMBER\tNONDERIV_HOLDING_SK\tSECURITY_TITLE\t"
+            "SHRS_OWND_FOLWNG_TRANS\tDIRECT_INDIRECT_OWNERSHIP\tNATURE_OF_OWNERSHIP", holdings))
+    return path
+
+
+def _jane(*paths, class_titles=None):
+    latest = {}
+    for path in paths:
+        insiders.fold(path, {ISSUER}, latest)
+    return insiders.management(latest, class_titles)[0]
+
+
+def test_late_filing_or_amendment_about_an_earlier_period_does_not_replace_a_newer_holding(
+        tmp_path):
+    path = _quarter_with_periods(tmp_path, "2025q1", [
+        ("new", "10-FEB-2025", "07-FEB-2025", "4", ""),
+        # filed later, about January: an amendment of an earlier Form 4
+        ("amend", "20-FEB-2025", "08-JAN-2025", "4/A", ""),
+    ], [], trans=["new\t1\tCommon Stock\t07-FEB-2025\t500\tD\t",
+                  "amend\t2\tCommon Stock\t08-JAN-2025\t1100\tD\t"])
+    jane = _jane(path)
+    assert (jane["shares"], jane["accn"]) == (500, "new")
+
+    # an amendment of the latest period does replace what it amends
+    fix = _quarter_with_periods(tmp_path, "2025q2", [
+        ("fix", "01-APR-2025", "07-FEB-2025", "4/A", "")],
+        [], trans=["fix\t3\tCommon Stock\t07-FEB-2025\t550\tD\t"])
+    assert _jane(path, fix)["shares"] == 550
+
+
+def test_a_position_stands_until_a_later_filing_reports_it(tmp_path):
+    first = _quarter_with_periods(tmp_path, "2025q1", [
+        ("q1", "10-FEB-2025", "07-FEB-2025", "4", "")], [],
+        trans=["q1\t1\tCommon Stock\t07-FEB-2025\t500\tD\t"],
+        holdings=["q1\t1\tCommon Stock\t9000\tI\tBy Trust"])
+    later = _quarter_with_periods(tmp_path, "2025q2", [
+        ("q2", "10-MAY-2025", "07-MAY-2025", "4", "")], [],
+        trans=["q2\t2\tCommon Stock, par value $0.01\t07-MAY-2025\t400\tD\t"])
+    jane = _jane(first, later)
+    # the trust block is carried forward; the figure is dated by its oldest filing
+    assert (jane["shares"], jane["indirect_shares"]) == (9400, 9000)
+    assert (jane["filed"], jane["accn"]) == ("2025-02-10", "q1")
+
+    # a Form 3 states every holding, so it replaces every older position
+    form3 = _quarter_with_periods(tmp_path, "2025q3", [
+        ("q3", "10-AUG-2025", "07-AUG-2025", "3", "")], [],
+        holdings=["q3\t1\tCommon Stock\t300\tD\t"])
+    assert _jane(first, later, form3)["shares"] == 300
+    none = _quarter_with_periods(tmp_path, "2025q4", [
+        ("q4", "10-NOV-2025", "07-NOV-2025", "4", "1")], [])
+    assert (_jane(first, later, form3, none)["shares"],
+            _jane(first, later, form3, none)["accn"]) == (0, "q4")
+
+
+def test_share_classes_are_not_added_together(tmp_path):
+    path = _quarter_with_periods(tmp_path, "2025q1", [
+        ("q1", "10-FEB-2025", "07-FEB-2025", "4", "")], [],
+        holdings=["q1\t1\tClass A Common Stock\t100\tD\t",
+                  "q1\t2\tClass B Common Stock\t5000\tD\t"])
+    counted = _jane(path, class_titles={ISSUER: "Class A Common Stock, $0.001 par value"})
+    assert (counted["shares"], counted["mixed_classes"]) == (100, False)
+
+    unknown = _jane(path)
+    assert (unknown["shares"], unknown["mixed_classes"]) == (5100, True)
+    out = insiders.summary([unknown | {"source": "SEC"}], 1_000_000,
+                           today=date(2025, 6, 1))
+    assert out["total_shares"] == 5100
+    assert out["percent_of_outstanding"] is None and out["percent_withheld"] is True
+    assert out["percent_withheld_reason"] == "the total adds several share classes"
+
+
+def test_share_class_reads_the_class_a_title_names():
+    assert insiders.share_class("Class A Common Stock") == "a"
+    assert insiders.share_class("Series B Common Stock, par value $0.01") == "b"
+    assert insiders.share_class("Common Stock, $.01 par value") == "common"
+    assert insiders.share_class("Ordinary Shares") == "common"
+
+
+def test_a_holding_worded_differently_later_replaces_rather_than_adds(tmp_path):
+    first = _quarter_with_periods(tmp_path, "2025q1", [
+        ("q1", "10-FEB-2025", "07-FEB-2025", "4", "")], [],
+        holdings=["q1\t1\tClass A Common Stock\t199000\tD\t",
+                  "q1\t2\tClass A Common Stock\t374057\tI\t"])
+    later = _quarter_with_periods(tmp_path, "2025q2", [
+        ("q2", "10-MAY-2025", "07-MAY-2025", "4", "")], [],
+        holdings=["q2\t1\tCommon Stock\t250000\tD\t",
+                  "q2\t2\tClass A Common Stock\t3000000\tI\tBy LTHS Revocable Trust"])
+    jane = _jane(first, later)
+    assert (jane["shares"], jane["indirect_shares"], jane["mixed_classes"]) == (
+        3_250_000, 3_000_000, True)

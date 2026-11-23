@@ -73,8 +73,10 @@ class EdinetClient:
         if path.exists():
             return path.read_bytes()
         content = self._get(f"documents/{document_id}", type=1).content
-        if zipfile.is_zipfile(io.BytesIO(content)):
-            _write(path, content)
+        # EDINET can answer HTTP 200 with a JSON error body instead of the archive.
+        if not zipfile.is_zipfile(io.BytesIO(content)):
+            raise EdinetError(f"EDINET returned no XBRL archive for {document_id}")
+        _write(path, content)
         return content
 
 
@@ -92,6 +94,74 @@ def annual_filings(rows: list[dict]) -> list[dict]:
             if row.get("docTypeCode") in {"120", "130"} and row.get("xbrlFlag") == "1"
             and row.get("edinetCode") and row.get("secCode")
             and row.get("withdrawalStatus", "0") == "0"]
+
+
+def withdrawn_documents(rows) -> set[str]:
+    """Document IDs that EDINET lists as withdrawn.
+
+    A withdrawn document's own row carries status "2". The withdrawal notice
+    (status "1") is listed on the day of the withdrawal and names the withdrawn
+    document as its parent, so a withdrawal made after the original day's list
+    was retained is still found in a later day's list.
+    """
+    out: set[str] = set()
+    for row in rows:
+        status = row.get("withdrawalStatus") or "0"
+        if status == "2" and row.get("docID"):
+            out.add(row["docID"])
+        elif status == "1" and row.get("parentDocID"):
+            out.add(row["parentDocID"])
+    return out
+
+
+def annual_index(client: "EdinetClient", start: date, end: date,
+                 through: date | None = None) -> tuple[list[dict], set[str], date]:
+    """Annual reports submitted between `start` and `end`, without withdrawn ones.
+
+    Lists are read from `start` up to `through` (default: yesterday in Japan),
+    because withdrawals and edits of a report appear in the lists of later days.
+    A document listed on several days (EDINET lists an edit of a document's
+    details on the day of the edit) keeps the details of its latest listing. A
+    report is dropped when it, or the report it corrects, is withdrawn.
+
+    Returns the reports in submission order, the withdrawn document IDs, and
+    the last day whose list was read. Reading stops at the first unavailable
+    list after `end`; the returned day says how far withdrawals were checked.
+    """
+    if end < start:
+        raise ValueError("EDINET end date precedes start date")
+    through = max(end, through or datetime.now(_JST).date() - timedelta(days=1))
+    latest: dict[str, dict] = {}
+    first_day: dict[str, date] = {}
+    withdrawn: set[str] = set()
+    checked = start - timedelta(days=1)
+    day = start
+    while day <= through:
+        try:
+            rows = client.documents_on(day.isoformat())
+        except EdinetError:
+            if day <= end:
+                raise
+            break
+        withdrawn |= withdrawn_documents(rows)
+        for row in rows:
+            document = row.get("docID")
+            if document and row.get("docTypeCode") in {"120", "130"}:
+                submitted = str(row.get("submitDateTime") or "")[:10]
+                try:
+                    first_day[document] = date.fromisoformat(submitted)
+                except ValueError:
+                    first_day.setdefault(document, day)
+                latest[document] = row
+        checked = day
+        day += timedelta(days=1)
+    records = [latest[document] for document in
+               sorted(first_day, key=lambda document: first_day[document])
+               if start <= first_day[document] <= end]
+    records = [row for row in annual_filings(records)
+               if row["docID"] not in withdrawn
+               and row.get("parentDocID") not in withdrawn]
+    return records, withdrawn, checked
 
 
 def _unit(unit: ET.Element) -> str | None:

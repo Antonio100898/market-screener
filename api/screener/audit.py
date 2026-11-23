@@ -31,11 +31,10 @@ import argparse
 import json
 import re
 from datetime import date
-from decimal import Decimal
 from pathlib import Path
 
 from .normalize import _is_annual_form, _is_financial_form
-from .sources import statements
+from .sources import dera, statements
 from .sources.edgar import EdgarClient
 from .sync import DASHBOARD_JSON
 
@@ -58,6 +57,11 @@ SOURCED = (
     ("asset_quality.receivables", "receivables"),
     ("asset_quality.cash", "cash"),
     ("asset_quality.short_term_investments", "short_term_investments"),
+    ("long_term_debt", "long_term_debt"),
+    ("short_term_debt", "short_term_debt"),
+    ("total_debt", "total_debt"),
+    ("preferred_stock", "preferred_stock"),
+    ("temporary_equity", "temporary_equity"),
 )
 TOLERANCE = 0.005          # a rounded display figure, not a different number
 
@@ -68,12 +72,8 @@ def _facts(cik: str, cache: Path) -> dict:
     # Company Facts omits dimensioned observations. The independent SEC DERA
     # sidecar retains them, so an exact share-class source can still be checked
     # against accession, period, unit and dimension instead of being waived.
-    sidecar = cache / f"dimensioned_{cik}.json"
-    if not sidecar.exists():
-        return facts
-    try:
-        dimensioned = json.loads(sidecar.read_text())
-    except ValueError:
+    dimensioned = dera.load_sidecar(cache, cik)
+    if dimensioned is None:
         return facts
     for namespace, tags in (dimensioned.get("facts") or {}).items():
         for tag, data in tags.items():
@@ -83,6 +83,25 @@ def _facts(cik: str, cache: Path) -> dict:
                           .setdefault(unit, []))
                 target.extend(entries)
     return facts
+
+
+def _same_end(entry: dict, end: str | None) -> bool:
+    """DERA rounds a period end to the month end, so a flagged entry matches
+    any end in the same year and month."""
+    if entry.get("end") == end:
+        return True
+    return bool(entry.get("end_rounded_to_month") and end and entry.get("end")
+                and entry["end"][:7] == end[:7])
+
+
+def _same_start(entry: dict, start: str | None) -> bool:
+    """A flagged entry's start is the first of a month derived from its rounded
+    end; a 52-53 week year can truly start a few days earlier."""
+    if start is None or entry.get("start") == start:
+        return True
+    if not (entry.get("end_rounded_to_month") and entry.get("start")):
+        return False
+    return abs((date.fromisoformat(entry["start"]) - date.fromisoformat(start)).days) <= 7
 
 
 def _payload_field(row: dict, path: str):
@@ -114,7 +133,7 @@ def _at_period_end(facts: dict, tag_text: str, end: str | None) -> float | None:
     best = None
     for units in (facts.get("facts", {}).get(ns or "us-gaap", {}).get(tag) or {}).get("units", {}).values():
         for e in units:
-            if e.get("end") == end and "start" not in e:
+            if _same_end(e, end) and "start" not in e:
                 if best is None or e.get("filed", "") > best.get("filed", ""):
                     best = e
     return float(best["val"]) if best else None
@@ -154,6 +173,25 @@ def _fact_in_filing(facts: dict, source: dict) -> float | None:
     return found[0] if found else None
 
 
+def _operand_signs(tag_text: str) -> list[int]:
+    """The sign each tag carries in a derived formula, brackets honoured:
+    "A - (B - C)" is +A, -B, +C — not the -C a left-to-right reading gives.
+    Operators are spaced (" - "), so the hyphen in "us-gaap" is never one."""
+    signs, stack, sign = [], [1], 1
+    for token in re.findall(r"\(|\)|(?<=\s)[+-](?=\s)|[^\s()]+", tag_text):
+        if token == "(":
+            stack.append(stack[-1] * sign)
+            sign = 1
+        elif token == ")":
+            stack.pop()
+        elif token in "+-":
+            sign = -1 if token == "-" else 1
+        else:
+            signs.append(stack[-1] * sign)
+            sign = 1
+    return signs
+
+
 def _values_in_filing(facts: dict, ns: str, tag: str, source: dict) -> list[float]:
     """Every value the named filing reports for that exact period context.
 
@@ -175,9 +213,8 @@ def _values_in_filing(facts: dict, ns: str, tag: str, source: dict) -> list[floa
     for units in selected_units.values():
         for e in units:
             if (e.get("accn") == source.get("accn")
-                    and e.get("end") == source.get("end")
-                    and (source.get("start") is None
-                         or e.get("start") == source.get("start"))
+                    and _same_end(e, source.get("end"))
+                    and _same_start(e, source.get("start"))
                     and (e.get("segments") or "")
                     == (source.get("segments") or "")
                     and (not source.get("document")
@@ -209,12 +246,14 @@ def _source_values(facts: dict, source: dict) -> list[float]:
             for tag in tag_text.split(operator, 1)
         ]
     if len(operands) > 1 and operator:
+        signs = _operand_signs(tag_text)
+        if len(signs) != len(operands):
+            signs = [1] + [-1 if operator == " - " else 1] * (len(operands) - 1)
         totals = [0.0]
-        for index, part in enumerate(operands):
+        for sign, part in zip(signs, operands):
             values = _source_values(facts, part)
             if not values:
                 return []
-            sign = -1 if operator == " - " and index else 1
             totals = [total + sign * value for total in totals for value in values]
         return totals
     if " - " not in tag_text and " + " not in tag_text:
@@ -228,12 +267,16 @@ def _source_values(facts: dict, source: dict) -> list[float]:
 # On a small figure that is a 5% relative gap and nothing is wrong, which a purely
 # relative tolerance calls a defect.
 ROUNDING = 0.005
+# 0.6532 / 1.84 is exactly 0.355, displayed 0.35, and the binary difference is
+# 0.0050000000000000044: half a cent must not fail on representation error.
+FLOAT_MARGIN = 1e-9
 
 
 def _close(a, b, slack: float = 0.0) -> bool:
     if a is None or b is None:
         return a is b
-    return abs(a - b) <= max(ROUNDING, slack, TOLERANCE * max(abs(a), abs(b), 1e-9))
+    return abs(a - b) <= max(ROUNDING, slack,
+                             TOLERANCE * max(abs(a), abs(b), 1e-9)) + FLOAT_MARGIN
 
 
 def _identities(row: dict) -> list[tuple]:
@@ -246,9 +289,9 @@ def _identities(row: dict) -> list[tuple]:
     """
     out = []
 
-    def check(name, shown, expected, formula):
+    def check(name, shown, expected, formula, slack=0.0):
         if shown is not None and expected is not None:
-            out.append((name, shown, expected, formula))
+            out.append((name, shown, expected, formula, slack))
 
     ca, cl = row.get("current_assets"), row.get("current_liabilities")
     shares, quote_price = row.get("shares"), row.get("price")
@@ -273,13 +316,6 @@ def _identities(row: dict) -> list[tuple]:
               + (row.get("temporary_equity") or 0))
     equity = None if assets is None or liabilities is None else assets - liabilities - senior
 
-    # where one tag carries both, the two fields must still add up to it
-    goodwill_src = ((row.get("sources") or {}).get("goodwill") or {})
-    if "contained in" in goodwill_src.get("concept", ""):
-        check("goodwill + intangibles", (row.get("goodwill") or 0) + (row.get("intangibles") or 0),
-              row.get("intangibles"), "the combined line, split as 0 + all of it")
-    if ca is not None and cl:
-        check("current_ratio", _c(row, 2), ca / cl, "current assets / current liabilities")
     if equity is not None and shares:
         check("bvps", row.get("bvps"), equity / shares,
               "(assets - liabilities - preferred - minority - temporary equity) / shares")
@@ -290,9 +326,16 @@ def _identities(row: dict) -> list[tuple]:
         check("ncavps", row.get("ncavps"), (ca - liabilities - senior) / shares,
               "(current assets - all liabilities - preferred - minority) / shares")
     if price and row.get("ttm_eps"):
-        check("pe", _c(row, 1), price / row["ttm_eps"], "price / trailing EPS")
+        check("pe", row.get("pe"), price / row["ttm_eps"], "price / trailing EPS",
+              _rounding_slack(price, row["ttm_eps"]))
     if price and row.get("tbvps"):
-        check("ptbv", _c(row, 7), price / row["tbvps"], "price / tangible book per share")
+        check("ptbv", row.get("ptbv"), price / row["tbvps"], "price / tangible book per share",
+              _rounding_slack(price, row["tbvps"]))
+    dividend_year = row.get("dividend_yield_year")
+    dividends = (row.get("annual_dividends_per_share") or {}).get(str(dividend_year))
+    if price and dividends is not None:
+        check("dividend_yield", row.get("dividend_yield"), dividends / price * 100,
+              f"FY{dividend_year} dividends per share / price x 100")
     # Graham's chapter-13 margin is struck on a fiscal year, not on trailing
     # quarters: a year of sales against the same year's profit. The payload carries
     # both series, so the check uses the newest year they share.
@@ -334,7 +377,7 @@ def _identities(row: dict) -> list[tuple]:
     if row.get("options") is not None and row.get("rsus") is not None:
         check("equity_awards", row.get("equity_awards"), row["options"] + row["rsus"],
               "options + restricted stock")
-    # The debt criterion 3 weighed. A newer representation wins because mixing
+    # The settled debt shown in the panel. A newer representation wins because mixing
     # dates is not conservative, it is incoherent; only representations struck
     # on the same date are reconciled by taking the larger.
     lt, st, total = row.get("long_term_debt"), row.get("short_term_debt"), row.get("total_debt")
@@ -907,9 +950,8 @@ def _same_concept_in_another_filed_unit(facts: dict, source: dict,
         for entry in entries:
             if ((not source.get("accn")
                  or entry.get("accn") == source.get("accn"))
-                    and entry.get("end") == source.get("end")
-                    and (source.get("start") is None
-                         or entry.get("start") == source.get("start"))):
+                    and _same_end(entry, source.get("end"))
+                    and _same_start(entry, source.get("start"))):
                 values.append(float(entry["val"]))
         if values:
             matching[unit] = values
@@ -1240,6 +1282,33 @@ def _split_since(facts: dict, heading, shown: float, printed: float) -> bool:
                for small in counts for big in counts if small)
 
 
+def _filer_restated_per_share(facts: dict, filed: str, shown: float, printed: float) -> bool:
+    """Whether the filer itself later restated a per-share period by this factor.
+
+    Caspi's 1:30 reverse split shows in its own November 10-Q, which restates the
+    September quarter's EPS from -1.22 to -36.54, while no share count is ever
+    stated twice for one date. The filer's own restatement is the evidence."""
+    if not shown or not printed or not filed:
+        return False
+    factor = printed / shown
+    by_period: dict[tuple, list] = {}
+    for namespace in ("us-gaap", "ifrs-full"):
+        for tag, data in (facts.get("facts", {}).get(namespace) or {}).items():
+            if "PerShare" not in tag:
+                continue
+            for units in (data.get("units") or {}).values():
+                for e in units:
+                    if e.get("val"):
+                        by_period.setdefault((tag, e.get("start"), e.get("end")), []).append(
+                            (e.get("filed", ""), float(e["val"])))
+    for values in by_period.values():
+        values.sort()
+        for (_, old), (later, new) in zip(values, values[1:]):
+            if later > filed and abs(old / new - factor) <= 0.02 * abs(factor):
+                return True
+    return False
+
+
 def _restated_since(facts: dict, field: str, heading, shown: float) -> bool:
     """Whether the panel's figure is a later filing's revision of this one.
 
@@ -1370,6 +1439,7 @@ def _one_moment(row: dict, facts: dict) -> list[tuple]:
     "do the dates differ" but "did the filer already say something newer".
     """
     out = []
+    currency = (row.get("reporting_currency") or row.get("currency") or "USD").upper()
     for name, source in (row.get("sources") or {}).items():
         parent = (source or {}).get("end")
         if not parent:
@@ -1381,12 +1451,13 @@ def _one_moment(row: dict, facts: dict) -> list[tuple]:
             ns, _, bare = tag.partition(":")
             units = ((facts.get("facts", {}).get(ns or "us-gaap", {}).get(bare) or {})
                      .get("units", {}))
-            preferred_unit = (
+            # the piece's own unit: a yen filer's pieces are filed in JPY
+            unit = part.get("unit") or (
                 "shares" if name in ("shares", "options", "rsus", "cover_shares")
-                else "USD/shares" if name == "eps"
-                else "USD"
+                else f"{currency}/shares" if name == "eps"
+                else currency
             )
-            entries = list(units.get(preferred_unit, ()))
+            entries = list(units.get(unit, ()))
             # only forms the engine itself reads. Cycurion's line of credit has a
             # newer figure, but it stands in an S-1 — a registration statement, not
             # a periodic report — and the engine deliberately reads neither, so its
@@ -1394,7 +1465,73 @@ def _one_moment(row: dict, facts: dict) -> list[tuple]:
             newer = [e for e in entries if "start" not in e and e.get("end", "") > end
                      and _is_financial_form(e.get("form", ""))]
             if newer:
-                out.append((name, parent, [f"{bare} stands at {max(e['end'] for e in newer)}"]))
+                out.append((name, parent, [f"a newer {bare} stands at {max(e['end'] for e in newer)}"]))
+    return out
+
+
+STALE_DAYS = 400   # an instant fact older than this against the balance sheet is missing
+BALANCE_FIELDS = ("total_assets", "total_liabilities", "current_assets",
+                  "current_liabilities", "goodwill", "intangibles", "long_term_debt",
+                  "short_term_debt", "total_debt", "preferred_stock", "temporary_equity",
+                  "noncontrolling_interest", "shares")
+
+
+def _ends(source: dict | None) -> set[str]:
+    """Every balance-sheet date a figure rests on: its own and each piece's."""
+    source = source or {}
+    pieces = source.get("components") or ()
+    return {p["end"] for p in pieces if p.get("end")} or (
+        {source["end"]} if source.get("end") else set())
+
+
+def _one_date(row: dict) -> list[tuple]:
+    """Inputs too old for the balance sheet.
+
+    `_one_moment` asks whether the filer has said something newer for the same
+    tag; a discontinued tag never has, so age against the balance sheet is
+    checked on its own."""
+    out = []
+    sources = row.get("sources") or {}
+    bsd = row.get("balance_sheet_date")
+    if bsd:
+        for name in BALANCE_FIELDS:
+            if row.get(name) is None:
+                continue
+            for end in sorted(_ends(sources.get(name))):
+                days = (date.fromisoformat(bsd[:10]) - date.fromisoformat(end)).days
+                if days > STALE_DAYS:
+                    out.append((name, bsd, [f"dated {end}, {days} days before the balance sheet"]))
+    return out
+
+
+def _mixed_dates(row: dict) -> list[tuple]:
+    """Ratios whose inputs carry different dates inside the stale window.
+
+    Informational: a 10-K debt line beside 10-Q current figures is how filers
+    report, not an error. The note may name the dates instead."""
+    out = []
+    sources = row.get("sources") or {}
+    senior = ("preferred_stock", "noncontrolling_interest", "temporary_equity")
+    groups = (
+        ("current_ratio", row.get("current_assets") is not None
+         and bool(row.get("current_liabilities")),
+         ("current_assets", "current_liabilities")),
+        ("tbvps", row.get("tbvps") is not None,
+         ("total_assets", "total_liabilities", "goodwill", "intangibles") + senior),
+        ("ncavps", row.get("ncavps") is not None,
+         ("current_assets", "total_liabilities") + senior),
+    )
+    for name, shown, fields in groups:
+        if not shown:
+            continue
+        by_end = {}
+        for field in fields:
+            if row.get(field) is not None:
+                for end in _ends(sources.get(field)):
+                    by_end.setdefault(end, []).append(field)
+        if len(by_end) > 1:
+            out.append((name, max(by_end), ["inputs at more than one date: " + "; ".join(
+                f"{', '.join(sorted(set(f)))} at {end}" for end, f in sorted(by_end.items()))]))
     return out
 
 
@@ -1438,27 +1575,6 @@ def _derived_series(row: dict) -> list[tuple]:
     def check(name, shown, expected, formula, slack=0.0):
         if shown is not None and expected is not None:
             out.append((name, shown, expected, formula, slack))
-
-    eps = {int(y): v for y, v in (row.get("annual_eps") or {}).items()}
-    stats = row.get("ch13") or {}
-    if eps and stats.get("latest_fy"):
-        latest = stats["latest_fy"]
-        recent = [eps[y] for y in range(latest - 2, latest + 1) if y in eps]
-        if len(recent) == 3:
-            # The engine averages Decimal filing values, then converts once for
-            # display. Summing binary payload floats first can land on the other
-            # side of a half-cent boundary (VTEX: exact 0.035 -> 0.04).
-            exact_mean = sum(Decimal(str(v)) for v in recent) / Decimal(3)
-            check("ch13.avg_recent", stats.get("avg_recent"),
-                  round(float(exact_mean), 2), "mean of the last three years' EPS")
-        window = [eps[y] for y in range(latest - 9, latest + 1) if y in eps]
-        if window:
-            check("ch13.ten_year_present", stats.get("ten_year_present"), len(window),
-                  "how many of the last ten years have an EPS")
-            # strictly positive: a year earning exactly nothing was not a positive
-            # year, though it is also not the deficit criterion 4 tests for
-            check("ch13.ten_year_positive", stats.get("ten_year_positive"),
-                  sum(1 for v in window if v > 0), "how many of those earned something")
 
     earnings = row.get("owner_earnings") or {}
     component_map = dict(earnings.get("components") or [])
@@ -1620,6 +1736,11 @@ def _derived_series(row: dict) -> list[tuple]:
             check(f"annual_ratios.{year}.ptbv", cell.get("ptbv"), round(price / tangible, 2),
                   "that year's price over its tangible book value per share",
                   _rounding_slack(price, tangible))
+        sales = cell.get("sps")
+        if price and sales and sales > 0:
+            check(f"annual_ratios.{year}.ps", cell.get("ps"), round(price / sales, 2),
+                  "that year's price over its revenue per share",
+                  _rounding_slack(price, sales))
         revenue = (row.get("annual_revenue") or {}).get(year)
         gross_profit = (row.get("annual_gross_profit") or {}).get(year)
         income = (row.get("annual_net_income") or {}).get(year)
@@ -1782,11 +1903,6 @@ def _derived_series(row: dict) -> list[tuple]:
     return out
 
 
-def _c(row: dict, n: int):
-    """A criterion's displayed value, looked up by number — never by position."""
-    return next((c.get("value") for c in (row.get("criteria") or ()) if c.get("n") == n), None)
-
-
 # One of each shape the engine has to handle, so a pass means something: a
 # December mega-cap, a June filer, a financial, a REIT, a depositary receipt, a
 # dual-class, a loss-maker, a partnership, a small cap, a recent listing.
@@ -1797,24 +1913,28 @@ SPREAD = ("KO", "MSFT", "JPM", "O", "ZLAB", "GOOGL", "RIVN", "ET", "EML", "AAPL"
 def audit(rows: list[dict], cache: Path, quiet: bool = False, edgar=None) -> dict:
     totals = {"sourced_ok": 0, "sourced_bad": 0, "derived_ok": 0, "derived_bad": 0,
               "unchecked": 0, "mixed_dates": 0, "filing_ok": 0, "filing_bad": 0,
-              "filing_unknown": 0}
+              "filing_unknown": 0, "mixed_info": 0}
     problems = []
     uncheckable = []
     for row in rows:
         facts = _facts(row["cik"], cache)
         sources = row.get("sources") or {}
         lines = []
-        for field, key in SOURCED:
-            shown, source = _payload_field(row, field), sources.get(key)
+        annual_eps = row.get("annual_eps") or {}
+        newest_eps = (("annual_eps", annual_eps[max(annual_eps, key=int)], "eps")
+                      if annual_eps else None)
+        sourced = [(field, _payload_field(row, field), key) for field, key in SOURCED]
+        for field, shown, key in sourced + ([newest_eps] if newest_eps else []):
+            source = sources.get(key)
             if shown is None:
                 continue
             # HCA's goodwill tag died in 2011, so the engine carries the whole
             # combined intangibles line as intangibles and sets goodwill to 0 — the
-            # provenance says so in as many words. The pair still sums to the tagged
-            # figure, which is what tangible book deducts, so it is checked as a pair
-            # below rather than as two figures that each fail on their own.
+            # provenance says so in as many words. The pair is what tangible book
+            # deducts, so the pair is what must equal the combined filed line.
             if "contained in" in (source or {}).get("concept", ""):
-                continue
+                field = f"{field} + intangibles" if field == "goodwill" else field
+                shown = (row.get("goodwill") or 0) + (row.get("intangibles") or 0)
             if not source or not source.get("accn"):
                 totals["unchecked"] += 1
                 lines.append(("UNCHECKED", field, shown, None, "no provenance recorded"))
@@ -1822,6 +1942,12 @@ def audit(rows: list[dict], cache: Path, quiet: bool = False, edgar=None) -> dic
             ns, _, bare = (source.get("tag") or "").partition(":")
             ratio = _ratio(row) if field in ("shares", "cover_shares") else 1
             candidates = [v / ratio for v in _source_values(facts, source)]
+            if field == "annual_eps":
+                # a receipt's earnings are the ordinary share's times the ratio
+                candidates += [v * _ratio(row) for v in candidates if _ratio(row) != 1]
+                # a disclosed correction of a sign the filer tagged backwards
+                if "sign corrected" in source.get("concept", ""):
+                    candidates += [-v for v in candidates]
             if not candidates:                      # a derived or summed provenance
                 one = _fact_in_filing(facts, source)
                 candidates = [] if one is None else [one / ratio]
@@ -1831,41 +1957,54 @@ def audit(rows: list[dict], cache: Path, quiet: bool = False, edgar=None) -> dic
                 totals["unchecked"] += 1
                 lines.append(("UNCHECKED", field, shown, None,
                               f"{source['tag']} @ {source['accn']} not in the cached filing"))
-            elif _close(shown, filed):
+            elif _close(shown, filed) or (
+                    field == "annual_eps" and (
+                        _split_since(facts, None, shown, filed)
+                        or _filer_restated_per_share(facts, source.get("filed"), shown, filed))):
                 totals["sourced_ok"] += 1
             else:
                 totals["sourced_bad"] += 1
                 lines.append(("SOURCED", field, shown, filed,
                               f"{source['tag']} {source['end']} {source['accn']}"))
-        # The recurring dividend is the filing's direct quarterly per-share fact
-        # annualized fourfold (and, for an ADR, put onto the receipt basis). It is
-        # derived, but its one source still has to name the exact filing quarter.
-        recurring = row.get("recurring_dividend_per_share")
-        recurring_source = sources.get("recurring_dividend_per_share")
-        if recurring is not None:
-            raw = (_fact_in_filing(facts, recurring_source)
-                   if recurring_source and recurring_source.get("accn") else None)
-            expected = None if raw is None else raw * 4 * _ratio(row)
-            if expected is None:
-                totals["unchecked"] += 1
-                lines.append(("UNCHECKED", "recurring_dividend_per_share", recurring,
-                              None, "quarterly dividend provenance is unavailable"))
-            elif _close(recurring, expected):
-                totals["sourced_ok"] += 1
-            else:
-                totals["sourced_bad"] += 1
-                lines.append(("SOURCED", "recurring_dividend_per_share", recurring,
-                              expected, "quarterly filing rate x 4"))
+        # Each yearly dividend figure against the exact filing context it names.
+        # Per-share figures may sit on a later split or receipt basis than the
+        # filing, exactly as EPS does; dividends paid never moves.
+        for field, series_key in (("annual_dividends_per_share", "per_share"),
+                                  ("annual_dividends_paid", "paid")):
+            year_sources = (row.get("dividend_sources") or {}).get(series_key) or {}
+            for year, shown in (row.get(field) or {}).items():
+                source = year_sources.get(year)
+                filed = (_fact_in_filing(facts, source)
+                         if source and source.get("accn") else None)
+                name = f"{field}[{year}]"
+                if filed is None:
+                    totals["unchecked"] += 1
+                    lines.append(("UNCHECKED", name, shown, None,
+                                  "dividend provenance not in the cached filing"))
+                elif series_key == "paid" and _close(shown, filed):
+                    totals["sourced_ok"] += 1
+                elif series_key == "per_share" and (
+                        _close(shown, filed * _ratio(row))
+                        or _split_since(facts, None, shown, filed)
+                        or _filer_restated_per_share(facts, source.get("filed"), shown, filed)):
+                    totals["sourced_ok"] += 1
+                else:
+                    totals["sourced_bad"] += 1
+                    lines.append(("SOURCED", name, shown, filed,
+                                  f"{source['tag']} {source['end']} {source['accn']}"))
         for name, shown, expected, formula, *slack in _identities(row) + _derived_series(row):
             if _close(shown, expected, slack[0] if slack else 0.0):
                 totals["derived_ok"] += 1
             else:
                 totals["derived_bad"] += 1
                 lines.append(("DERIVED", name, shown, expected, formula))
-        for name, parent, stale in _one_moment(row, facts):
+        for name, parent, stale in _one_moment(row, facts) + _one_date(row):
             totals["mixed_dates"] = totals.get("mixed_dates", 0) + 1
             lines.append(("ONE-DATE", name, parent, None,
-                          "a newer value exists: " + ", ".join(stale)))
+                          "; ".join(stale)))
+        for name, parent, dates in _mixed_dates(row):
+            totals["mixed_info"] += 1
+            lines.append(("DATES", name, parent, None, "; ".join(dates)))
         if edgar is not None:
             for line in (against_filing(row, edgar, facts)
                          + against_income(row, edgar, facts)
@@ -1875,15 +2014,15 @@ def audit(rows: list[dict], cache: Path, quiet: bool = False, edgar=None) -> dic
                 totals[bucket] += 1
                 if line[0] != "FILING-OK":       # matches are counted, not printed
                     lines.append(line)
-        bad = [ln for ln in lines if ln[0] not in ("UNCHECKED", "FILING?")]
+        bad = [ln for ln in lines if ln[0] not in ("UNCHECKED", "FILING?", "DATES")]
         uncheckable.extend((row["ticker"], line) for line in lines
                            if line[0] == "UNCHECKED")
         if bad:
             problems.append((row["ticker"], bad))
-        if not quiet:
+        if not quiet or bad:
             mark = "FAIL" if bad else "ok"
             print(f"  {row['ticker']:8s} {mark}")
-            for kind, name, shown, expected, why in lines:
+            for kind, name, shown, expected, why in (bad if quiet else lines):
                 print(f"      {kind:9s} {name:16s} shows {shown!r} "
                       f"{'vs ' + repr(round(expected, 4)) if expected is not None else ''}   {why}")
     return {"totals": totals, "problems": problems,
@@ -1911,8 +2050,12 @@ def main(argv=None) -> int:
     everything = json.loads(args.dashboard.read_text())["rows"]
     by_ticker = {r["ticker"]: r for r in everything if r.get("ticker")}
     if args.ticker:
-        wanted = [by_ticker[t.strip().upper()] for t in args.ticker.split(",")
-                  if t.strip().upper() in by_ticker]
+        asked = [t.strip().upper() for t in args.ticker.split(",") if t.strip()]
+        unknown = [t for t in asked if t not in by_ticker]
+        if unknown:
+            print(f"not in the payload: {', '.join(unknown)}")
+            return 2
+        wanted = [by_ticker[t] for t in asked]
     elif args.all:
         wanted = everything
     elif args.sample:
@@ -1928,7 +2071,8 @@ def main(argv=None) -> int:
     t = result["totals"]
     print(f"\n  values matching the filing they name : {t['sourced_ok']} ok, {t['sourced_bad']} wrong")
     print(f"  figures matching their own arithmetic: {t['derived_ok']} ok, {t['derived_bad']} wrong")
-    print(f"  components superseded by a newer filing: {t['mixed_dates']}")
+    print(f"  stale or superseded inputs           : {t['mixed_dates']}")
+    print(f"  ratios with inputs at several dates  : {t.get('mixed_info', 0)} (informational)")
     print(f"  matching the published statement     : {t['filing_ok']} ok, {t['filing_bad']} wrong"
           f" ({t['filing_unknown']} lines not printed)")
     print(f"  not checkable from the payload       : {t['unchecked']}")

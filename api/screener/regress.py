@@ -31,9 +31,8 @@ from . import evidence, store
 from .sources.edgar import EdgarClient
 from . import profiles
 from .sync import (
-    DASHBOARD_JSON, PRICEABLE_LISTINGS, _derive_cached_worker, _index_tickers, _mark_peer_efficiency,
-    _price_the_ratio_history, _reporting_currency, _strip_detail_only_evidence,
-    apply_price,
+    DASHBOARD_JSON, PRICEABLE_LISTINGS, _QUOTE_FIELDS, _derive_cached_worker, _index_tickers,
+    _price_the_ratio_history, _reporting_currency, apply_price, ship_row,
 )
 
 # Fields whose value is a live quote or a clock reading rather than a product of
@@ -42,8 +41,16 @@ VOLATILE = frozenset({
     "price", "price_asof", "quote_time", "generated", "price_stats",
     "price_session", "market_state", "market_state_asof",
     "engine_version", "as_of",
-    # dropped from the payload on the way out: engine-internal, no reader
-    "ttm_eps_vintage",
+})
+# Fields the shipped row holds that derive does not produce: company metadata
+# merged by the store, and quote, FX, history and index state set by export.
+# Every other field comes from the fresh derive, so a field the engine stops
+# emitting shows as removed.
+EXPORT_OWNED = frozenset({
+    "ticker", "name", "industry", "sector", "exchange",
+    "incorporation", "listed", "management_holdings", *_QUOTE_FIELDS,
+    "fx", "quote_refresh_warning", "price_history_warning",
+    "price_history_basis", "price_stats", "index_memberships",
 })
 # How far a number may drift before it counts as moved: enough to ignore the last
 # decimal place of a rounded figure, not enough to hide a real change.
@@ -101,6 +108,11 @@ def _fx_history_for_row(conn, row: dict) -> list:
     return (record or {}).get("closes") or []
 
 
+def _merged_row(shipped: dict, fresh: dict) -> dict:
+    """A fresh derive plus only the shipped fields that export, not derive, owns."""
+    return {**fresh, **{key: shipped[key] for key in EXPORT_OWNED if key in shipped}}
+
+
 def compare(sample: int | None, tickers: set[str] | None, field: str | None,
             progress=print, baseline: Path | None = None) -> dict:
     """Recompute and diff. Returns {field: [(ticker, before, after), ...]}."""
@@ -118,11 +130,6 @@ def compare(sample: int | None, tickers: set[str] | None, field: str | None,
     edgar = EdgarClient()
     index = _index_tickers(conn, edgar)
     loader = evidence.EvidenceLoader(conn, edgar)
-    # Export builds the auditor and delisting notes from these, then drops them from
-    # the payload. Without them the notes cannot be rebuilt and read as deleted.
-    events = store.events_by_cik(conn)
-    events_from = {r["cik"]: r["events_from"] for r in
-                   conn.execute("SELECT cik, events_from FROM company").fetchall()}
 
     candidates: list[tuple[dict, dict]] = []
     failed = []
@@ -175,9 +182,7 @@ def compare(sample: int | None, tickers: set[str] | None, field: str | None,
                     continue
                 # `derive` is only half the pipeline. Export merges stored metadata into
                 # the row and enriches it; retain fields that derive does not own.
-                merged = {**row, **fresh,
-                          "filing_events": events.get(cik, []),
-                          "events_from": events_from.get(cik),
+                merged = {**_merged_row(row, fresh),
                           "last_filing": conn.execute(
                               "SELECT last_filing FROM company WHERE cik = ?", (cik,)
                           ).fetchone()["last_filing"]}
@@ -194,21 +199,10 @@ def compare(sample: int | None, tickers: set[str] | None, field: str | None,
 
     candidates = [completed[order] for order in sorted(completed)]
 
-    # The full mandatory run can recompute peer medians exactly. A ticker/sample
-    # run retains the shipped peer record because an incomplete peer universe is
-    # less accurate than the baseline it is diagnosing.
-    if tickers is None and sample is None:
-        for _, merged in candidates:
-            merged.pop("peer_efficiency", None)
-        _mark_peer_efficiency([merged for _, merged in candidates])
-
     changes: dict[str, list] = defaultdict(list)
     for i, (row, merged) in enumerate(candidates, 1):
         merged.update(profiles.enrich(merged))
-        for gone in ("filing_events", "events_from", "last_filing",
-                     "ttm_eps_vintage"):                 # popped on the way out
-            merged.pop(gone, None)
-        _strip_detail_only_evidence(merged)
+        ship_row(merged)
         old, new = _flat(row), _flat(merged)
         for key in sorted(set(old) | set(new)):
             if field and not key.startswith(field):

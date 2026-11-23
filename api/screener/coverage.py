@@ -135,7 +135,7 @@ OUT_OF_SCOPE = (
     (r"RestructuringAndRelated|BusinessExitCosts|SeveranceCosts|GainLossOnDispositionOfAssets|GainLossOnSaleOfBusiness|GainsLossesOnExtinguishmentOfDebt|GainLossOnInvestments$|UnrealizedGainLossOnInvestments$|RealizedInvestmentGainsLosses|DebtSecuritiesRealizedGainLoss|OtherThanTemporaryImpairment",
      "one-time items: read as earnings-quality notes where material"),
     (r"Dividends?Declared|DistributionsMade$|DividendsPreferredStock|PreferredStockDividendsIncomeStatementImpact|PreferredStockDividendRate|DividendsPayableAmountPerShare|CommonStockDividendsPerShareDeclared\w|DistributionMadeToLimitedPartnerDistributionsDeclaredPerUnit|DividendsShareBasedCompensation",
-     "payout variants: the DIVIDEND_TAGS chain reads paid/declared canonicals; declarations and preferred lines restate or are excluded by design"),
+     "payout variants: the dividend chains read per-share paid/declared and cash-flow dividends paid; equity-statement declarations and preferred lines restate or are excluded by design"),
     (r"AllocatedShareBasedCompensation|EmployeeBenefits|SuppliesExpense|OtherSellingGeneralAndAdministrativeExpense|SalariesAndWages|OfficersCompensation",
      "compensation expense composition"),
     (r"EntityCommonStockSharesOutstanding|EntityPublicFloat|EntityNumberOfEmployees|EntityListingDepositoryReceiptRatio",
@@ -444,11 +444,12 @@ def _consumed_tags(snap) -> set[str]:
     for name in ("current_assets", "current_liabilities", "long_term_debt", "short_term_debt",
                  "total_assets", "total_liabilities", "goodwill", "intangibles",
                  "preferred_stock", "temporary_equity", "noncontrolling_interest",
-                 "shares_outstanding", "dividend", "total_debt"):
+                 "shares_outstanding", "total_debt"):
         take(getattr(snap, name))
     for series in (snap.annual_eps, snap.annual_net_income, snap.annual_revenue,
                    snap.annual_gross_profit,
-                   snap.annual_operating_income):
+                   snap.annual_operating_income,
+                   snap.annual_dividends_per_share, snap.annual_dividends_paid):
         for fact in series.values():
             take(fact)
     for fact in snap.ttm_eps_inputs:
@@ -544,7 +545,7 @@ _CONSTRUCTED_FIELDS = (
     "total_assets", "total_liabilities", "current_assets", "current_liabilities",
     "long_term_debt", "short_term_debt", "total_debt", "goodwill", "intangibles",
     "preferred_stock", "temporary_equity", "noncontrolling_interest",
-    "shares_outstanding", "dividend",
+    "shares_outstanding",
 )
 
 

@@ -9,12 +9,18 @@ from __future__ import annotations
 
 import re
 from calendar import monthrange
+from dataclasses import replace
+from itertools import combinations
 from datetime import date, timedelta
 from decimal import Decimal
 
+from . import filing_corrections
 from .models import (AnnualOperatingReturn, AnnualOwnerEarnings, Fact,
                      FinancialSnapshot, OwnerEarnings, Provenance)
 from .sources import cover
+
+# Per-company filing corrections and the reason for each: data/filing_corrections.json
+_CORRECTIONS = filing_corrections.load()
 
 
 class UnsupportedFilerError(Exception):
@@ -288,54 +294,23 @@ SEPARATELY_PRESENTED_RESEARCH_EXPENSE_TAGS = (
     # R&D line and leaves acquired IPR&D as the small constrained residual.
     "ResearchAndDevelopmentExpenseExcludingAcquiredInProcessCost",
 )
-DIVIDEND_TAGS = (
-    ("PaymentsOfDividendsCommonStock", ("USD",)),
-    ("DividendsCommonStockCash", ("USD",)),
-    ("DividendsCommonStock", ("USD",)),
-    ("CommonStockDividendsPerShareDeclared", ("USD/shares",)),
-    ("CommonStockDividendsPerShareCashPaid", ("USD/shares",)),
-    # Partnerships distribute rather than pay dividends; the LP payout to
-    # unitholders is the common payout for criterion 5 (EPD, MPLX, UAN). The
-    # LLC-member variant is deliberately ABSENT: in Up-C structures it names
-    # payouts to NCI holders only and would mark non-payers as paying.
-    ("DistributionMadeToLimitedPartnerCashDistributionsPaid", ("USD",)),
-    ("DistributionMadeToLimitedPartnerDistributionsPaidPerUnit", ("USD/shares",)),
-    # BDCs/investment companies: the per-share element first — MAIN's dollar
-    # amount tag carries supplemental-declaration fragments, the per-share one
-    # reproduces the true total (BXSL: 3.08 x shares == the paid amount).
-    ("InvestmentCompanyDistributionToShareholdersPerShare", ("USD/shares",)),
-    ("InvestmentCompanyDividendDistribution", ("USD",)),
-    # Aggregates below: they roll up preferred, GP/IDR and noncontrolling
-    # distributions too, so they evidence "a payout" but not specifically a
-    # common one. Tried last and labelled in provenance so criterion 5
-    # discloses what it rested on.
-    ("PaymentsOfOrdinaryDividends", ("USD",)),
-    ("PaymentsOfDividends", ("USD",)),
-    ("DividendsCash", ("USD",)),
-    ("Dividends", ("USD",)),
-    ("PartnersCapitalAccountDistributions", ("USD",)),
+# Dividends per share as the company reports them for its fiscal year. Where a
+# year carries both, cash paid outranks declared. Partnerships report a per-unit
+# distribution and investment companies a per-share distribution.
+DIVIDEND_PER_SHARE_TAGS = (
+    "CommonStockDividendsPerShareCashPaid",
+    "CommonStockDividendsPerShareDeclared",
+    "DistributionMadeToLimitedPartnerDistributionsPaidPerUnit",
+    "InvestmentCompanyDistributionToShareholdersPerShare",
 )
-_AGGREGATE_DIVIDEND_TAGS = frozenset((
-    "PaymentsOfOrdinaryDividends", "PaymentsOfDividends", "DividendsCash", "Dividends",
-    "InvestmentCompanyDividendDistribution", "PartnersCapitalAccountDistributions",
-))
-# inbound dividends (received/income/proceeds/equity-method), subsidiary
-# minority-interest payouts, preferred-only lines, EPS-allocation mechanics
-# (undistributed/distributable), temporary-equity accretion, and cost lines that
-# merely contain the word "distribution" are not common payouts
-_DIVIDEND_EVIDENCE_EXCLUDE_RE = re.compile(
-    r"received|income|proceeds|equitymethod|minorityinterest|noncontrolling|preferred"
-    r"|receivable|paidtoparent|policyholder|temporaryequity|statutoryaccounting"
-    r"|undistributed|distributable|affiliates|servicing|productionanddistribution"
-    r"|propertyplant|deferredcompensation|fees"
-    # ...and elements that cannot be a payment at all. Withholding a verdict is the
-    # conservative direction, but it withheld one Graham's criterion could give for
-    # 218 companies — BJ's, MicroStrategy, Celsius, CoreWeave among them — on the
-    # strength of a capacity disclosure, a balance-sheet payable, an equity
-    # reclassification or an option-pricing input.
-    r"|amountavailablefor|capitaladequacy|payablecurrent|payablenoncurrent"
-    r"|additionalpaidincapital|expecteddividend|dividendrate|dividendyield"
-    r"|excludinginterestanddividends|arrearage|dividendspayable", re.I
+# Dividends paid, from the cash-flow statement: the common-specific line first,
+# then the statement's dividends-paid total. The LLC-member distribution is absent
+# on purpose: in Up-C structures it names payouts to noncontrolling holders only.
+DIVIDENDS_PAID_TAGS = (
+    "PaymentsOfDividendsCommonStock",
+    "PaymentsOfDividends",
+    "PaymentsOfOrdinaryDividends",
+    "DistributionMadeToLimitedPartnerCashDistributionsPaid",
 )
 # Preferred dividends come out of income before anything reaches the common:
 # EPS already nets them, the NetIncomeLoss tag does not, so every NI-vs-EPS
@@ -352,65 +327,19 @@ PREFERRED_DIVIDEND_TAGS = (
     "DividendsPreferredStockCash",
 )
 _ANNUAL_DAYS = range(340, 401)  # full-fiscal-year duration incl. 52/53-week years
-_DIVIDEND_RECENCY_DAYS = 400  # broad window for the unknown-evidence scan only
-# "currently pays" window scales with the fact's own tagging cadence: a suspended
-# quarterly payer fails within ~2 quarters, while annual-only taggers aren't false-failed
-_DIVIDEND_LAG_DAYS = 60
 _STALE_DAYS = 400  # instant facts older than this vs the latest balance sheet are treated as missing
+# Statement totals that date a balance sheet when no total-assets line is filed.
+_BALANCE_DATE_ANCHORS = (
+    "AssetsCurrent", "LiabilitiesCurrent", "Liabilities", "StockholdersEquity",
+    "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest",
+    "PartnersCapital",
+)
 
-# Non-recurring / non-cash lines big enough to decide criterion 1 on their own.
-NONCASH_TAGS = (
-    ("InventoryLIFOReserveEffectOnIncomeNet", "inventory valuation (LCM/LIFO) adjustment"),
-    ("AssetImpairmentCharges", "asset impairment"),
-    ("GoodwillImpairmentLoss", "goodwill impairment"),
-    ("ImpairmentOfIntangibleAssetsExcludingGoodwill", "intangible-asset impairment"),
-    ("RestructuringCharges", "restructuring charges"),
-    ("InventoryWriteDown", "inventory write-down"),
-    ("BusinessCombinationAcquisitionRelatedCosts", "acquisition costs"),
-    ("OtherNonrecurringIncomeExpense", "other nonrecurring income/expense"),
-    # The 2025 taxonomy added the expense-only presentation element. Bruker
-    # files it beside the older income/expense element for the exact same
-    # "Other charges, net" rollup; `seen` below prevents that dual tagging from
-    # producing two warnings, while filers that use only the successor still
-    # remain visible.
-    ("OtherNonrecurringExpense", "other nonrecurring expense"),
-    ("InducedConversionOfConvertibleDebtExpense", "induced debt-conversion expense"),
-)
-# GIS files the rollup AND both specific impairments at different amounts; the
-# rollup speaks only when neither specific line produced a material note.
-_IMPAIRMENT_ROLLUP = ("GoodwillAndIntangibleAssetImpairment", "goodwill and intangible impairment")
-_IMPAIRMENT_SPECIFICS = frozenset(("GoodwillImpairmentLoss", "ImpairmentOfIntangibleAssetsExcludingGoodwill"))
-# Gain-signed lines: a positive value ADDS to pre-tax income. One-time gains
-# silently flatter the P/E test the same way one-time charges depress it.
-GAIN_TAGS = (
-    ("GainLossOnInvestments", "investment gain/loss"),
-    ("GainOnSaleOfInvestments", "investment sale gain"),
-    ("UnrealizedGainLossOnInvestments", "unrealized investment gain/loss"),
-    ("GainLossOnSaleOfPropertyPlantEquipment", "property disposal gain/loss"),
-    ("GainLossOnSaleOfProperty", "property disposal gain/loss"),
-    ("GainOrLossOnSaleOfStockInSubsidiary", "subsidiary stock sale gain/loss"),
-    ("GainLossOnDispositionOfAssets1", "asset disposition gain/loss"),
-    ("SaleAndLeasebackTransactionGainLossNet", "sale-and-leaseback gain/loss"),
-)
-# Warrant remeasurement has no reliable sign convention in the wild (AMZN vs
-# CVNA file opposite orientations), so its note reports magnitude only.
-_WARRANT_TAG = ("FairValueAdjustmentOfWarrants", "warrant fair-value remeasurement")
-_NEUTRAL_QUALITY_TAGS = (
-    # The element reports an income-statement effect but does not define whether
-    # a positive fact is a gain or a loss. OPK uses it around foreign-currency/
-    # highly-inflationary accounting, so disclose magnitude without inventing a
-    # direction.
-    ("AmountRecognizedInIncomeDueToInflationaryAccounting",
-     "highly inflationary accounting effect"),
-)
 PRETAX_TAGS = (
     "IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest",
     "IncomeLossFromContinuingOperationsBeforeIncomeTaxesMinorityInterestAndIncomeLossFromEquityMethodInvestments",
     "IncomeLossFromContinuingOperationsBeforeIncomeTaxesForeignAndDomestic",
 )
-_NONCASH_MATERIALITY = Decimal("0.10")  # share of pre-tax income
-_SUSPENSION_SHARE = Decimal("0.10")     # ...of the typical year, or the record broke
-_SHARE_DIVERGENCE = Decimal("0.05")     # worth disclosing
 # Beyond this the composite stops being arithmetic: subtracting a per-share figure
 # struck on a pre-IPO share count from one struck after the raise produces a number
 # that describes no company. A 2025 IPO showed +9.58 built from a -12.80 that was
@@ -437,16 +366,19 @@ def _debt_figures(gaap: dict, fresh: date | None,
     a short bucket larger than the current liabilities containing it, a long bucket
     that is only a lease while the company's own history shows borrowings, a rollup
     older than its parts, a rollup smaller than a part it must contain. Returns
-    (total, long, short); criterion 3 reconciles the three in `settled_debt`.
+    (total, long, short); `balance.settled_debt` reconciles the three.
     """
-    total_debt = _latest_instant_across(
-        gaap, "TotalDebt",
-        ("DebtLongtermAndShorttermCombinedAmount", "DebtAndCapitalLeaseObligations",
-         "LongTermDebtAndCapitalLeaseObligationsIncludingCurrentMaturities"),
-        not_before=fresh,
-    )
-    long_term_debt, ltd_suppress = _long_term_debt(gaap, fresh)
-    short_term_debt = _short_term_debt(gaap, fresh, suppress=ltd_suppress)
+    # short = everything due within a year; long = due after a year; the total is
+    # the company's own total by meaning (see `_total_debt`)
+    short_term_debt = _short_term_debt(gaap, fresh)
+    # the filing's own due-after-one-year line, unless instrument lines describe a
+    # newer balance sheet than it does
+    due_after = _due_after_one_year(gaap, fresh)
+    instruments = _without_current_twins(gaap, _long_term_debt(gaap, fresh), short_term_debt)
+    long_term_debt = (due_after if due_after is not None and (
+        instruments is None
+        or due_after.provenance.period_end >= instruments.provenance.period_end)
+        else instruments)
     # Short-term debt is a line INSIDE current liabilities, so a bucket larger than
     # the whole cannot be right: 60 rows shipped one, Lumentum at $6.477B against
     # $3.865B of current liabilities and IBM at $11.547B where its 10-Q says
@@ -459,7 +391,7 @@ def _debt_figures(gaap: dict, fresh: date | None,
         biggest = max(short_term_debt.provenance.components,
                       key=lambda c: _component_value(gaap, c, fresh) or Decimal(0))
         recovered = _latest_instant(gaap, biggest.concept,
-                                    (biggest.tag.split(":", 1)[-1],), not_before=fresh)
+                                    (_canonical_tag(biggest.tag),), not_before=fresh)
         short_term_debt = (recovered if recovered is not None
                            and recovered.value <= current_liabilities.value else None)
 
@@ -467,36 +399,13 @@ def _debt_figures(gaap: dict, fresh: date | None,
     # Ford's fresh debt elements are a $754M lease liability while its own funding
     # arm carries orders of magnitude more; its noncurrent debt tag went stale in
     # 2020 and the staleness guard correctly dropped it, leaving the lease alone to
-    # answer criterion 3 at 0.09x. Where the filer's history shows borrowings the
+    # report a 0.09x debt load. Where the filer's history shows borrowings the
     # bucket cannot see, the figure is missing, not small.
     if (long_term_debt is not None
             and all("FinanceLease" in t for t in _tags_behind(long_term_debt))
             and _debt_elsewhere(gaap, long_term_debt)):
         long_term_debt = None
-    # A combined rollup older than the parts is the stale-tag trap in another
-    # place: SRI's rollup froze at $0.9M while LongTermDebt moved to $180.9M a
-    # quarter later. The fresher basis wins; criterion 3 then uses the parts.
-    parts_end = max((f.provenance.period_end for f in (long_term_debt, short_term_debt)
-                     if f is not None and f.provenance.period_end is not None), default=None)
-    if (total_debt is not None and parts_end is not None
-            and total_debt.provenance.period_end is not None
-            and total_debt.provenance.period_end < parts_end):
-        total_debt = None
-    # A rollup smaller than a part it must contain is not a total but a fragment
-    # wearing a total's tag: Pangaea attaches
-    # LongTermDebtAndCapitalLeaseObligationsIncludingCurrentMaturities to a single
-    # $38.5M "current portion of financing obligations" line while $235.6M of
-    # noncurrent debt sits on the same balance sheet, and criterion 3 then reads a
-    # 3.75x debt load as 0.52x. Sixty-four filers ship a "total" below their own
-    # long-term part, 58 of them at an identical period end, so staleness cannot
-    # explain it. Only a same-date comparison can say the two describe one moment.
-    if total_debt is not None:
-        for part in (long_term_debt, short_term_debt):
-            if (part is not None
-                    and part.provenance.period_end == total_debt.provenance.period_end
-                    and total_debt.value < part.value):
-                total_debt = None
-                break
+    total_debt = _total_debt(gaap, fresh, long_term_debt, short_term_debt)
     return total_debt, long_term_debt, short_term_debt
 
 
@@ -656,6 +565,7 @@ def build_snapshot(
     foreign_identity_filing: tuple[str, str] | None = None,
 ) -> FinancialSnapshot:
     facts = companyfacts.get("facts", {})
+    dimensioned = _with_exact_dera_dates(dimensioned, facts)
     adapter = companyfacts.get("_adapter") or {}
     canonical_adapter = (
         adapter.get("statement_basis") == "canonical"
@@ -671,7 +581,8 @@ def build_snapshot(
     )
     gaap = _with_fiscal_calendar(
         facts.get("canonical", {}) if statement_basis == "canonical"
-        else facts.get("us-gaap", {}) if statement_basis == "us-gaap"
+        else _with_renamed_balance_lines(facts.get("us-gaap", {}), dimensioned)
+        if statement_basis == "us-gaap"
         else _ifrs_as_us_gaap(facts.get("ifrs-full", {})),
         cik=cik,
     )
@@ -748,16 +659,22 @@ def build_snapshot(
         ttm_revenue, ttm_revenue_inputs = None, ()
 
     # LiabilitiesAndStockholdersEquity equals total assets by the accounting identity,
-    # so it stands in for an untagged Assets total. Keep the normal priority chain:
-    # independently advancing this side of the balance sheet can pair it with a
-    # stale liability total from another date.
-    total_assets = _latest_instant(
+    # so it stands in for an untagged Assets total. The newest of the two anchors the
+    # balance sheet: a stopped Assets tag (TGLO's ends in 2018 beside a 2026
+    # statement) would otherwise date every fresh figure years back. A liability
+    # total from another date is withheld by the alignment guard below.
+    total_assets = _latest_instant_across(
         gaap, "Assets", ("Assets", "LiabilitiesAndStockholdersEquity"))
     # §5.1: a concept absent from recent filings is missing, not resurrectable from
-    # a years-old filing (e.g. a filer that stopped reporting Goodwill).
+    # a years-old filing (e.g. a filer that stopped reporting Goodwill). A filer
+    # with no total-assets line still has a balance-sheet date: MNY's IFRS
+    # statements tag no Assets, and without an anchor its 2021 goodwill shipped
+    # beside a 2024 balance sheet.
+    anchor = total_assets or _latest_instant_across(
+        gaap, "Balance-sheet date", _BALANCE_DATE_ANCHORS)
     fresh = (
-        total_assets.provenance.period_end - timedelta(days=_STALE_DAYS)
-        if total_assets and total_assets.provenance.period_end
+        anchor.provenance.period_end - timedelta(days=_STALE_DAYS)
+        if anchor and anchor.provenance.period_end
         else None
     )
     # Assets cannot be negative. A filer that tags them so has made a sign error,
@@ -795,6 +712,19 @@ def build_snapshot(
             if all(f is not None for f in matched):
                 current_assets, current_liabilities = matched
                 break
+    # A classified pair belongs to the balance sheet the totals describe. A pair
+    # that stopped before the newest total-assets date is not that statement
+    # (DOMH's stopped current assets read four times its current total assets):
+    # take the pair at that date, or leave the sheet unclassified.
+    anchor_end = total_assets.provenance.period_end if total_assets else None
+    if anchor_end is not None and any(
+            f is not None and f.provenance.period_end != anchor_end
+            for f in (current_assets, current_liabilities)):
+        slots = (("AssetsCurrent", ("AssetsCurrent",)),
+                 ("LiabilitiesCurrent", ("LiabilitiesCurrent",)))
+        matched = [_at_period_end(gaap, concept, tags, anchor_end) for concept, tags in slots]
+        current_assets, current_liabilities = (
+            matched if all(f is not None for f in matched) else (None, None))
     total_debt, long_term_debt, short_term_debt = _debt_figures(
         gaap, fresh, current_liabilities)
     options_outstanding = _latest_instant(gaap, "OptionsOutstanding", OPTION_COUNT_TAGS,
@@ -842,10 +772,6 @@ def build_snapshot(
     # corrupt cash-flow series or erase valid annual IFRS history.
     aligned_total_assets = total_assets
     aligned_total_liabilities = total_liabilities
-    unclassified_balance_sheet = (
-        current_assets is None and current_liabilities is None
-        and total_assets is not None
-    )
     if (total_assets is not None and total_liabilities is not None
             and total_assets.provenance.period_end is not None
             and total_liabilities.provenance.period_end is not None
@@ -892,16 +818,14 @@ def build_snapshot(
             ("LimitedPartnersCapitalAccountUnitsOutstanding",), unit=("shares",), not_before=fresh,
         )
     annual_preferred_dividends = _annual_union(gaap, PREFERRED_DIVIDEND_TAGS)
-    # "Stale facts are missing facts" was never applied to this series: Wheeler's
-    # last preferred fact ends 2019-12-31 with a value of zero, and the trailing
-    # roll carried that zero forward as though the company had stopped paying its
-    # preferred holders seven years ago.
-    if fresh is not None:
-        annual_preferred_dividends = {
-            y: f for y, f in annual_preferred_dividends.items()
-            if f.provenance.period_end is None or f.provenance.period_end >= fresh}
-    ttm_preferred_dividends, _ = _ttm_eps(gaap, annual_preferred_dividends,
-                                          unit=("USD",), per_share=False)
+    # Stale facts are missing facts for the trailing figure only: Wheeler's last
+    # preferred fact ends 2019-12-31 with a value of zero, and a trailing roll
+    # would carry that zero forward as though it had stopped paying its preferred
+    # holders. Each historical year still nets its own preferred dividends.
+    newest_preferred = _newest_period_end(annual_preferred_dividends.values())
+    ttm_preferred_dividends = (
+        None if fresh is not None and newest_preferred < fresh
+        else _ttm_eps(gaap, annual_preferred_dividends, unit=("USD",), per_share=False)[0])
     # implied shares read only TAGGED eps — derived years below are computed FROM
     # the share count and would otherwise vote for themselves
     shares = _sane_shares(
@@ -958,12 +882,19 @@ def build_snapshot(
                 # Ares and KKR tag no annual parent series long enough to roll a
                 # trailing window, but both report the minority's share directly.
                 # Subtracting it reaches the same figure from the other side.
-                minority = sum(
-                    (v for tag in NCI_INCOME_TAGS
-                     if (v := _ttm_eps(gaap, _annual_dollar_series(gaap, (tag,)),
-                                       unit=("USD",), per_share=False)[0]) is not None),
-                    Decimal(0))
-                if minority:
+                # The total already contains the redeemable component; that
+                # component serves only where no total is filed, and either must
+                # close on the same date as the income it is taken from.
+                minority = None
+                for tag in NCI_INCOME_TAGS:
+                    value, inputs = _ttm_eps(gaap, _annual_dollar_series(gaap, (tag,)),
+                                             unit=("USD",), per_share=False)
+                    if value is None:
+                        continue
+                    if _newest_period_end(inputs) == _newest_period_end(ttm_ni_inputs):
+                        minority = value
+                    break
+                if minority is not None and ttm_net_income is not None:
                     trailing_income = ttm_net_income - minority
                     trailing_inputs = ttm_ni_inputs
         reported_scope = annual_eps[max(annual_eps)] if annual_eps else None
@@ -971,8 +902,9 @@ def build_snapshot(
                 and (ttm_eps is None or income_is_newer)
                 and (reported_scope is None or _eps_uses_total_income(reported_scope))
                 and trailing_income is not None and shares and shares.value > 0):
-            ttm_eps = ((trailing_income - (ttm_preferred_dividends or Decimal(0)))
-                       / shares.value)
+            ttm_eps = _common_income(
+                trailing_income, ttm_preferred_dividends,
+                trailing_inputs[0] if trailing_inputs else None) / shares.value
             # the trailing figure still carries a date: the newest income period
             # behind it, which is what decides whether a price may be compared
             newest = max(trailing_inputs, key=lambda f: f.provenance.period_end or date.min,
@@ -988,8 +920,8 @@ def build_snapshot(
 
     balance_sheet_date = next(
         (f.provenance.period_end
-         for f in (current_assets, total_assets)
-         if f is not None),
+         for f in (total_assets, current_assets)
+         if f is not None and f.provenance.period_end is not None),
         None,
     )
     # A trailing figure anchored to a decade-old annual filing is not trailing:
@@ -1001,17 +933,14 @@ def build_snapshot(
         if _newest_period_end(ttm_revenue_inputs) < floor:
             ttm_revenue = None
 
-    reference = balance_sheet_date or _latest_annual_end(annual_eps)
-    # UHAL and UHAL.B share one issuer but not one dividend policy.  The
-    # verified class slice is the only evidence that answers whether the priced
-    # voting security itself paid; consolidated cash dividends answer a
-    # different question.
+    # UHAL and UHAL.B share one issuer but not one dividend policy: the verified
+    # class slice states the priced security's own dividends per share. Dividends
+    # paid is the company's cash-flow line.
     security_gaap = classed if verified_security_dimensions and classed else gaap
-    pays_dividend, dividend = _dividend(security_gaap, reference)
-    dividend_per_share = _dividend_per_share(
-        security_gaap, dividend, shares, fresh)
-    recurring_dividend_per_share = _recurring_dividend_per_share(
-        security_gaap, balance_sheet_date)
+    annual_dividends_per_share = _split_rebase(
+        _annual_union(security_gaap, DIVIDEND_PER_SHARE_TAGS, unit=("USD/shares",)),
+        _split_evidence(security_gaap), cik)
+    annual_dividends_paid = _annual_union(gaap, DIVIDENDS_PAID_TAGS)
 
     assumed: set[str] = set()
     if assume_absent_zero:
@@ -1072,6 +1001,8 @@ def build_snapshot(
                 None if verified_security_dimensions else annual_preferred_dividends),
             **annual_share_counts,
         }
+    annual_share_counts = _split_rebase(
+        annual_share_counts, _split_evidence(gaap, classed), cik, count=True)
 
     annual_eps, annual_share_counts = _restate_verified_equivalent_class_history(
         security_key, annual_eps, annual_share_counts)
@@ -1103,14 +1034,13 @@ def build_snapshot(
         if ratio > 0 and ratio != 1:
             parts = {"shares": shares, "annual_eps": annual_eps,
                      "annual_share_counts": annual_share_counts, "ttm_eps": ttm_eps,
-                     "dividend_per_share": dividend_per_share,
-                     "recurring_dividend_per_share": recurring_dividend_per_share,
+                     "annual_dividends_per_share": annual_dividends_per_share,
                      "ttm_eps_inputs": ttm_inputs, "ttm_eps_vintage": vintage}
             _restate_onto_receipt(parts, ratio, receipt.get("accn", ""))
             shares, annual_eps = parts["shares"], parts["annual_eps"]
             annual_share_counts = parts["annual_share_counts"]
-            ttm_eps, dividend_per_share = parts["ttm_eps"], parts["dividend_per_share"]
-            recurring_dividend_per_share = parts["recurring_dividend_per_share"]
+            ttm_eps = parts["ttm_eps"]
+            annual_dividends_per_share = parts["annual_dividends_per_share"]
             ttm_inputs, vintage = parts["ttm_eps_inputs"], parts["ttm_eps_vintage"]
 
     # Owner-earnings evidence per share belongs on the same split/receipt basis as
@@ -1136,7 +1066,7 @@ def build_snapshot(
         "total_assets": total_assets,
         "current_liabilities": current_liabilities,
         "short_term_debt": short_term_debt,
-    }, fresh, annual_share_counts, classed,
+    }, fresh, annual_share_counts,
         cik=cik,
         dimensioned=dimensioned,
         assume_absent_debt_zero=bool(
@@ -1152,26 +1082,6 @@ def build_snapshot(
         if fresh is None or (candidate.provenance.period_end is not None
                              and candidate.provenance.period_end >= fresh):
             lease_cost = candidate
-    fixed_charge_coverage = None
-    operating_series = annual_operating_income
-    interest_series = _annual_union(gaap, INTEREST_EXPENSE_TAGS)
-    if lease_cost is not None and lease_cost.provenance.fiscal_year is not None:
-        lease_year = lease_cost.provenance.fiscal_year
-        operating_source = operating_series.get(lease_year)
-        interest_source = interest_series.get(lease_year)
-        if (operating_source is not None and interest_source is not None
-                and len({lease_cost.provenance.period_end,
-                         operating_source.provenance.period_end,
-                         interest_source.provenance.period_end}) == 1):
-            fixed_charges = abs(interest_source.value) + abs(lease_cost.value)
-            if fixed_charges > 0:
-                fixed_charge_coverage = _derived_flow(
-                    "Fixed-charge coverage proxy (operating income plus lease cost / "
-                    "interest plus lease cost)",
-                    f"({operating_source.provenance.tag} + {lease_cost.provenance.tag}) / "
-                    f"({interest_source.provenance.tag} + {lease_cost.provenance.tag})",
-                    (operating_source.value + abs(lease_cost.value)) / fixed_charges,
-                    (operating_source, interest_source, lease_cost), lease_year)
 
     return FinancialSnapshot(
         cik=cik,
@@ -1187,7 +1097,6 @@ def build_snapshot(
         ttm_revenue=ttm_revenue,
         annual_gross_profit=annual_gross_profit,
         annual_operating_income=annual_operating_income,
-        dividend_record=_dividend_record(security_gaap),
         current_assets=current_assets,
         current_liabilities=current_liabilities,
         long_term_debt=long_term_debt,
@@ -1204,21 +1113,17 @@ def build_snapshot(
         shares_outstanding=shares,
         cover_shares=_latest_instant(dei, "EntityCommonStockSharesOutstanding",
                                      ("EntityCommonStockSharesOutstanding",),
-                                     ns="dei", unit=("shares",)),
-        dividend=dividend,
-        dividend_per_share=dividend_per_share,
-        recurring_dividend_per_share=recurring_dividend_per_share,
-        pays_dividend=pays_dividend,
+                                     ns="dei", unit=("shares",), not_before=fresh),
+        annual_dividends_per_share=annual_dividends_per_share,
+        annual_dividends_paid=annual_dividends_paid,
         balance_sheet_date=balance_sheet_date,
         operating_lease_liability=operating_lease_liability,
         lease_cost=lease_cost,
-        fixed_charge_coverage=fixed_charge_coverage,
         total_debt=total_debt,
         options_outstanding=options_outstanding,
         rsus_outstanding=rsus_outstanding,
         assumed_zero=frozenset(assumed),
         noncontrolling_interest=nci,
-        earnings_quality=_earnings_quality(gaap, ttm_inputs, annual_eps),
         context_notes=_context_notes(gaap, annual_eps, annual_net_income,
                                      _annual_operating_income(gaap),
                                      annual_revenue, long_term_debt, shares,
@@ -1237,7 +1142,6 @@ def build_snapshot(
         owner_earnings=owner_earnings,
         basis_conflict=basis_conflict,
         reporting_currency=reporting_currency,
-        unclassified_balance_sheet=unclassified_balance_sheet,
     )
 
 
@@ -1285,13 +1189,6 @@ def _balance_currency_in_filing(
     return winners[0] if len(winners) == 1 else None
 
 
-def _has_usd_balance_in_filing(
-    taxo: dict,
-    filing: tuple[str, str],
-    anchors: tuple[str, ...] = _FOREIGN_BALANCE_ANCHORS,
-) -> bool:
-    """Compatibility predicate retained for audits and focused tests."""
-    return _balance_currency_in_filing(taxo, filing, anchors) == "USD"
 
 
 def _has_any_balance_in_filing(facts: dict, filing: tuple[str, str]) -> bool:
@@ -1520,33 +1417,11 @@ def _fiscal_year(value) -> int | None:
     return year if 1900 <= year <= 2200 else None
 
 
-_FISCAL_YEAR_OFFSET_BY_CIK = {
-    # Build-A-Bear's inline-XBRL DocumentFiscalYearFocus uses the calendar end
-    # year, but the audited report itself calls the 52 weeks ended 2026-01-31
-    # fiscal 2025 (and the 52 weeks ended 2025-02-01 fiscal 2024).  That issuer
-    # convention is not encoded in Company Facts and cannot be inferred from a
-    # Saturday-nearest-January calendar: Best Buy, TJX and Signet use the same
-    # shape but call their years by the end year.
-    "0001113809": -1,
-}
+_FISCAL_YEAR_OFFSET_BY_CIK = _CORRECTIONS["fiscal_year_offset_by_cik"]
 
-# Exact issuer/calendar boundaries whose Company Facts ``fy`` metadata conflicts
-# with the fiscal years printed in the audited reports. Keep this accession-shape
-# allowlist narrow: a generic transition heuristic also relabelled predecessor
-# statements retained under merger CIKs.
-_VERIFIED_FISCAL_REGIME_STARTS = {
-    # Dycom changed from a July close to January. Its report calls the six months
-    # ended 2018-01-27 the 2018 transition period and the next full year, ended
-    # 2019-01-26, fiscal 2019; Company Facts incorrectly labels that full year 2018.
-    ("0000067215", "2017-07-29", "2019-01-26"): 2019,
-}
+_VERIFIED_FISCAL_REGIME_STARTS = _CORRECTIONS["fiscal_regime_starts"]
 
-_VERIFIED_FILING_FISCAL_ENDS = {
-    # RBC Bearings' restated FY2022 10-K/A says both on its cover and audited
-    # statements that the fiscal year ended 2022-04-02. Its XBRL also contains
-    # three duplicate revenue/gross-profit contexts ending 2022-04-30.
-    ("0001324948", "0001213900-22-045106"): "2022-04-02",
-}
+_VERIFIED_FILING_FISCAL_ENDS = _CORRECTIONS["filing_fiscal_ends"]
 
 
 def _build_fiscal_calendar(gaap: dict, cik: str | None = None) -> dict[str, int]:
@@ -1879,15 +1754,20 @@ def _split_events(periods: dict[tuple[str, str], list[tuple[str, Decimal]]],
                   shares: dict | None = None) -> list[tuple[str, Decimal]]:
     """[(filing date, factor)] for each distinct split, oldest first.
 
-    A single split is restated into every filing that still carries a period spanning
-    it, so the same 25:1 shows up again a quarter later under a different period. Left
-    alone that compounds — Booking Holdings' anchor came out divided by 625. Runs of
-    the same factor within three quarters are therefore one corporate action, while
-    Texas Pacific Land's two genuine 3:1 splits, a year apart, stay separate.
+    A restatement says only that the splits effective between the filing that
+    first stated a period and the filing that restated it multiply to the ratio
+    observed. Each split is therefore an interval of possible dates, narrowed as
+    later restatements arrive, and a restatement is first explained by splits
+    already known. AEMD's year-ago quarter restated 50x spans a known 10x and a new
+    5x; reading the 50x as a third event, then the 5x again, put a 2,500x factor
+    on its history. A single split restated one comparative at a time (Booking's
+    25:1, Lam Research's 10:1 over 287 days) stays one event, while Texas Pacific
+    Land's two genuine 3:1 splits, a year apart, stay separate. The filing date
+    returned is the earliest filing known to be on the new basis.
     """
-    votes: dict[str, list[Decimal]] = {}
+    votes: dict[str, list[tuple[str, Decimal]]] = {}
     for vals in periods.values():
-        for (_, old), (filed_new, new) in zip(vals, vals[1:]):
+        for (filed_old, old), (filed_new, new) in zip(vals, vals[1:]):
             if not old or not new or old == new:
                 continue
             # A cent moving on a two-cent figure lands on 1.5 or 0.5 as readily as a
@@ -1897,30 +1777,98 @@ def _split_events(periods: dict[tuple[str, str], list[tuple[str, Decimal]]],
             if min(abs(old), abs(new)) < _SPLIT_VOTE_FLOOR:
                 continue
             k = _as_split(old / new)
-            if k is not None:
-                votes.setdefault(filed_new, []).append(k)
-    events: list[tuple[str, Decimal]] = []
-    # the newest filing already folded into the current run, and where the run began:
-    # one measures "the same restatement cycle", the other bounds how far a single
-    # corporate action may go on being restated
-    run_last = run_start = None
-    for f in sorted(votes):
-        ks = votes[f]
-        k = max(set(ks), key=ks.count)  # periods disagreeing on one filing: take majority
-        if not _shares_agree(shares or {}, f, k):
+            if k is not None and filed_old < filed_new:
+                votes.setdefault(filed_new, []).append((filed_old, k))
+    # [earliest possible date (exclusive), earliest filing on the new basis,
+    #  factor, newest filing that restated it]
+    events: list[list] = []
+    for filed in sorted(votes):
+        explained = [_explain_restatement(events, filed_old, filed, k)
+                     for filed_old, k in votes[filed]]
+        residuals = [r for r, _, _ in explained]
+        residual = max(set(residuals), key=residuals.count)
+        chosen = [(entry, vote) for entry, vote in zip(explained, votes[filed])
+                  if entry[0] == residual]
+        raw = max(set(k for _, (_, k) in chosen), key=[k for _, (_, k) in chosen].count)
+        if residual != 1 and not (_shares_agree(shares or {}, filed, raw)
+                                  and _count_trend_agrees(shares or {}, chosen[0][1][0],
+                                                          filed, residual)):
             continue
-        if (events and events[-1][1] == k and run_last is not None
-                and (date.fromisoformat(f) - date.fromisoformat(run_last)).days <= _SPLIT_RUN_GAP
-                and (date.fromisoformat(f) - date.fromisoformat(run_start)).days <= _SPLIT_RUN_SPAN):
-            # Lam Research's 10:1 reaches Company Facts one comparative at a time over
-            # 287 days. Measuring the gap from the run's FIRST filing books the last
-            # restatement as a second 10:1, and a year no filing ever restated comes out
-            # divided by 100.
-            run_last = f
+        (_, inside, outside), (filed_old, _) = chosen[0]
+        for event in inside:
+            event[0] = max(event[0], filed_old)
+            event[3] = filed
+        for event in outside:
+            if event[0] < filed_old < event[1]:
+                event[1] = filed_old
+        if residual == 1:
             continue
-        events.append((f, k))
-        run_start = run_last = f
-    return events
+        last = events[-1] if events else None
+        if (last is not None and last[2] == residual and not inside
+                and (date.fromisoformat(filed) - date.fromisoformat(last[3])).days
+                <= _SPLIT_RUN_GAP
+                and (date.fromisoformat(filed) - date.fromisoformat(last[1])).days
+                <= _SPLIT_RUN_SPAN):
+            # the same action restated one comparative at a time; a comparative
+            # whose earlier filing lagged the first restatement says nothing new
+            last[3] = filed
+            continue
+        events.append([filed_old, filed, residual, filed])
+    return sorted((event[1], event[2]) for event in events)
+
+
+def _count_trend_agrees(shares: dict, filed_old: str, filed: str, k: Decimal) -> bool:
+    """Whether the share count moved in the direction a split of factor k moves it.
+
+    A forward split multiplies the count and a reverse split divides it; issuance
+    and buybacks blur the size, never the direction of a real one. IVPR's
+    restatement correcting a 405,484 count to 3,894,331 reads as a 10:1 split on
+    the restated figures alone, while its count fell from 5.55M to 3.89M. The
+    count before is the median of the three newest periods filed on the old basis,
+    so the one mis-scaled count being corrected cannot speak for the old basis;
+    without both counts there is no dissent."""
+    as_filed: dict[str, tuple[str, Decimal]] = {}
+    for (_, _, end), vals in shares.items():
+        for f, v in vals:
+            if f <= filed_old and v and (end not in as_filed or f > as_filed[end][0]):
+                as_filed[end] = (f, v)
+    after = [(end, v) for (_, _, end), vals in shares.items()
+             for f, v in vals if f == filed and v]
+    if not as_filed or not after or k == 1:
+        return True
+    recent = sorted(v for _, (_, v) in sorted(as_filed.items())[-3:])
+    old, new = recent[len(recent) // 2], max(after)[1]
+    if old <= 0 or new <= 0:
+        return True
+    return (new > old) == (k > 1)
+
+
+def _explain_restatement(events: list[list], filed_old: str, filed_new: str,
+                         k: Decimal) -> tuple[Decimal, list[list], list[list]]:
+    """(unexplained factor, events inside, events outside) for one restatement.
+
+    Events wholly inside (filed_old, filed_new] are part of the ratio; an event
+    whose interval straddles filed_old may be either side. Prefer the reading that
+    leaves nothing unexplained, then the one that explains the most with known
+    events."""
+    inside = [e for e in events if e[0] >= filed_old and e[1] <= filed_new]
+    straddling = [e for e in events if e[0] < filed_old < e[1]]
+    best = None
+    for size in range(len(straddling), -1, -1):
+        for subset in combinations(straddling, size):
+            product = Decimal(1)
+            for e in (*inside, *subset):
+                product *= e[2]
+            ratio = k / product
+            residual = Decimal(1) if abs(ratio - 1) <= Decimal("0.02") else _as_split(ratio)
+            if residual is None:
+                continue
+            outside = [e for e in straddling if e not in subset]
+            candidate = (residual, [*inside, *subset], outside)
+            if residual == 1:
+                return candidate
+            best = best or candidate
+    return best or (k, inside, [])
 
 
 def _shares_agree(shares: dict, filed: str, k: Decimal) -> bool:
@@ -2249,7 +2197,7 @@ def _reconciled_annual_eps(gaap: dict, series: dict[int, Fact],
             if other is None:
                 continue
             if abs(_dec(e["val"]) - other) <= _EPS_RECONCILES * abs(other):
-                out[year] = _fact(chosen.provenance.concept, tag, e)
+                out[year] = _fact(chosen.provenance.concept, tag, e, fiscal_year=year)
                 break
     return out
 
@@ -2365,22 +2313,70 @@ def _split_adjust(series: dict[int, Fact], gaap: dict) -> dict[int, Fact]:
     is 12.52 as filed and 0.2504 in today's shares, which is the difference between
     recording a large pass and recording a fail.
     """
-    periods = _per_share_periods(gaap)
-    shares = _share_periods(gaap)
+    return _split_rebase(series, _split_evidence(gaap), _cik_of(gaap))
+
+
+def _cik_of(gaap: dict) -> str:
+    return str(getattr(gaap, "cik", "")).zfill(10)
+
+
+def _split_evidence(*taxonomies: dict | None) -> tuple[dict, dict]:
+    """Per-share and share-count restatement evidence pooled across taxonomies.
+
+    A filer can put the traded class only on a dimension; its split evidence then
+    lives in the DERA sidecar and must join the same vote as Company Facts."""
+    periods: dict = {}
+    shares: dict = {}
+    for taxonomy in taxonomies:
+        if not taxonomy:
+            continue
+        for combined, additional in ((periods, _per_share_periods(taxonomy)),
+                                     (shares, _share_periods(taxonomy))):
+            for key, values in additional.items():
+                held = combined.setdefault(key, [])
+                held.extend(value for value in values if value not in held)
+                held.sort()
+    return periods, shares
+
+
+def _split_rebase(series: dict[int, Fact], evidence: tuple[dict, dict], cik: str,
+                  *, count: bool = False) -> dict[int, Fact]:
+    """Rebase each year onto today's share basis by the splits filed after it.
+
+    Per-share figures divide by the factor and share counts multiply by it, so a
+    year's EPS times its count still equals that year's income. Accessions verified
+    as already restated keep their filed value."""
+    periods, shares = evidence
     if not periods:
         return series
-    cik = str(getattr(gaap, "cik", "")).zfill(10)
+    cik = str(cik or "").zfill(10)
     out: dict[int, Fact] = {}
     for fy, fact in series.items():
-        already_restated = (
-            cik, fact.provenance.accession
-        ) in _VERIFIED_ALREADY_SPLIT_ADJUSTED_ACCESSIONS
-        factor = (Decimal(1) if already_restated else
-                  _split_factor(periods, fact.provenance.filed.isoformat(), shares,
-                                cik=cik))
-        out[fy] = fact if factor == 1 else Fact(value=fact.value / factor,
-                                                provenance=fact.provenance)
+        p = fact.provenance
+        factor = (Decimal(1)
+                  if (cik, p.accession) in _VERIFIED_ALREADY_SPLIT_ADJUSTED_ACCESSIONS
+                  else _split_factor(periods, p.filed.isoformat(), shares, cik=cik))
+        if factor == 1:
+            out[fy] = fact
+        elif count:
+            out[fy] = Fact(value=fact.value * factor, provenance=replace(
+                p, concept=f"{p.concept} (restated {factor:g}x for later split)",
+                components=(p,)))
+        else:
+            out[fy] = Fact(value=fact.value / factor, provenance=p)
     return out
+
+
+def _rebased_annual_share_counts(gaap: dict, dei: dict,
+                                 annual_eps: dict[int, Fact] | None = None,
+                                 annual_ni: dict[int, Fact] | None = None,
+                                 annual_preferred: dict[int, Fact] | None = None,
+                                 evidence: tuple[dict, dict] | None = None,
+                                 ) -> dict[int, Fact]:
+    """Reported weighted counts on the same split basis as the EPS series."""
+    return _split_rebase(
+        _annual_share_counts(gaap, dei, annual_eps, annual_ni, annual_preferred),
+        evidence or _split_evidence(gaap), _cik_of(gaap), count=True)
 
 
 def _fill_missing_years(series: dict[int, Fact], gaap: dict) -> dict[int, Fact]:
@@ -3093,7 +3089,8 @@ def vintage_ttm_eps(gaap: dict) -> dict[str, Decimal]:
     shares = _share_periods(gaap)
     out: dict[str, Decimal] = {}
     ends = fiscal_year_ends(gaap)
-    for year in sorted(ends)[-7:]:
+    # every fiscal-year slot of the ten-year ratio table, as far as prices reach
+    for year in sorted(ends)[-10:]:
         iso = ends[year]
         cut = _filed_by(gaap, iso)
         ttm, _ = _ttm_eps(cut, _annual_eps(cut))
@@ -3116,124 +3113,6 @@ def _duration_fact(gaap: dict, tag: str, start: str, end: str, unit=("USD",)) ->
     return _dec(max(matches, key=lambda e: e["filed"])["val"])
 
 
-def _year_earlier_fact(gaap: dict, tag: str, start: date, end: date) -> Decimal | None:
-    """Same reporting period one year back. Fiscal calendars drift by days, so match
-    on approximate dates and equal duration rather than an exact -364."""
-    want_start, want_end = start - timedelta(days=365), end - timedelta(days=365)
-    length = (end - start).days
-    best = None
-    for e in _entries(gaap, tag, ("USD",)):
-        if "start" not in e or not _is_financial_form(e.get("form", "")):
-            continue
-        es, ee = date.fromisoformat(e["start"]), date.fromisoformat(e["end"])
-        if abs((ee - want_end).days) <= 10 and abs((es - want_start).days) <= 10 \
-                and abs((ee - es).days - length) <= 10:
-            if best is None or e["filed"] > best["filed"]:
-                best = e
-    return _dec(best["val"]) if best else None
-
-
-def _earnings_quality(gaap: dict, ttm_inputs: tuple[Fact, ...], annual_eps: dict[int, Fact]) -> tuple[str, ...]:
-    """What the trailing earnings are made of. Criterion 1 is the one test a single
-    accounting line can flip, so its composition is disclosed rather than trusted."""
-    notes: list[str] = []
-    if len(ttm_inputs) < 3:
-        return ()
-    cur = ttm_inputs[1].provenance
-    if cur.period_start is None or cur.period_end is None:
-        return ()
-    start, end = cur.period_start.isoformat(), cur.period_end.isoformat()
-
-    pretax = next(
-        (v for tag in PRETAX_TAGS if (v := _duration_fact(gaap, tag, start, end)) is not None), None
-    )
-    # Same line is sometimes tagged twice (DINO tags one LCM adjustment under two
-    # elements); report each distinct amount once.
-    seen: set[Decimal] = set()
-    emitted: set[str] = set()
-
-    def swing_text(tag: str, amount: Decimal) -> str:
-        # the year-earlier comparable period shows whether this line is steady or a swing
-        prior = _year_earlier_fact(gaap, tag, cur.period_start, cur.period_end)
-        if prior is None:
-            return " No comparable figure is tagged for the year-earlier period."
-        if abs(amount - prior) < abs(amount) * Decimal("0.25"):
-            return (f" It was {prior / _MILLION:+,.0f}M in the same period a year earlier — "
-                    "steady, so it is not what makes this period unusual.")
-        return (f" The same line was {prior / _MILLION:+,.0f}M a year earlier, a swing of "
-                f"{abs(amount - prior) / _MILLION:,.0f}M between the two periods.")
-
-    def emit(tag: str, label: str, gain_signed: bool = False, neutral: bool = False) -> None:
-        amount = _duration_fact(gaap, tag, start, end)
-        if amount is None or amount == 0 or amount in seen:
-            return
-        # "23% of pre-tax income" against a pre-tax LOSS states a proportion of a
-        # negative, which reads as though the charge were part of a profit. The
-        # materiality test still needs a scale, and a loss is one, but the sentence
-        # cannot be written as a share of income.
-        if not (pretax and pretax > 0 and abs(amount) / abs(pretax) >= _NONCASH_MATERIALITY):
-            return
-        seen.add(amount)
-        emitted.add(tag)
-        share = abs(amount) / abs(pretax) * 100
-        if neutral:
-            lead = (f"{label.capitalize()} of {abs(amount) / _MILLION:,.0f}M moved pre-tax income "
-                    "in a direction the filing's sign convention cannot settle")
-        else:
-            positive_adds = amount > 0 if gain_signed else amount < 0
-            direction = "added to" if positive_adds else "reduced"
-            lead = f"{label.capitalize()} of {abs(amount) / _MILLION:,.0f}M {direction} pre-tax income"
-        notes.append(_note(
-            label[0].upper() + label[1:],
-            f"{lead} for {start} to {end}, a period inside the trailing window — {share:.0f}% of "
-            f"that period's {pretax / _MILLION:,.0f}M pre-tax income.{swing_text(tag, amount)} "
-            "Judge for yourself whether it belongs in a run-rate earnings figure."
-        ))
-
-    for tag, label in NONCASH_TAGS:
-        emit(tag, label)
-    if not (emitted & _IMPAIRMENT_SPECIFICS):
-        emit(*_IMPAIRMENT_ROLLUP)
-    for tag, label in GAIN_TAGS:
-        emit(tag, label, gain_signed=True)
-    emit(*_WARRANT_TAG, neutral=True)
-    for tag, label in _NEUTRAL_QUALITY_TAGS:
-        emit(tag, label, neutral=True)
-
-    # a loss quarter dropping out of (or sitting inside) the window swings the TTM
-    tag = _tag_of(ttm_inputs[0])
-    quarters = [
-        e for e in _entries(gaap, tag, ("USD/shares",))
-        if "start" in e and 80 <= _days(e) <= 100 and _dec(e["val"]) < 0
-        and e["end"] >= (cur.period_end - timedelta(days=730)).isoformat()
-    ]
-    if quarters:
-        worst = min(quarters, key=lambda e: e["val"])
-        notes.append(_note(
-            "Loss quarter",
-            f"A loss quarter ({worst['start']} to {worst['end']}, {_dec(worst['val'])} per share) "
-            "falls in or near the trailing window; whether it is inside or outside moves the "
-            "trailing figure without anything changing in the business."
-        ))
-
-    counts = []
-    for f in ttm_inputs:
-        p = f.provenance
-        if p.period_start and p.period_end:
-            c = _duration_fact(gaap, "WeightedAverageNumberOfDilutedSharesOutstanding",
-                               p.period_start.isoformat(), p.period_end.isoformat(), unit=("shares",))
-            if c:
-                counts.append(c)
-    if len(counts) >= 2 and min(counts) > 0:
-        spread = max(counts) / min(counts) - 1
-        if spread >= _SHARE_DIVERGENCE:
-            notes.append(_note(
-                "Share-count spread",
-                f"The three periods combined into the trailing figure carry diluted share counts "
-                f"differing by {spread * 100:.0f}% ({min(counts) / _MILLION:,.0f}M to "
-                f"{max(counts) / _MILLION:,.0f}M), so the sum is not a like-for-like per-share number."
-            ))
-    return tuple(notes)
 
 
 def _shares_incomparable(gaap: dict, cur: dict, prior: dict) -> bool:
@@ -3304,14 +3183,13 @@ def _latest_instant_across(
     tags: tuple[str, ...],
     unit: tuple[str, ...] = ("USD",),
     not_before: date | None = None,
-    largest_wins: bool = False,
 ) -> Fact | None:
     """Latest period end wins ACROSS the whole chain; chain order only breaks ties.
 
     Debt chains need this, not first-tag-wins: a filer that stops updating a
     high-priority tag leaves a stale figure — often a zero — that would outrank a
     newer fact on a lower-priority tag, and understating debt is the
-    anti-conservative direction for criterion 3."""
+    anti-conservative direction for a debt figure."""
     floor = not_before.isoformat() if not_before else ""
     best: tuple[dict, str] | None = None
     for tag in tags:
@@ -3327,13 +3205,6 @@ def _latest_instant_across(
         e = max(entries, key=lambda e: (e["end"], e["filed"]))
         if best is None or e["end"] > best[0]["end"]:
             best = (e, tag)
-        elif largest_wins and e["end"] == best[0]["end"] and e["val"] > best[0]["val"]:
-            # Chain order breaks the tie everywhere else, and for debt that lets a
-            # footnote fragment outrank the balance-sheet line it belongs to:
-            # Carriage Services shipped 14.4M where its own LongTermDebt reads
-            # 526.0M at the same date and LongTermDebtNoncurrent 5.4M is a note.
-            # Between two figures for one date, the whole is the larger.
-            best = (e, tag)
     if best is None:
         return None
     return _fact(concept, best[1], best[0])
@@ -3342,26 +3213,6 @@ def _latest_instant_across(
 def _tag_of(fact: Fact | None) -> str | None:
     return (fact.provenance.canonical_tag or _canonical_tag(fact.provenance.tag)) \
         if fact else None
-
-
-# Short-bucket slots a combined (current + noncurrent) long-bucket tag makes
-# redundant. Every combined tag counted in the long bucket must name its
-# suppressions here, or the current portion is counted twice across the buckets.
-# NotesPayable-family totals also cover their convertible members, so counting
-# them suppresses the convertible-current family too.
-_COMBINED_SUPPRESSIONS = {
-    "LongTermDebt": frozenset({"ltd_current"}),  # the plain tag includes current maturities
-    "NotesAndLoansPayable": frozenset({"ltd_current", "notes_current", "loans_current", "convertible_current"}),
-    "NotesPayable": frozenset({"ltd_current", "notes_current", "convertible_current"}),
-    "LoansPayable": frozenset({"ltd_current", "loans_current"}),
-    "ConvertibleDebt": frozenset({"convertible_current"}),
-    "ConvertibleNotesPayable": frozenset({"convertible_current"}),
-    "LineOfCredit": frozenset({"loc_current"}),
-    "SecuredDebt": frozenset({"secured_current"}),
-    "FinanceLeaseLiability": frozenset({"finance_lease_current"}),
-    "SeniorNotes": frozenset({"senior_current"}),
-    "OtherLoansPayable": frozenset({"loans_current"}),
-}
 
 
 def _tags_behind(fact: Fact) -> list[str]:
@@ -3384,8 +3235,17 @@ def _debt_elsewhere(gaap: dict, lease: Fact) -> bool:
     interest = _annual_union(gaap, INTEREST_EXPENSE_TAGS)
     if not interest or lease.value <= 0:
         return False
-    latest = max(interest)
-    return abs(interest[latest].value) >= lease.value
+    latest = interest[max(interest)]
+    lease_end, interest_end = lease.provenance.period_end, latest.provenance.period_end
+    # Interest from years before the lease date describes another capital structure
+    # (BOOT's FY2019 bill), and a net interest element read as income (SOFI) is not
+    # a bill at all.
+    if (lease_end is None or interest_end is None
+            or interest_end < lease_end - timedelta(days=_STALE_DAYS)):
+        return False
+    expense = (-latest.value if _tag_of(latest) == "InterestIncomeExpenseNet"
+               else latest.value)
+    return expense >= lease.value
 
 
 def _component_value(gaap: dict, component, fresh: date | None) -> Decimal | None:
@@ -3397,7 +3257,7 @@ def _component_value(gaap: dict, component, fresh: date | None) -> Decimal | Non
 def _fresher_or_larger(a: Fact | None, b: Fact | None) -> Fact | None:
     """Between two readings of one quantity: the newer balance sheet, and at one
     date the larger figure — a fragment cannot exceed the line it is part of, and
-    understating debt is the direction criterion 3 must never err in."""
+    understating debt is the direction a debt figure must never err in."""
     if a is None or b is None:
         return a or b
     ends = (a.provenance.period_end, b.provenance.period_end)
@@ -3406,12 +3266,14 @@ def _fresher_or_larger(a: Fact | None, b: Fact | None) -> Fact | None:
     return a if a.value >= b.value else b
 
 
-def _long_term_debt(gaap: dict, not_before: date | None) -> tuple[Fact | None, frozenset[str]]:
+def _long_term_debt(gaap: dict, not_before: date | None) -> Fact | None:
+    """Long-term borrowings from instrument families, where the filing states no
+    due-after-one-year line."""
+    # The due-after-one-year lines are read by `_due_after_one_year`; reaching
+    # here means none of them is the line, so only the rollups remain.
     primary = _latest_instant_across(
-        gaap, "LongTermDebt",
-        ("LongTermDebtNoncurrent", "LongTermDebtAndCapitalLeaseObligations",
-         "LongTermNotesPayable", "LongTermDebt"),
-        not_before=not_before, largest_wins=True,
+        gaap, "LongTermDebt", ("LongTermDebt", "LongTermNotesPayable"),
+        not_before=not_before,
     )
     # Some foreign US-GAAP statements present bank borrowings and funding notes
     # as two separate long-term balance-sheet lines. LX is explicit: $80.939M
@@ -3551,26 +3413,13 @@ def _long_term_debt(gaap: dict, not_before: date | None) -> tuple[Fact | None, f
             ("FinanceLeaseLiabilityNoncurrent", "FinanceLeaseLiability"),
             not_before=not_before,
         ))
-    suppress: set[str] = set()
-    for f in parts:
-        if f is None:
-            continue
-        for tag in f.provenance.tag.split(" + "):  # summed facts carry every component tag
-            if f is disjoint_foreign and tag.split(":", 1)[-1] == "LongTermDebt":
-                # Here the filing proves the plain tag is the noncurrent
-                # borrowings line, not the usual current+noncurrent rollup.
-                continue
-            suppress |= _COMBINED_SUPPRESSIONS.get(_canonical_tag(tag), frozenset())
-    return _sum_facts("LongTermDebt", parts), frozenset(suppress)
+    return _sum_facts("LongTermDebt", parts)
 
 
-def _short_term_debt(
-    gaap: dict, not_before: date | None, suppress: frozenset[str] = frozenset()
-) -> Fact | None:
-    whole = _latest_instant_across(gaap, "ShortTermDebt", ("DebtCurrent",), not_before=not_before)
-    if whole is not None:
-        return whole  # DebtCurrent already rolls up the whole short bucket
-
+def _short_term_borrowings(gaap: dict, not_before: date | None) -> tuple[Fact | None, bool]:
+    """Short-term borrowings that are not current maturities of long-term debt:
+    bank borrowings, commercial paper, repos, warehouse lines. Returns the figure
+    and whether ShortTermBankLoansAndNotesPayable answered for the slot."""
     # Borrowings slot. ShortTermBankLoansAndNotesPayable TERMINATES the slot and
     # the notes-current family: KEY files it equal to OtherShortTermBorrowings,
     # so summing anything beside it doubles the figure.
@@ -3606,66 +3455,41 @@ def _short_term_debt(
                                    ("LongtermTransitionBondCurrent",), not_before=not_before),
         ])
 
-    ltd_current = None
-    if "ltd_current" not in suppress:  # skipped when the long bucket already includes current maturities
-        chain = ["LongTermDebtCurrent", "LongTermDebtAndCapitalLeaseObligationsCurrent",
-                 "UnsecuredDebtCurrent"]
-        if "notes_current" not in suppress and not bank_loans_won:
-            chain.append("NotesPayableCurrent")
-        chain.append("OtherLongTermDebtCurrent")  # strict component: chained, never summed (SMP/NTAP)
-        if "secured_current" not in suppress:
-            chain.append("SecuredDebtCurrent")
-        ltd_current = _latest_instant_across(
-            gaap, "ShortTermDebt (current portion of long-term)", tuple(chain),
-            not_before=not_before,
-        )
-        # ED: NotesPayableCurrent 869M == CommercialPaper 869M, same period end —
-        # the tag is often the commercial paper under another name; count once.
-        if (ltd_current is not None and _tag_of(ltd_current) == "NotesPayableCurrent"
-                and borrowings is not None
-                and borrowings.provenance.period_end == ltd_current.provenance.period_end
-                and borrowings.value == ltd_current.value):
-            ltd_current = None
+    return borrowings, bank_loans_won
+
+
+def _short_term_debt(gaap: dict, not_before: date | None) -> Fact | None:
+    """Everything due within a year: DebtCurrent where filed, else its parts."""
+    whole = _latest_instant_across(gaap, "ShortTermDebt", ("DebtCurrent",), not_before=not_before)
+    if whole is not None:
+        return whole  # DebtCurrent already rolls up the whole short bucket
+    borrowings, bank_loans_won = _short_term_borrowings(gaap, not_before)
+
+    chain = ["LongTermDebtCurrent", "LongTermDebtAndCapitalLeaseObligationsCurrent",
+             "UnsecuredDebtCurrent"]
+    if not bank_loans_won:
+        chain.append("NotesPayableCurrent")
+    chain.append("OtherLongTermDebtCurrent")  # strict component: chained, never summed (SMP/NTAP)
+    chain.append("SecuredDebtCurrent")
+    ltd_current = _latest_instant_across(
+        gaap, "ShortTermDebt (current portion of long-term)", tuple(chain),
+        not_before=not_before,
+    )
+    # ED: NotesPayableCurrent 869M == CommercialPaper 869M, same period end —
+    # the tag is often the commercial paper under another name; count once.
+    if (ltd_current is not None and _tag_of(ltd_current) == "NotesPayableCurrent"
+            and borrowings is not None
+            and borrowings.provenance.period_end == ltd_current.provenance.period_end
+            and borrowings.value == ltd_current.value):
+        ltd_current = None
 
     # Current-side instrument families exist only when NO current rollup fired:
     # MELI's LoansPayableCurrent and SMP's LinesOfCreditCurrent are components
     # of the rollup and would double count beside it.
-    family: list[Fact | None] = []
-    if ltd_current is None and "ltd_current" not in suppress:
-        parent = None
-        if {"notes_current", "loans_current"}.isdisjoint(suppress) and not bank_loans_won:
-            parent = _latest_instant_across(
-                gaap, "ShortTermDebt (notes and loans, current)", ("NotesAndLoansPayableCurrent",),
-                not_before=not_before,
-            )
-        if parent is not None:
-            family.append(parent)
-        else:
-            if "loc_current" not in suppress:
-                family.append(_latest_instant_across(
-                    gaap, "ShortTermDebt (credit line, current)", ("LinesOfCreditCurrent",),
-                    not_before=not_before))
-            if "loans_current" not in suppress:
-                family.append(_latest_instant_across(
-                    gaap, "ShortTermDebt (loans, current)", ("LoansPayableCurrent",),
-                    not_before=not_before))
-            if "notes_current" not in suppress and not bank_loans_won:
-                family.append(_latest_instant_across(
-                    gaap, "ShortTermDebt (other notes, current)", ("OtherNotesPayableCurrent",),
-                    not_before=not_before))
-                if "senior_current" not in suppress:  # combined SeniorNotes already holds it
-                    family.append(_latest_instant_across(
-                        gaap, "ShortTermDebt (senior notes, current)", ("SeniorNotesCurrent",),
-                        not_before=not_before))
-        if "convertible_current" not in suppress:
-            family.append(_latest_instant_across(
-                gaap, "ShortTermDebt (convertible, current)",
-                ("ConvertibleNotesPayableCurrent", "ConvertibleDebtCurrent"),
-                not_before=not_before))
+    family = _current_debt_family(gaap, not_before, bank_loans_won) if ltd_current is None else []
 
     leases = None
-    if ("finance_lease_current" not in suppress
-            and (ltd_current is None or "CapitalLeaseObligations" not in ltd_current.provenance.tag)):
+    if ltd_current is None or "CapitalLeaseObligations" not in ltd_current.provenance.tag:
         leases = _latest_instant(
             gaap, "ShortTermDebt (finance leases)", ("FinanceLeaseLiabilityCurrent",),
             not_before=not_before,
@@ -3673,11 +3497,247 @@ def _short_term_debt(
     return _sum_facts("ShortTermDebt", [ltd_current, *family, borrowings, leases])
 
 
+def _current_debt_family(gaap: dict, not_before: date | None,
+                         bank_loans_won: bool) -> list[Fact | None]:
+    """Credit lines, loans, notes and convertibles due within a year."""
+    family: list[Fact | None] = []
+    parent = None if bank_loans_won else _latest_instant_across(
+        gaap, "ShortTermDebt (notes and loans, current)", ("NotesAndLoansPayableCurrent",),
+        not_before=not_before)
+    if parent is not None:
+        family.append(parent)
+    else:
+        family.append(_latest_instant_across(
+            gaap, "ShortTermDebt (credit line, current)", ("LinesOfCreditCurrent",),
+            not_before=not_before))
+        family.append(_latest_instant_across(
+            gaap, "ShortTermDebt (loans, current)", ("LoansPayableCurrent",),
+            not_before=not_before))
+        if not bank_loans_won:
+            family.append(_latest_instant_across(
+                gaap, "ShortTermDebt (other notes, current)", ("OtherNotesPayableCurrent",),
+                not_before=not_before))
+            family.append(_latest_instant_across(
+                gaap, "ShortTermDebt (senior notes, current)", ("SeniorNotesCurrent",),
+                not_before=not_before))
+    family.append(_latest_instant_across(
+        gaap, "ShortTermDebt (convertible, current)",
+        ("ConvertibleNotesPayableCurrent", "ConvertibleDebtCurrent"),
+        not_before=not_before))
+    return family
+
+
+# Debt lines by meaning. Totals that include current maturities but not short-term
+# borrowings, the lease-inclusive ones first; the plain LongTermDebt rollup, which
+# by definition includes current maturities, follows.
+_LONG_TERM_TOTAL_WITH_LEASES = (
+    "DebtAndCapitalLeaseObligations",
+    "LongTermDebtAndCapitalLeaseObligationsIncludingCurrentMaturities",
+)
+_DUE_AFTER_ONE_YEAR = ("LongTermDebtNoncurrent", "LongTermDebtAndCapitalLeaseObligations")
+_CURRENT_MATURITIES = ("LongTermDebtCurrent", "LongTermDebtAndCapitalLeaseObligationsCurrent")
+
+
+def _is_current_maturity(gaap: dict, part: Fact) -> bool:
+    """Whether a current debt line is the current maturities of long-term debt: equal
+    to the filed current-maturities line, or to LongTermDebt less its noncurrent
+    part, at the same date (BRO's 413M credit line equals its LongTermDebtCurrent)."""
+    end = part.provenance.period_end
+    filed = _at_period_end(gaap, "LongTermDebtCurrent", _CURRENT_MATURITIES, end)
+    portions = [filed.value] if filed is not None else []
+    rollup = _at_period_end(gaap, "LongTermDebt", ("LongTermDebt",), end)
+    noncurrent = _at_period_end(gaap, "LongTermDebtNoncurrent", ("LongTermDebtNoncurrent",), end)
+    if rollup is not None and noncurrent is not None:
+        portions.append(rollup.value - noncurrent.value)
+    return part.value in portions
+
+
+def _long_term_rollup(gaap: dict, not_before: date | None) -> Fact | None:
+    """LongTermDebt as the rollup its definition names: all long-term borrowings,
+    current maturities included. A foreign filing whose LongTermNotesPayable at the
+    same date exceeds it uses the plain tag for one borrowings line instead (LX:
+    80.9M of bank borrowings beside 121.6M of funding notes)."""
+    rollup = _latest_instant(gaap, "LongTermDebt", ("LongTermDebt",), not_before=not_before)
+    notes = _latest_instant(gaap, "LongTermNotesPayable", ("LongTermNotesPayable",),
+                            not_before=not_before)
+    if (rollup is not None and notes is not None
+            and rollup.provenance.form in ("20-F", "40-F")
+            and notes.provenance.accession == rollup.provenance.accession
+            and notes.provenance.period_end == rollup.provenance.period_end
+            and notes.value > rollup.value):
+        return None
+    return rollup
+
+
+def _finance_leases_due_after_one_year(gaap: dict, not_before: date | None) -> Fact | None:
+    """The noncurrent finance-lease line, else the whole line less its current part
+    at the same date, so the current part is counted once, in the short bucket."""
+    noncurrent = _latest_instant(gaap, "Finance leases (noncurrent)",
+                                 ("FinanceLeaseLiabilityNoncurrent",), not_before=not_before)
+    if noncurrent is not None:
+        return noncurrent
+    whole = _latest_instant(gaap, "Finance leases", ("FinanceLeaseLiability",),
+                            not_before=not_before)
+    if whole is None:
+        return None
+    current = _at_period_end(gaap, "Finance leases (current)",
+                             ("FinanceLeaseLiabilityCurrent",), whole.provenance.period_end)
+    if current is None or current.value > whole.value:
+        return whole
+    wp, cp = whole.provenance, current.provenance
+    return Fact(value=whole.value - current.value, provenance=replace(
+        wp, concept="Finance leases due after one year (whole less current)",
+        tag=f"{wp.tag} - {cp.tag}", components=(wp, cp)))
+
+
+# A combined (current + noncurrent) instrument line and the current lines that are
+# its own due-within-a-year part.
+_MATURITY_LINES = ("LongTermDebtCurrent", "LongTermDebtAndCapitalLeaseObligationsCurrent",
+                   "UnsecuredDebtCurrent", "OtherLongTermDebtCurrent", "SecuredDebtCurrent")
+_CONVERTIBLE_CURRENT = ("ConvertibleNotesPayableCurrent", "ConvertibleDebtCurrent")
+_CURRENT_TWINS = {
+    "LongTermDebt": _MATURITY_LINES,
+    "NotesAndLoansPayable": (*_MATURITY_LINES, "NotesPayableCurrent", "LoansPayableCurrent",
+                             "NotesAndLoansPayableCurrent", "OtherNotesPayableCurrent",
+                             *_CONVERTIBLE_CURRENT),
+    "NotesPayable": (*_MATURITY_LINES, "NotesPayableCurrent", "OtherNotesPayableCurrent",
+                     *_CONVERTIBLE_CURRENT),
+    "LoansPayable": (*_MATURITY_LINES, "LoansPayableCurrent"),
+    "ConvertibleDebt": _CONVERTIBLE_CURRENT,
+    "ConvertibleNotesPayable": _CONVERTIBLE_CURRENT,
+    "LineOfCredit": ("LinesOfCreditCurrent",),
+    "SecuredDebt": ("SecuredDebtCurrent",),
+    "FinanceLeaseLiability": ("FinanceLeaseLiabilityCurrent",),
+    "SeniorNotes": ("SeniorNotesCurrent",),
+    "OtherLoansPayable": ("LoansPayableCurrent",),
+}
+
+
+def _without_current_twins(gaap: dict, long_term: Fact | None,
+                           short_term: Fact | None) -> Fact | None:
+    """Instrument lines that include their own current part, less that part.
+
+    The due-within-a-year part sits in the short bucket; the long bucket keeps what
+    is due after a year (SYF: 7.7bn of senior notes, 1.0bn of them current)."""
+    if long_term is None or short_term is None:
+        return long_term
+    combined = {_canonical_tag(tag) for tag in _tags_behind(long_term)}
+    if _long_term_rollup(gaap, None) is None:
+        combined.discard("LongTermDebt")   # a foreign borrowings line, not the rollup
+    twins = {twin for tag in combined for twin in _CURRENT_TWINS.get(tag, ())}
+    current = [c for c in (short_term.provenance.components or (short_term.provenance,))
+               if _canonical_tag(c.tag) in twins]
+    if not current:
+        return long_term
+    amounts = [short_term.value if not short_term.provenance.components
+               else getattr(_at_period_end(gaap, c.concept, (_canonical_tag(c.tag),),
+                                           c.period_end), "value", None)
+               for c in current]
+    if any(a is None for a in amounts):
+        return long_term
+    owed = sum(amounts, Decimal(0))
+    if owed > long_term.value:
+        return long_term
+    lp = long_term.provenance
+    return Fact(value=long_term.value - owed, provenance=replace(
+        lp, concept=f"{lp.concept} due after one year (less its current part)",
+        tag=" - ".join([lp.tag, *(c.tag for c in current)]),
+        components=(lp, *current)))
+
+
+def _due_after_one_year(gaap: dict, not_before: date | None) -> Fact | None:
+    """Long-term debt due after one year, as the filing states it.
+
+    The noncurrent line where filed (GT's lease-inclusive 6,030M), else LongTermDebt
+    less its filed current maturities at the same date. A noncurrent figure under
+    half of LongTermDebt at its own date is a note fragment, not the line (Carriage
+    Services: 5.4M against 526.0M)."""
+    noncurrent = _latest_instant_across(gaap, "LongTermDebt (due after one year)",
+                                        _DUE_AFTER_ONE_YEAR, not_before=not_before)
+    rollup = _long_term_rollup(gaap, not_before)
+    if noncurrent is not None and rollup is not None and (
+            rollup.provenance.period_end > noncurrent.provenance.period_end
+            or (rollup.provenance.period_end == noncurrent.provenance.period_end
+                and noncurrent.value * 2 < rollup.value)):
+        noncurrent = None
+    if noncurrent is None and rollup is not None:
+        current = _at_period_end(gaap, "LongTermDebtCurrent", _CURRENT_MATURITIES,
+                                 rollup.provenance.period_end)
+        if current is not None and 0 <= current.value <= rollup.value:
+            rp, cp = rollup.provenance, current.provenance
+            noncurrent = Fact(value=rollup.value - current.value, provenance=replace(
+                rp, concept="LongTermDebt due after one year (LongTermDebt - current maturities)",
+                tag=f"{rp.tag} - {cp.tag}", components=(rp, cp)))
+    if noncurrent is None:
+        return None
+    lease = (None if _tag_of(noncurrent) == "LongTermDebtAndCapitalLeaseObligations"
+             else _finance_leases_due_after_one_year(gaap, not_before))
+    return _sum_facts("LongTermDebt", [noncurrent, lease])
+
+
+def _total_debt(gaap: dict, not_before: date | None,
+                long_term: Fact | None, short_term: Fact | None) -> Fact | None:
+    """Total borrowings from the company's own figures, adding up only as a fallback.
+
+    1. A filed all-in total, as filed.
+    2. A long-term total that includes current maturities, plus short-term
+       borrowings that are not current maturities. DebtCurrent and the
+       current-maturities lines are never added: they sit inside that total.
+    3. Debt due after one year plus everything due within one year.
+    A total older than the long/short lines, or smaller than the long-term line at
+    its own date, is not the current total and gives way to the next rule."""
+    parts = [f for f in (long_term, short_term) if f is not None]
+    newest = max((f.provenance.period_end for f in parts if f.provenance.period_end),
+                 default=None)
+
+    def usable(total: Fact | None) -> bool:
+        if total is None or total.provenance.period_end is None:
+            return False
+        if newest is not None and total.provenance.period_end < newest:
+            return False
+        return not (long_term is not None
+                    and long_term.provenance.period_end == total.provenance.period_end
+                    and total.value < long_term.value)
+
+    all_in = _latest_instant_across(gaap, "TotalDebt", ("DebtLongtermAndShorttermCombinedAmount",),
+                                    not_before=not_before)
+    if usable(all_in):
+        return all_in
+    with_maturities = _latest_instant_across(
+        gaap, "TotalDebt (long-term incl. current maturities)", _LONG_TERM_TOTAL_WITH_LEASES,
+        not_before=not_before)
+    if not usable(with_maturities):
+        rollup = _long_term_rollup(gaap, not_before)
+        with_maturities = None
+        if rollup is not None and (newest is None or rollup.provenance.period_end >= newest):
+            lease = _latest_instant(gaap, "Finance leases", ("FinanceLeaseLiability",),
+                                    not_before=not_before) or _sum_facts("Finance leases", [
+                _latest_instant(gaap, "Finance leases (noncurrent)",
+                                ("FinanceLeaseLiabilityNoncurrent",), not_before=not_before),
+                _latest_instant(gaap, "Finance leases (current)",
+                                ("FinanceLeaseLiabilityCurrent",), not_before=not_before)])
+            with_maturities = _sum_facts("LongTermDebt (incl. current maturities)",
+                                         [rollup, lease])
+    if usable(with_maturities):
+        borrowings, bank_loans_won = _short_term_borrowings(gaap, not_before)
+        # current convertible and senior notes are maturities of long-term issues
+        extra = [f for f in (borrowings, *_current_debt_family(gaap, not_before, bank_loans_won))
+                 if f is not None and not _is_current_maturity(gaap, f)
+                 and "Convertible" not in f.provenance.tag
+                 and "SeniorNotes" not in f.provenance.tag]
+        return _sum_facts("TotalDebt (long-term incl. current maturities + short-term borrowings)",
+                          [with_maturities, *extra])
+    if long_term is not None and short_term is not None:
+        return _sum_facts("TotalDebt (due after one year + due within one year)",
+                          [long_term, short_term])
+    return None
+
+
 def _fresher_rollup(total: Fact | None, parts: Fact | None) -> Fact | None:
     """A total tag and the components that make it, where the two disagree on date.
 
     Newer wins; at one date the total wins, because a rollup is the whole and the
-    components on file may be a fragment of it. The same rule criterion 3 applies
+    components on file may be a fragment of it. The same rule the debt figure applies
     to the debt rollup, for the same reason: a filer that moves to a new element
     leaves the old one in place, and reading the abandoned one gives a figure that
     was true once.
@@ -3697,7 +3757,7 @@ def _fresher_rollup(total: Fact | None, parts: Fact | None) -> Fact | None:
 def _sum_facts(concept: str, parts: list[Fact | None]) -> Fact | None:
     """Sum component facts. Components may carry different (already staleness-guarded)
     period ends and are ALL included: dropping any part understates the total, and
-    for both debt (criterion 3) and intangibles (criterion 7) overstating is the
+    for both debt and intangibles overstating is the
     conservative direction. The combined tag string discloses what was summed.
 
     The 2026-08-21 audit proposed requiring one period end across the components,
@@ -3707,8 +3767,17 @@ def _sum_facts(concept: str, parts: list[Fact | None]) -> Fact | None:
     a filer reports its pieces at different frequencies, which understates by more
     than the mismatch costs, and understating debt is the anti-conservative
     direction. The provenance names every component and its date, so the mismatch
-    is visible rather than hidden."""
+    is visible rather than hidden.
+
+    A component more than 400 days older than the newest one is a stale fact, and
+    stale facts are missing facts: IX's 2021 secured debt was being added to a
+    March 2026 total. It is left out rather than mixed in."""
     parts = [p for p in parts if p is not None]
+    ends = [p.provenance.period_end for p in parts if p.provenance.period_end]
+    if ends:
+        floor = max(ends) - timedelta(days=_STALE_DAYS)
+        parts = [p for p in parts
+                 if p.provenance.period_end is None or p.provenance.period_end >= floor]
     if not parts:
         return None
     if len(parts) == 1:
@@ -3972,26 +4041,7 @@ def _exact_total_equity_liabilities_successor(
     return None
 
 
-# These are not a generic invitation to add arbitrary liability details. Each
-# tuple is the complete set of rows printed on one issuer's current balance
-# sheet, checked against Assets = Liabilities + Equity + mezzanine equity.
-_VERIFIED_LIABILITY_STATEMENT_COMPONENTS = {
-    "0001109354": (
-        "LiabilitiesCurrent",
-        "LongTermDebtNoncurrent",
-        "OtherLiabilitiesNoncurrent",
-    ),
-    # J.B. Hunt's 2026 Q2 statement prints no Liabilities or
-    # LiabilitiesNoncurrent rollup. These five rows are exhaustive and reconcile
-    # exactly: $7,944.778m assets - $3,657.115m equity = $4,287.663m.
-    "0000728535": (
-        "LiabilitiesCurrent",
-        "LongTermDebtNoncurrent",
-        "SelfInsuranceReserveNoncurrent",
-        "OtherLiabilitiesNoncurrent",
-        "DeferredIncomeTaxLiabilitiesNet",
-    ),
-}
+_VERIFIED_LIABILITY_STATEMENT_COMPONENTS = _CORRECTIONS["liability_statement_components"]
 
 
 def _classified_liabilities_from_statement(
@@ -4097,22 +4147,8 @@ _INDEFINITE_CLASS_TAGS = (
     "IndefiniteLivedTradeNames", "IndefiniteLivedTrademarks",
     "IndefiniteLivedLicenseAgreements", "OtherIndefiniteLivedIntangibleAssets",
 )
-# Exact issuer exceptions must be backed by the rendered filing. EML's balance
-# sheet separately prints trademarks and "Patents and other intangibles, net",
-# while it misuses the nominal ex-goodwill rollup tag for only the latter.
-_VERIFIED_FINITE_ONLY_INTANGIBLE_TOTAL_CIKS = frozenset({"0000031107"})
-# OPK prints amortising intangibles and IPR&D on separate balance-sheet rows.
-# Its nominal ex-goodwill total contains only the first row, while the filer uses
-# the nominal indefinite-lived element for the (rounded) complete ex-goodwill
-# total in the note. This is an exact issuer exception, not a semantic fallback:
-# AVD uses the same element for gross cost, where choosing it would be wrong.
-_VERIFIED_INTANGIBLE_TOTAL_OVERRIDE_TAGS = {
-    "0000944809": "IndefiniteLivedIntangibleAssetsExcludingGoodwill",
-    # BRKR stopped updating the nominal ex-goodwill total after FY2025. Its June
-    # 2026 intangible note prints the newer finite-lived net balance, and no
-    # indefinite-lived asset exists to add to it.
-    "0001109354": "FiniteLivedIntangibleAssetsNet",
-}
+_VERIFIED_FINITE_ONLY_INTANGIBLE_TOTAL_CIKS = _CORRECTIONS["finite_only_intangible_total_ciks"]
+_VERIFIED_INTANGIBLE_TOTAL_OVERRIDE_TAGS = _CORRECTIONS["intangible_total_override_tags"]
 
 
 def _intangible_total_is_finite_only(gaap: dict, not_before: date | None) -> bool:
@@ -4387,212 +4423,15 @@ WORKING_CAPITAL_CASH_EFFECT_TAGS = (
     "IncreaseDecreaseInOperatingCapital",
     "IncreaseDecreaseInOperatingAssetsAndLiabilities",
 )
-_WORKING_CAPITAL_COMPLETE_COMPONENT_WEIGHTS = (
-    ("IncreaseDecreaseInAccountsReceivable", Decimal("-1")),
-    ("IncreaseDecreaseInInventories", Decimal("-1")),
-    ("IncreaseDecreaseInOtherOperatingAssets", Decimal("-1")),
-    ("IncreaseDecreaseInAccountsPayableAndAccruedLiabilities", Decimal("1")),
-    ("IncreaseDecreaseInOtherOperatingLiabilities", Decimal("1")),
-)
+_VERIFIED_WORKING_CAPITAL_COMPONENT_CONTEXTS = _CORRECTIONS["working_capital_component_contexts"]
 
-
-def _working_capital_component_family(
-    *, assets: tuple[str, ...] = (), liabilities: tuple[str, ...] = (),
-) -> tuple[tuple[str, Decimal], ...]:
-    """Extend the common rows with filing-verified asset/liability movements."""
-    return (
-        _WORKING_CAPITAL_COMPLETE_COMPONENT_WEIGHTS
-        + tuple((tag, Decimal("-1")) for tag in assets)
-        + tuple((tag, Decimal("1")) for tag in liabilities)
-    )
-
-
-# Company Facts omits issuer extensions, so even this apparently complete
-# standard family can hide another statement row. Ennis FY2026 is the adverse
-# control: its five standard rows omit the separately printed $72k prepaid/tax
-# row. Component reconstruction is therefore filing-specific, not a general
-# heuristic. These exact contexts were read against the rendered SEC statements.
-_VERIFIED_WORKING_CAPITAL_COMPONENT_CONTEXTS = {
-    "0000200406": {
-        "0000200406-26-000016": (
-            frozenset({2023, 2024, 2025}),
-            _WORKING_CAPITAL_COMPLETE_COMPONENT_WEIGHTS,
-            frozenset(),
-        ),  # JNJ
-    },
-    "0000885725": {
-        "0000885725-21-000008": (
-            frozenset({2018}),
-            _WORKING_CAPITAL_COMPLETE_COMPONENT_WEIGHTS,
-            frozenset(),
-        ),  # Boston Scientific
-    },
-    "0000006951": {
-        "0001628280-25-056742": (
-            frozenset({2023, 2024, 2025}),
-            # Keep the statement row order stable in serialized provenance.
-            _WORKING_CAPITAL_COMPLETE_COMPONENT_WEIGHTS[:-1] + (
-                ("IncreaseDecreaseInContractWithCustomerLiability", Decimal("1")),
-                ("IncreaseDecreaseInAccruedIncomeTaxesPayable", Decimal("1")),
-                _WORKING_CAPITAL_COMPLETE_COMPONENT_WEIGHTS[-1],
-            ),
-            # This separately printed non-cash tax adjustment shares the same
-            # IncreaseDecreaseIn prefix but is outside the statement's working-
-            # capital section.
-            frozenset({"IncreaseDecreaseInDeferredIncomeTaxes"}),
-        ),  # Applied Materials
-    },
-    "0001874178": {
-        "0001874178-26-000008": (
-            frozenset({2023, 2024, 2025}),
-            _working_capital_component_family(liabilities=(
-                "IncreaseDecreaseInContractWithCustomerLiability",
-            )),
-            frozenset(),
-        ),  # Rivian
-    },
-    "0000082020": {
-        "0001104659-26-020480": (
-            frozenset({2023, 2024, 2025}),
-            _working_capital_component_family(assets=(
-                "IncreaseDecreaseInPrepaidDeferredExpenseAndOtherAssets",
-            )),
-            frozenset(),
-        ),  # United States Lime & Minerals
-    },
-    "0001314727": {
-        "0001314727-25-000090": (
-            frozenset({2023, 2024, 2025}),
-            _working_capital_component_family(liabilities=(
-                "IncreaseDecreaseInEmployeeRelatedLiabilities",
-                "IncreaseDecreaseInContractWithCustomerLiability",
-            )),
-            frozenset(),
-        ),  # Sonos
-    },
-    "0001944048": {
-        "0001944048-26-000030": (
-            frozenset({2023, 2024, 2025}),
-            _working_capital_component_family(liabilities=(
-                "IncreaseDecreaseInEmployeeRelatedLiabilities",
-                "IncreaseDecreaseInAccruedTaxesPayable",
-            )),
-            frozenset(),
-        ),  # Kenvue
-    },
-    "0000015615": {
-        "0000015615-26-000020": (
-            frozenset({2023, 2024, 2025}),
-            _working_capital_component_family(
-                assets=("IncreaseDecreaseInContractWithCustomerAsset",),
-                liabilities=("IncreaseDecreaseInContractWithCustomerLiability",),
-            ),
-            frozenset(),
-        ),  # MasTec
-    },
-    "0000906553": {
-        "0001437749-26-004908": (
-            frozenset({2023, 2024, 2025}),
-            _working_capital_component_family(
-                assets=(
-                    "IncreaseDecreaseInPrepaidDeferredExpenseAndOtherAssets",
-                    "IncreaseDecreaseInIncomeTaxesReceivable",
-                ),
-                liabilities=("IncreaseDecreaseInOperatingLeaseLiability",),
-            ),
-            frozenset({"IncreaseDecreaseInDeferredIncomeTaxes"}),
-        ),  # Boyd Gaming
-    },
-    "0001035983": {
-        "0001104659-26-017530": (
-            frozenset({2023, 2024, 2025}),
-            _working_capital_component_family(
-                assets=(
-                    "IncreaseDecreaseInPrepaidDeferredExpenseAndOtherAssets",
-                    "IncreaseDecreaseInContractWithCustomerAsset",
-                ),
-                liabilities=("IncreaseDecreaseInContractWithCustomerLiability",),
-            ),
-            frozenset(),
-        ),  # Comfort Systems USA
-    },
-    "0001534675": {
-        "0001493152-26-008465": (
-            frozenset({2023, 2024, 2025}),
-            _working_capital_component_family(
-                assets=(
-                    "IncreaseDecreaseInPrepaidExpense",
-                    "IncreaseDecreaseInCommodityContractAssetsAndLiabilities",
-                ),
-                liabilities=(
-                    "IncreaseDecreaseInAccruedIncomeTaxesPayable",
-                    "IncreaseDecreaseInEmployeeRelatedLiabilities",
-                    "IncreaseDecreaseInDueToRelatedParties",
-                ),
-            ),
-            frozenset(),
-        ),  # Tecnoglass
-    },
-    "0001639825": {
-        "0001639825-26-000038": (
-            frozenset({2024, 2025, 2026}),
-            _working_capital_component_family(
-                assets=("IncreaseDecreaseInPrepaidDeferredExpenseAndOtherAssets",),
-                liabilities=(
-                    "IncreaseDecreaseInContractWithCustomerLiability",
-                    "IncreaseDecreaseInOperatingLeaseLiability",
-                ),
-            ),
-            frozenset(),
-        ),  # Peloton
-    },
-    "0001819574": {
-        "0001628280-26-042242": (
-            frozenset({2024, 2025, 2026}),
-            _working_capital_component_family(
-                assets=("IncreaseDecreaseInPrepaidDeferredExpenseAndOtherAssets",),
-                liabilities=(
-                    "IncreaseDecreaseInContractWithCustomerLiability",
-                    "IncreaseDecreaseInOperatingLeaseLiability",
-                ),
-            ),
-            frozenset(),
-        ),  # BARK
-    },
-    "0000278165": {
-        "0001493152-26-016891": (
-            frozenset({2024, 2025}),
-            _working_capital_component_family(
-                assets=(
-                    "IncreaseDecreaseInPrepaidExpense",
-                    "IncreaseDecreaseInDeferredIncomeTaxes",
-                ),
-                liabilities=(
-                    "IncreaseDecreaseInAccruedTaxesPayable",
-                    "IncreaseDecreaseInOperatingLeaseLiability",
-                ),
-            ),
-            frozenset(),
-        ),  # OMNIQ
-    },
-    "0001590364": {
-        "0001628280-26-012940": (
-            frozenset({2023, 2024, 2025}),
-            _working_capital_component_family(liabilities=(
-                "IncreaseDecreaseInDueToRelatedParties",
-            ),
-            ),
-            frozenset(),
-        ),  # FTAI Aviation
-    },
-}
 INTEREST_EXPENSE_TAGS = (
     "InterestExpense", "InterestExpenseDebt", "InterestAndDebtExpense",
     "InterestExpenseNonoperating", "InterestIncomeExpenseNet",
 )
 # Where trouble accumulates quietly. None of these decides a criterion: a
 # receivable growing faster than the sales it came from, inventory the customers
-# did not take, and rent obligations that criterion 3 does not count as debt are
+# did not take, and rent obligations the debt figure does not count are
 # all things a reader should see before trusting reported earnings.
 RECEIVABLE_TAGS = ("AccountsReceivableNetCurrent", "ReceivablesNetCurrent",
                    "AccountsReceivableNet")
@@ -4666,25 +4505,20 @@ _MODERN_HTM_CURRENT_TAGS = (
     "DebtSecuritiesHeldToMaturityAmortizedCostAfterAllowanceForCreditLossCurrent",
     "DebtSecuritiesHeldToMaturityExcludingAccruedInterestAfterAllowanceForCreditLossCurrent",
 )
-_VERIFIED_MODERN_HTM_SHORT_TERM_INVESTMENT_CONTEXTS = {
-    "0001674101": {
-        "0001674101-26-000008": frozenset({
-            date(2024, 12, 31), date(2025, 12, 31),
-        }),  # Vertiv: separate Short-term investments balance-sheet row
-    },
-}
+_VERIFIED_MODERN_HTM_SHORT_TERM_INVESTMENT_CONTEXTS = _CORRECTIONS["modern_htm_short_term_investment_contexts"]
 # One reported noncurrent-investment balance. Broader balance-sheet rollups
 # outrank narrower fallbacks. These are alternatives, never additive: footnote
 # categories frequently overlap the balance-sheet total. If none is filed,
 # RONTA is withheld rather than treating an unknown non-operating asset as zero.
 NONCURRENT_INVESTMENT_TAGS = (
-    "OtherLongTermInvestments",
     "LongTermInvestments",
+    "OtherLongTermInvestments",
     "MarketableSecuritiesNoncurrent",
     "AvailableForSaleSecuritiesNoncurrent",
     "DebtSecuritiesAvailableForSaleNoncurrent",
     "HeldToMaturitySecuritiesNoncurrent",
     "EquityMethodInvestments",
+    "EquitySecuritiesFVNINoncurrent",
 )
 
 
@@ -4795,17 +4629,7 @@ def _annual_working_capital_cash_effect(
 
 _DURATION_SCALE_FACTORS = (Decimal("1000"), Decimal("1000000"))
 _DURATION_SCALE_NEIGHBOR_LIMIT = Decimal("10")
-# These accessions were read against their rendered statements. The filed table
-# heading applies a thousands/millions scale that contradicts the visible digits
-# and earlier reports, so latest-filed-wins would corrupt every comparative row.
-# Detection remains generic; mutation is limited to reviewed source documents.
-_VERIFIED_PRESENTATION_SCALE_ACCESSIONS = frozenset({
-    "0001213900-25-013985",  # Golden Sun FY2024 20-F; FY2022/FY2023 comparatives
-    # Identiv's FY2023 10-K/A carries FY2021/FY2022 net income one million
-    # times above both the original filing and the next two identical annual
-    # comparatives.  The amendment contains no replacement income statement.
-    "0001193125-24-122187",
-})
+_VERIFIED_PRESENTATION_SCALE_ACCESSIONS = _CORRECTIONS["presentation_scale_accessions"]
 
 
 def _scale_ratio(left: Decimal, right: Decimal) -> Decimal | None:
@@ -5048,6 +4872,123 @@ def _reconcile_instant_scale(
             repairs.append((year, conflict))
             break
     return dict(sorted(out.items())), repairs
+
+
+_DERA_END_SLACK = 15  # days between a DERA month-end and the filing's own date
+
+
+def _with_exact_dera_dates(dimensioned: dict | None, companyfacts: dict) -> dict | None:
+    """The sidecar with each month-rounded DERA date replaced by the exact date the
+    same filing states in Company Facts.
+
+    DERA rounds every period end to a month end (MTRN's 2026-10-02 quarter reads
+    2026-09-30). Staleness, price freshness, fiscal-year labels and every
+    same-period comparison need the filing's own date, so an entry whose accession
+    also appears in Company Facts takes the nearest end that filing states within
+    fifteen days, and the matching start. Entries without such a witness keep their
+    rounded dates and their flag."""
+    if not dimensioned or not dimensioned.get("facts"):
+        return dimensioned
+    periods: dict[str, set[tuple[str | None, str]]] = {}
+    for taxo in companyfacts.values():
+        for body in (taxo or {}).values():
+            for entries in ((body or {}).get("units") or {}).values():
+                for e in entries:
+                    if e.get("accn") and e.get("end"):
+                        periods.setdefault(e["accn"], set()).add((e.get("start"), e["end"]))
+
+    def gap(a: str, b: str) -> int:
+        return abs((date.fromisoformat(a) - date.fromisoformat(b)).days)
+
+    def exact(e: dict) -> dict:
+        known = periods.get(e.get("accn", ""))
+        if not e.get("end_rounded_to_month") or not known:
+            return e
+        ends = [end for _, end in known if gap(end, e["end"]) <= _DERA_END_SLACK]
+        if not ends:
+            return e
+        end = min(ends, key=lambda candidate: gap(candidate, e["end"]))
+        out = {**e, "end": end, "end_rounded_to_month": False}
+        if e.get("start"):
+            starts = [start for start, known_end in known
+                      if known_end == end and start
+                      and gap(start, e["start"]) <= _DERA_END_SLACK]
+            if starts:
+                out["start"] = min(starts, key=lambda candidate: gap(candidate, e["start"]))
+        return out
+
+    facts = {
+        namespace: {
+            tag: {**body, "units": {unit: [exact(e) for e in entries]
+                                    for unit, entries in (body.get("units") or {}).items()}}
+            for tag, body in taxo.items()
+        }
+        for namespace, taxo in dimensioned["facts"].items()
+    }
+    return {**dimensioned, "facts": facts}
+
+
+def _with_renamed_balance_lines(gaap: dict, dimensioned: dict | None) -> dict:
+    """Continue a standard investment line that the issuer renamed to its own element.
+
+    Company Facts drops issuer elements, so a balance-sheet line that moves from a
+    standard element to an issuer one goes silent there. The rename is admitted
+    only on the filing's own proof: the same filing states, under the issuer
+    element, a prior-year-end value exactly equal to the standard element's value
+    at that date, and the standard element has no fact at the filing's own year
+    end. The issuer element's current value then continues the standard line,
+    with the issuer element named in its provenance. DERA dates are month ends,
+    so the exact period end is taken from the same filing's standard facts.
+    """
+    facts = (_with_exact_dera_dates(dimensioned, {"us-gaap": gaap}) or {}).get("facts") or {}
+    if not facts:
+        return gaap
+    tags = (*SHORT_TERM_INVESTMENT_TAGS, *NONCURRENT_INVESTMENT_TAGS)
+    standard = {tag: [e for e in gaap.get(tag, {}).get("units", {}).get("USD", [])
+                      if "start" not in e]
+                for tag in tags}
+    ends_by_filing: dict[tuple[str, str], str] = {}
+    for body in gaap.values():
+        for e in body.get("units", {}).get("USD", []):
+            if "start" not in e:
+                ends_by_filing.setdefault((e.get("accn", ""), e["end"][:7]), e["end"])
+    added: dict[str, list[dict]] = {}
+    for namespace, taxo in facts.items():
+        if not namespace.startswith("ext:") or namespace.startswith("ext:ifrs/"):
+            continue
+        for ext_tag, body in taxo.items():
+            entries = [e for e in body.get("units", {}).get("USD", [])
+                       if "start" not in e and not (e.get("segments") or "")
+                       and e.get("val") and e["val"] > 0]
+            for current in entries:
+                end = ends_by_filing.get((current.get("accn", ""), current["end"][:7]))
+                if end is None:
+                    continue
+                matches = [
+                    tag for tag in tags
+                    if not any(s["end"] == end for s in standard[tag])
+                    and any(prior.get("accn") == current.get("accn")
+                            and prior["end"] < current["end"]
+                            and any(s["end"][:7] == prior["end"][:7]
+                                    and _dec(s["val"]) == _dec(prior["val"])
+                                    for s in standard[tag])
+                            for prior in entries)
+                ]
+                if len(matches) != 1:
+                    continue
+                added.setdefault(matches[0], []).append({
+                    **current, "end": end,
+                    "_source_namespace": namespace, "_source_tag": ext_tag,
+                })
+    if not added:
+        return gaap
+    out = dict(gaap)
+    for tag, extra in added.items():
+        body = out.get(tag, {"units": {}})
+        units = dict(body.get("units", {}))
+        units["USD"] = [*units.get("USD", []), *extra]
+        out[tag] = {**body, "units": units}
+    return out
 
 
 def _annual_extension_depreciation(
@@ -5320,9 +5261,7 @@ def _capital_fact(gaap: dict, end: date | None, exclude_cash: bool,
             or (assets.value == 0 and not assume_absent_all_zero)):
         return None
 
-    # NIBCL needs the current portion itself. The total-debt reconciler suppresses
-    # that portion when a LongTermDebt rollup already includes it, which is right
-    # for avoiding double-counted total debt but wrong for this classification.
+    # NIBCL needs everything due within a year, current maturities included.
     short_debt = _short_term_debt(exact, end)
     if short_debt is not None and short_debt.value > current_liabilities.value:
         short_debt = None
@@ -6142,8 +6081,7 @@ def _annual_additive_flows(gaap: dict, tags: tuple[str, ...],
 
 
 def _owner_earnings(gaap: dict, snap_parts: dict, fresh: date | None,
-                    annual_share_counts: dict[int, Fact] | None = None,
-                    classed: dict | None = None, *,
+                    annual_share_counts: dict[int, Fact] | None = None, *,
                     cik: str | None = None,
                     dimensioned: dict | None = None,
                     assume_absent_debt_zero: bool = False) -> OwnerEarnings | None:
@@ -6528,47 +6466,18 @@ def _owner_earnings(gaap: dict, snap_parts: dict, fresh: date | None,
                for y in wc_years) else None)
 
     annual: dict[int, AnnualOwnerEarnings] = {}
-    periods = _per_share_periods(gaap)
-    share_periods = _share_periods(gaap)
-    # A filer can put the traded class only on a dimension. Its split evidence
-    # then lives in the DERA sidecar, not Company Facts, and must participate in
-    # the same rebasing vote as the consolidated facts.
-    if classed:
-        for combined, additional in (
-            (periods, _per_share_periods(classed)),
-            (share_periods, _share_periods(classed)),
-        ):
-            for key, values in additional.items():
-                combined.setdefault(key, []).extend(value for value in values
-                                                        if value not in combined.get(key, ()))
-                combined[key].sort()
-    adjusted_counts: dict[int, Fact] = {}
-    for year, count in (annual_share_counts or {}).items():
-        # Comparative share counts in old filings predate later splits.  The EPS
-        # path already rebases those years; multiply its denominator by the same
-        # filing-observed factor so all owner-evidence per-share values are comparable.
-        factor = (_split_factor(
-            periods, count.provenance.filed.isoformat(), share_periods, cik=cik)
-                  if periods else Decimal(1))
-        adjusted = count
-        if factor != 1:
-            p = count.provenance
-            adjusted = Fact(
-                value=count.value * factor,
-                provenance=Provenance(
-                    concept=f"{p.concept} (restated {factor:g}x for later split)",
-                    tag=p.tag, fiscal_year=p.fiscal_year, form=p.form,
-                    accession=p.accession, filed=p.filed, period_end=p.period_end,
-                    period_start=p.period_start, components=(p,), segments=p.segments,
-                ),
-            )
-        adjusted_counts[year] = adjusted
+    # The snapshot's counts are already on today's split and receipt basis.
+    adjusted_counts: dict[int, Fact] = dict(annual_share_counts or {})
 
     # The panel displays ten fiscal-year slots, but a ten-slot CAGR now uses the
     # average of slots 9, 10, and 11 as its starting level. Retain that one
     # additional evidence year; it is support for the calculation, not an
     # invitation to bridge a missing year or extend the displayed record.
-    owner_years = {year for year in shared if fy - 10 <= year <= fy}
+    # CapEx is not required for a history year: a year whose CapEx is unfiled
+    # keeps its filed earnings, D&A and cash-flow rows, and leaves CapEx, the
+    # all-CapEx floor and FCF empty rather than dropping the whole year.
+    owner_years = {year for year in set(flows[required[0]]) & set(flows[required[1]])
+                   if fy - 10 <= year <= fy}
     scale_repairs: list[tuple[int, Decimal]] = []
     for year in sorted(adjusted_counts):
         if year not in owner_years:
@@ -6608,11 +6517,17 @@ def _owner_earnings(gaap: dict, snap_parts: dict, fresh: date | None,
     annual_years = (owner_years if allow_shareless_totals
                     else owner_years & set(adjusted_counts))
     for year in sorted(annual_years):
-        facts = [flows[label][year] for label in required]
+        capex_fact = flows[required[2]].get(year)
+        facts = [flows[label][year] for label in required[:2]]
+        if (capex_fact is not None
+                and capex_fact.provenance.period_end != facts[0].provenance.period_end):
+            capex_fact = None
+        facts.append(capex_fact)
+        present = [fact for fact in facts if fact is not None]
         adjusted_count = adjusted_counts.get(year)
         # A fiscal label alone is not evidence that differently dated statements
         # describe the same year.  Keep missing/misaligned evidence missing.
-        ends = {fact.provenance.period_end for fact in facts
+        ends = {fact.provenance.period_end for fact in present
                 if fact.provenance.period_end is not None}
         if len(ends) != 1:
             continue
@@ -6620,17 +6535,16 @@ def _owner_earnings(gaap: dict, snap_parts: dict, fresh: date | None,
                 and (adjusted_count.value <= 0
                      or adjusted_count.provenance.period_end not in ends)):
             adjusted_count = None
-        earnings_y, dep_y, capex_y = (fact.value for fact in facts)
-        capex_y = abs(capex_y)
+        earnings_y, dep_y = facts[0].value, facts[1].value
+        capex_y = abs(capex_fact.value) if capex_fact is not None else None
 
-        latest = max(facts, key=lambda fact: fact.provenance.filed).provenance
-        floor_y = earnings_y + dep_y - capex_y
-        floor_fact = Fact(
-            value=floor_y,
+        latest = max(present, key=lambda fact: fact.provenance.filed).provenance
+        floor_fact = None if capex_fact is None else Fact(
+            value=earnings_y + dep_y - capex_y,
             provenance=Provenance(
                 concept="Earnings after total capital expenditure",
                 tag=(f"{facts[0].provenance.tag} + {facts[1].provenance.tag} "
-                     f"- {facts[2].provenance.tag}"),
+                     f"- {capex_fact.provenance.tag}"),
                 fiscal_year=year, form=latest.form, accession=latest.accession,
                 filed=latest.filed, period_end=latest.period_end,
                 period_start=latest.period_start,
@@ -6704,7 +6618,7 @@ def _owner_earnings(gaap: dict, snap_parts: dict, fresh: date | None,
             # Standard FCF requires a cash CapEx tag. An accrual-based segment
             # expenditure may still be displayed as CapEx evidence, but it must
             # never be mixed into a claimed cash-flow result.
-            if _tag_of(facts[2]) in CASH_CAPEX_TAGS:
+            if capex_fact is not None and _tag_of(capex_fact) in CASH_CAPEX_TAGS:
                 cash_latest = max((cash_flow_source, facts[2]),
                                   key=lambda fact: fact.provenance.filed).provenance
                 cash_flow_fact = Fact(
@@ -6775,7 +6689,9 @@ def _owner_earnings(gaap: dict, snap_parts: dict, fresh: date | None,
             working_capital_cash_effect=working_capital_y,
             operating_cash_flow_before_working_capital=cfo_before_working_capital_y,
             diluted_shares=adjusted_count,
-            all_capex_floor_per_share=per_share_fact(floor_fact, "Earnings after total capex"),
+            all_capex_floor_per_share=(
+                per_share_fact(floor_fact, "Earnings after total capex")
+                if floor_fact is not None else None),
             maintenance_estimate_per_share=per_share_fact(
                 estimate_fact, "Reported earnings assumption"),
             free_cash_flow_per_share=(
@@ -6907,310 +6823,27 @@ def _share_scale_supported_by_history(
     raw_votes, scaled_votes = votes(raw), votes(scaled)
     return bool(scaled_votes and scaled_votes > raw_votes)
 
-_VERIFIED_ANNUAL_EPS_PRESENTATION_SCALES = {
-    # Zion's primary FY2022 10-K prints FY2021 net loss per share as $(0.04).
-    # Its Inline-XBRL fact instead reaches Company Facts as $(40), under a new
-    # tag, so same-tag comparative reconciliation cannot recover the prior row.
-    ("0001131312", "0001213900-23-023118", 2021): Decimal("0.001"),
-    # Each exact row below was read against the primary annual statement or EPS
-    # note.  The machine fact retained a table's thousands multiplier in the
-    # per-share value even though EPS itself is stated in ordinary currency units.
-    ("0000880984", "0000880984-12-000005", 2009): Decimal("0.001"),  # ACFN
-    ("0001232582", "0001232582-18-000011", 2015): Decimal("0.001"),  # AHT
-    ("0001860657", "0001213900-24-020864", 2023): Decimal("0.001"),  # ALLR
-    ("0001130166", "0001493152-25-025179", 2023): Decimal("0.001"),  # BGMS
-    ("0001309082", "0001580695-20-000260", 2019): Decimal("0.001"),  # CEIN
-    ("0000896493", "0001437749-13-003708", 2011): Decimal("0.001"),  # GPUS
-    ("0000896493", "0001437749-13-003708", 2012): Decimal("0.001"),
-    ("0000896493", "0001437749-15-006253", 2013): Decimal("0.001"),
-    ("0000896493", "0001437749-16-028793", 2014): Decimal("0.001"),
-    ("0000896493", "0001437749-17-006372", 2015): Decimal("0.001"),
-    ("0000896493", "0001214659-18-002877", 2016): Decimal("0.001"),
-    ("0000896493", "0001214659-19-006507", 2017): Decimal("0.001"),
-    ("0001583771", "0001583771-22-000003", 2020): Decimal("0.001"),  # HEPA
-    ("0001583771", "0001583771-23-000003", 2021): Decimal("0.001"),
-    ("0000897078", "0001493152-18-009029", 2016): Decimal("0.001"),  # KOAN
-    ("0001590560", "0001558370-20-001883", 2017): Decimal("0.001"),  # QURE
-    ("0001590560", "0001558370-21-002186", 2018): Decimal("0.001"),
-    ("0001469443", "0001564590-16-014230", 2014): Decimal("0.001"),  # RKDA
-    ("0001469443", "0001564590-17-003724", 2015): Decimal("0.001"),
-    ("0001390478", "0001390478-14-000016", 2011): Decimal("0.001"),  # SLS
-    ("0001390478", "0001390478-15-000012", 2012): Decimal("0.001"),
-    ("0001390478", "0001390478-16-000095", 2013): Decimal("0.001"),
-    ("0001905956", "0001575872-22-001246", 2021): Decimal("0.001"),  # TGL
-    ("0001905956", "0001213900-23-080469", 2022): Decimal("0.001"),
-    ("0001905956", "0001213900-24-083395", 2023): Decimal("0.001"),
-    ("0001411685", "0001415889-14-001957", 2013): Decimal("0.001"),  # VTGN
-    ("0001576789", "0001576789-23-000025", 2020): Decimal("0.001"),  # WIX
-    # ADS-TEC's audited table reports FY2020 basic/diluted loss per share of
-    # EUR 0.32 beside a EUR 10.280m loss and 32.039m weighted shares.
-    ("0001879248", "0001213900-23-038592", 2020): Decimal("0.001"),  # ADSE
-}
+_VERIFIED_ANNUAL_EPS_PRESENTATION_SCALES = _CORRECTIONS["annual_eps_presentation_scales"]
 
-_VERIFIED_ANNUAL_REVENUE_WITHHOLD = frozenset({
-    # Bion Environmental Technologies' FY2025 statement has no revenue row or
-    # revenue activity.  Company Facts nevertheless exposes its $62 of
-    # non-operating interest income under InterestIncomeOperating; that is not a
-    # top line and cannot be shown as revenue.  Withhold rather than manufacture
-    # a zero fact that carries no XBRL provenance.
-    ("0000875729", "0001079973-25-001516", 2025),  # BNET
-})
+_VERIFIED_ANNUAL_REVENUE_WITHHOLD = _CORRECTIONS["annual_revenue_withhold"]
 
-# Inline-XBRL sign metadata is not a trustworthy general rule for EPS. Some
-# filings expose a positive machine value for a parenthesised loss (NEON/SOBR),
-# while others expose a common-income fact whose own XBRL sign is wrong even
-# though the EPS fact is right (CPWR/ECIA). Only the exact primary statements
-# read below may override the selected numeric sign.
-_VERIFIED_ANNUAL_EPS_SIGN_FLIPS = frozenset({
-    ("0000087050", "0001213900-22-011462", 2020),  # NEON: $(0.56)
-    ("0001425627", "0001477932-26-002117", 2024),  # SOBR: $(172.19)
-    ("0001425627", "0001477932-26-002117", 2025),  # SOBR: $(6.12)
-    ("0001643953", "0001213900-25-023815", 2022),  # PRPL: +$1.13
-    ("0001643953", "0001213900-26-036974", 2023),  # PRPL: $(1.17)
-    ("0001643953", "0001213900-26-036974", 2024),  # PRPL: $(0.91)
-    ("0001643953", "0001213900-26-036974", 2025),  # PRPL: $(0.48)
-    ("0001869601", "0001193125-23-062939", 2022),  # EMCGF: +$0.08
-    # Pulsenmore labels the positive displayed 0.77 as a loss per share; the
-    # normalized numeric convention carries losses as negative values.
-    ("0002064764", "0001493152-26-013485", 2025),  # PLSM: loss NIS 0.77
-})
+_VERIFIED_ANNUAL_EPS_SIGN_FLIPS = _CORRECTIONS["annual_eps_sign_flips"]
 
-_VERIFIED_ANNUAL_EPS_WITHHOLD = frozenset({
-    # Guided Therapeutics' FY2017 statement reports a nonzero common loss,
-    # +$997.64 basic loss-per-share and $0 diluted loss-per-share beside 11
-    # basic and 0 diluted weighted shares.  The signs and diluted denominator
-    # contradict the statement itself, so no one tagged EPS is publishable.
-    ("0000924515", "0001654954-19-005469", 2017),
-})
+_VERIFIED_ANNUAL_EPS_WITHHOLD = _CORRECTIONS["annual_eps_withhold"]
 
-_VERIFIED_COMMON_INCOME_SCALE_CONFLICTS = frozenset({
-    # KFFB's primary statements print the same ordinary net-income amount as
-    # NetIncomeLoss.  The sibling income-available-to-common facts alone carry
-    # a spurious thousands multiplier and must not drive Owner Earnings.
-    ("0001297341", "0001213900-21-050183", 2020),
-    ("0001297341", "0001213900-22-059709", 2021),
-    ("0001297341", "0001213900-23-080514", 2022),
-    ("0001297341", "0001213900-24-085121", 2023),
-    ("0001297341", "0001213900-25-093967", 2024),
-    ("0001297341", "0001213900-25-093967", 2025),
-})
+_VERIFIED_COMMON_INCOME_SCALE_CONFLICTS = _CORRECTIONS["common_income_scale_conflicts"]
 
-# Exact monetary cells whose primary statements explicitly supply a table scale
-# that the selected Company Facts observation lost.  A negative factor is reserved
-# for the separately verified case where an amendment also inverted the sign.
-_VERIFIED_ANNUAL_DURATION_FACT_SCALES = {
-    # Transcontinental Realty Investors' statements are in thousands; the two
-    # selected old comparative facts retain only their displayed digits.
-    ("0000733590", "0001010549-13-000233", 2010,
-     "NetIncomeLoss"): Decimal("1000"),
-    ("0000733590", "0001010549-13-000233", 2010,
-     "OperatingIncomeLoss"): Decimal("1000"),
-    ("0000733590", "0001010549-14-000144", 2011,
-     "NetIncomeLoss"): Decimal("1000"),
-    ("0000733590", "0001010549-14-000144", 2011,
-     "OperatingIncomeLoss"): Decimal("1000"),
-    # Income Opportunity Realty's 2009/2011 statements likewise present these
-    # rows in thousands, while the plain USD observations contain 920/669 and
-    # -1,325/-1,388 rather than the corresponding dollar totals.
-    ("0000949961", "0001010549-12-000347", 2009,
-     "NetIncomeLoss"): Decimal("1000"),
-    ("0000949961", "0001010549-12-000347", 2009,
-     "OperatingIncomeLoss"): Decimal("1000"),
-    ("0000949961", "0001010549-14-000146", 2011,
-     "NetIncomeLoss"): Decimal("1000"),
-    ("0000949961", "0001010549-14-000146", 2011,
-     "OperatingIncomeLoss"): Decimal("1000"),
-    # Spirit's original audited EPS note labels every numerator "in thousands".
-    # Later 10-K/A facts lost that multiplier; the FY2020 amendment also inverted
-    # the loss sign.  Exact accession scoping prevents either amendment from
-    # changing unrelated periods or tags.
-    ("0001498710", "0001193125-25-107562", 2020,
-     "NetIncomeLoss"): Decimal("-1000"),
-    ("0001498710", "0001193125-26-197767", 2021,
-     "NetIncomeLoss"): Decimal("1000"),
-    ("0001498710", "0001193125-26-197767", 2022,
-     "NetIncomeLoss"): Decimal("1000"),
-    ("0001498710", "0001193125-26-197767", 2023,
-     "NetIncomeLoss"): Decimal("1000"),
-    ("0001498710", "0001193125-26-197767", 2024,
-     "NetIncomeLoss"): Decimal("1000"),
-    ("0001498710", "0001193125-26-197767", 2025,
-     "NetIncomeLoss"): Decimal("1000"),
-    # AppTech's FY2022 10-K comparative labels the whole statement in thousands;
-    # gross profit is 204 thousand and loss from operations is 77.320 million.
-    ("0001070050", "0001903596-23-000201", 2021,
-     "GrossProfit"): Decimal("1000"),
-    ("0001070050", "0001903596-23-000201", 2021,
-     "OperatingIncomeLoss"): Decimal("-1000"),
-}
+_VERIFIED_ANNUAL_DURATION_FACT_SCALES = _CORRECTIONS["annual_duration_fact_scales"]
 
-# A split detector observes when a restatement first appears in Company Facts,
-# not the corporate action's legal effective date.  Zoomcar's FY2025 10-K was
-# filed after its 1-for-20 split and explicitly says every comparative share and
-# per-share amount already reflects that split.  A later quarterly filing made
-# the restatement observable to the detector, which otherwise applies it twice.
-_VERIFIED_ALREADY_SPLIT_ADJUSTED_ACCESSIONS = frozenset({
-    ("0001854275", "0001213900-25-059675"),
-})
+_VERIFIED_ALREADY_SPLIT_ADJUSTED_ACCESSIONS = _CORRECTIONS["already_split_adjusted_accessions"]
 
-# Some exact-looking EPS changes are a recapitalisation or conversion, not a
-# stock split.  Marathon Bancorp's April 2025 conversion used a 1.3728 exchange
-# ratio; rounding changed a comparative quarter from $0.09 to $0.06, which alone
-# resembles 1.5:1.  The primary 10-Q expressly identifies the conversion ratio.
-_VERIFIED_NON_SPLIT_RESTATEMENTS = frozenset({
-    ("0001835385", "2025-11-12"),  # MBBC
-})
+_VERIFIED_NON_SPLIT_RESTATEMENTS = _CORRECTIONS["non_split_restatements"]
 
-# Current annual reports that supply a newer basic-only comparative after the
-# diluted chain stopped.  These are statement-verified exceptions to the usual
-# semantic preference for diluted EPS over basic EPS.
-_VERIFIED_NEWER_BASIC_EPS_COMPARATIVES = frozenset({
-    ("0001706524", "0001213900-26-046211", 2024),  # FLZH: $(73.12)
-})
+_VERIFIED_NEWER_BASIC_EPS_COMPARATIVES = _CORRECTIONS["newer_basic_eps_comparatives"]
 
-# Some rendered statements explicitly present weighted shares in thousands while
-# their Company Facts observation retains the plain ``shares`` unit; a few later
-# comparatives apply that scale in the opposite direction.  EPS is often rounded
-# to $0.00/$0.01, so income / EPS cannot always prove which side is wrong.  Those
-# cases are admitted only after the primary 10-K/20-F table was read, and only for
-# the exact selected CIK/accession/fiscal-year context.
-_VERIFIED_ANNUAL_SHARE_PRESENTATION_SCALES = {
-    # Non-Invasive Monitoring Systems: the statements print 72,052 through
-    # 154,811 beside tens/hundreds of millions of issued common shares.
-    ("0000720762", "0001144204-14-063035", 2013): Decimal("1000"),
-    ("0000720762", "0001493152-17-012147", 2016): Decimal("1000"),
-    ("0000720762", "0001493152-20-020128", 2019): Decimal("1000"),
-    ("0000720762", "0001493152-21-026767", 2020): Decimal("1000"),
-    # Sociedad Quimica y Minera: four later comparative facts apply a
-    # thousands scale to an already absolute 263,196,524-share count.
-    ("0000909037", "0001144204-19-020107", 2016): Decimal("0.001"),
-    ("0000909037", "0001104659-20-049813", 2017): Decimal("0.001"),
-    ("0000909037", "0001104659-20-049813", 2018): Decimal("0.001"),
-    ("0000909037", "0001104659-20-049813", 2019): Decimal("0.001"),
-    ("0000949961", "0001387131-22-003959", 2019): Decimal("0.001"),  # IOR
-    ("0001102238", "0001010549-15-000092", 2012): Decimal("0.001"),  # ARL
-    # Zion: each cited primary statement labels the displayed count "in
-    # thousands"; its small rounded loss per share cannot prove the factor.
-    ("0001131312", "0001213900-22-013250", 2020): Decimal("1000"),
-    ("0001131312", "0001437749-26-009073", 2024): Decimal("1000"),
-    ("0001131312", "0001437749-26-009073", 2025): Decimal("1000"),
-    ("0001673358", "0001564590-17-003681", 2014): Decimal("0.001"),  # Yum China
-    ("0001713930", "0001292814-22-001004", 2019): Decimal("1000"),  # Nexa
-    ("0001713930", "0001292814-23-004334", 2020): Decimal("1000"),
-    # Primary statements print these weighted counts in thousands.  Rounded or
-    # zero-cent EPS prevents a strict income/EPS identity from recovering them.
-    ("0000718937", "0001144204-13-014619", 2010): Decimal("1000"),  # STAA
-    ("0000047111", "0001193125-12-067143", 2009): Decimal("1000"),  # Hershey
-    ("0000839087", "0001654954-21-005117", 2019): Decimal("1000"),  # VASO
-    ("0000839087", "0001654954-22-004333", 2020): Decimal("1000"),
-    ("0000917225", "0000917225-13-000011", 2011): Decimal("1000"),  # XPL
-    ("0000917225", "0000917225-19-000003", 2017): Decimal("1000"),
-    ("0000917225", "0001654954-23-003530", 2021): Decimal("1000"),
-    ("0000917225", "0001654954-23-003530", 2022): Decimal("1000"),
-    ("0000924515", "0001654954-17-002258", 2015): Decimal("1000"),  # GTHP
-    ("0000924515", "0001654954-19-005469", 2017): Decimal("1000"),
-    ("0001013706", "0001171843-15-001702", 2013): Decimal("1000"),  # WHLM
-    # Axos' FY2014 filing exposes the FY2012 weighted counts 1,000x above
-    # both the printed statement basis and the neighbouring filed history.
-    ("0001299709", "0001299709-14-000121", 2012): Decimal("0.001"),
-    # Berkshire's old rendered statements show equivalent Class A counts, but
-    # two comparative XBRL facts carry an extra million multiplier. The FY2011
-    # report displays 1,551,174 for FY2009; the raw fact is 1,551,174,000,000.
-    ("0001067983", "0001193125-11-048914", 2008): Decimal("0.000001"),
-    ("0001067983", "0001193125-12-079022", 2009): Decimal("0.000001"),
-    # Bicara's FY2024 10-K prints 580,109 FY2023 weighted shares, $(89.61)
-    # EPS and a $51.985M loss. Company Facts alone adds a thousands multiplier.
-    ("0002023658", "0002023658-25-000012", 2023): Decimal("0.001"),
-    # CION's old investment-company EPS tables state the denominator as roughly
-    # 56.6M shares. Three later comparative facts multiply those absolute counts
-    # by 1,000 even though their own per-share arithmetic remains unscaled.
-    ("0001534254", "0001534254-23-000004", 2020): Decimal("0.001"),
-    ("0001534254", "0001534254-24-000008", 2021): Decimal("0.001"),
-    ("0001534254", "0001534254-25-000004", 2022): Decimal("0.001"),
-    # Clipper's statements label their money and weighted-share columns in
-    # thousands. These selected Company Facts retained the displayed share cell
-    # without the table multiplier; the surrounding absolute history confirms it.
-    ("0001649096", "0001437749-20-004934", 2017): Decimal("1000"),
-    ("0001649096", "0001437749-21-006192", 2018): Decimal("1000"),
-    ("0001649096", "0001437749-22-006301", 2019): Decimal("1000"),
-    ("0001649096", "0001437749-22-006301", 2020): Decimal("1000"),
-    ("0001649096", "0001437749-23-006886", 2021): Decimal("1000"),
-    # ConocoPhillips prints diluted weighted shares in millions. Three old
-    # comparative facts retain the displayed 1,245,440-style thousands value.
-    ("0001163165", "0001193125-19-043841", 2016): Decimal("1000"),
-    ("0001163165", "0001193125-20-039954", 2017): Decimal("1000"),
-    ("0001163165", "0001562762-21-000027", 2018): Decimal("1000"),
-    # Everest's EPS note explicitly describes dollar amounts and denominators in
-    # thousands (40,420, 40,586, etc.); these six observations need that factor.
-    ("0001095073", "0001095073-17-000011", 2014): Decimal("1000"),
-    ("0001095073", "0001095073-18-000008", 2015): Decimal("1000"),
-    ("0001095073", "0001095073-19-000011", 2016): Decimal("1000"),
-    ("0001095073", "0001095073-20-000006", 2017): Decimal("1000"),
-    ("0001095073", "0001095073-21-000006", 2018): Decimal("1000"),
-    ("0001095073", "0001095073-22-000005", 2019): Decimal("1000"),
-    # EHang's IFRS tables present ordinary-share denominators in thousands. The
-    # receipt conversion is applied later, after restoring the table multiplier.
-    ("0001759783", "0001193125-22-125165", 2019): Decimal("1000"),
-    ("0001759783", "0001193125-23-122090", 2020): Decimal("1000"),
-    ("0001759783", "0001193125-24-095477", 2021): Decimal("1000"),
-    ("0001759783", "0001193125-25-080649", 2022): Decimal("1000"),
-    ("0001759783", "0001193125-26-226608", 2023): Decimal("1000"),
-    ("0001759783", "0001193125-26-226608", 2024): Decimal("1000"),
-    # Full House Resorts' FY2012 statement contains absolute 18.4M/18.7M share
-    # counts; the two Company Facts comparatives alone carry an extra 1,000x.
-    ("0000891482", "0001188112-13-000562", 2011): Decimal("0.001"),
-    ("0000891482", "0001188112-13-000562", 2012): Decimal("0.001"),
-    # Gogo's primary statement labels the weighted-share table in thousands and
-    # prints 127,205 diluted shares for FY2021 beside $1.28 diluted EPS.
-    ("0001537054", "0000950170-24-022040", 2021): Decimal("1000"),
-    # Cereplast's statement-level EPS identities put both old denominators near
-    # 11.8M/16.0M; their comparative XBRL cells add a thousands multiplier.
-    ("0001324759", "0001193125-12-164541", 2010): Decimal("0.001"),
-    ("0001324759", "0001193125-12-164541", 2011): Decimal("0.001"),
-    # Nuveen Churchill's FY2021 denominator is 12.849M; a later comparative alone
-    # exposes it as 12.849B under the ordinary shares unit.
-    ("0001737924", "0001628280-24-007039", 2021): Decimal("0.001"),
-    # OmniAb's FY2025 statement prints 4,969 in a thousands share column, matching
-    # its $10.549M loss and $(2.23) diluted EPS.
-    ("0001756064", "0001493152-26-014133", 2025): Decimal("1000"),
-    # Osisko Gold Royalties prints 127,939 in a thousands share column between
-    # absolute 104.824M and 156.617M denominators.
-    ("0001627272", "0001062993-19-001469", 2017): Decimal("1000"),
-    # PagSeguro's reports print absolute share quantities (for example,
-    # 332,174,824 diluted shares in FY2021). These seven selected comparative
-    # facts add a spurious thousands multiplier.
-    ("0001712807", "0001193125-18-152723", 2015): Decimal("0.001"),
-    ("0001712807", "0001193125-19-106992", 2016): Decimal("0.001"),
-    ("0001712807", "0001193125-20-115076", 2017): Decimal("0.001"),
-    ("0001712807", "0001628280-21-007622", 2018): Decimal("0.001"),
-    ("0001712807", "0001628280-22-011586", 2019): Decimal("0.001"),
-    ("0001712807", "0001628280-23-014131", 2020): Decimal("0.001"),
-    ("0001712807", "0001628280-24-018744", 2021): Decimal("0.001"),
-    # Repay's statements put the 2021-2025 diluted denominators near 83M-111M;
-    # the selected comparative observations alone are 1,000x too large.
-    ("0001720592", "0000950170-24-023102", 2021): Decimal("0.001"),
-    ("0001720592", "0000950170-25-030855", 2022): Decimal("0.001"),
-    ("0001720592", "0001193125-26-098518", 2023): Decimal("0.001"),
-    ("0001720592", "0001193125-26-098518", 2024): Decimal("0.001"),
-    ("0001720592", "0001193125-26-098518", 2025): Decimal("0.001"),
-    # Yatra's report prints 44,286,393 and 46,477,249, not billions.
-    ("0001516899", "0001493152-22-007713", 2019): Decimal("0.001"),
-    ("0001516899", "0001493152-22-007713", 2020): Decimal("0.001"),
-    # Yum!'s old income statement presents the FY2008 diluted denominator as
-    # 491 million; Company Facts retains only the displayed 491.
-    ("0001041061", "0001041061-11-000009", 2008): Decimal("1000000"),
-    # Twist's FY2017 table reports 2,422,243 weighted shares, $(24.49) EPS and
-    # a $59.31m loss; the selected comparative count alone is 1,000x too large.
-    ("0001581280", "0001193125-19-313115", 2017): Decimal("0.001"),
-}
+_VERIFIED_ANNUAL_SHARE_PRESENTATION_SCALES = _CORRECTIONS["annual_share_presentation_scales"]
 
-# The cited Berkshire statement also says, in words, that its reported count is
-# on an equivalent Class A basis and each Class B share is 1/1,500 of Class A.
-# Applying the reciprocal to EPS and the factor to counts puts the old derived
-# history on the BRK-B security that today's quote and recent classed facts use.
-_VERIFIED_EQUIVALENT_CLASS_HISTORY = {
-    ("0001067983", "BRK-B"): Decimal("1500"),
-}
+_VERIFIED_EQUIVALENT_CLASS_HISTORY = _CORRECTIONS["equivalent_class_history"]
 
 
 def _restate_verified_equivalent_class_history(
@@ -7319,10 +6952,8 @@ def _restate_onto_receipt(snapshot_parts: dict, ratio: Decimal, accn: str) -> No
     """
     def restated(fact: Fact, factor: Decimal, what: str) -> Fact:
         p = fact.provenance
-        return Fact(value=fact.value * factor, provenance=Provenance(
-            concept=f"{p.concept} (per depositary receipt: {what})", tag=p.tag,
-            fiscal_year=p.fiscal_year, form=p.form, accession=p.accession, filed=p.filed,
-            period_end=p.period_end, period_start=p.period_start, components=p.components))
+        return Fact(value=fact.value * factor, provenance=replace(
+            p, concept=f"{p.concept} (per depositary receipt: {what})"))
 
     per_receipt = f"x{ratio} ordinary shares, cover of {accn}"
     shares = snapshot_parts.get("shares")
@@ -7332,7 +6963,7 @@ def _restate_onto_receipt(snapshot_parts: dict, ratio: Decimal, accn: str) -> No
         y: restated(f, 1 / ratio, per_receipt)
         for y, f in (snapshot_parts.get("annual_share_counts") or {}).items()
     }
-    for key in ("annual_eps",):
+    for key in ("annual_eps", "annual_dividends_per_share"):
         snapshot_parts[key] = {y: restated(f, ratio, per_receipt)
                                for y, f in (snapshot_parts.get(key) or {}).items()}
     snapshot_parts["ttm_eps_inputs"] = tuple(
@@ -7341,14 +6972,8 @@ def _restate_onto_receipt(snapshot_parts: dict, ratio: Decimal, accn: str) -> No
         end: value * ratio
         for end, value in (snapshot_parts.get("ttm_eps_vintage") or {}).items()
     }
-    for key in ("ttm_eps", "dividend_per_share"):
-        value = snapshot_parts.get(key)
-        if value is not None:
-            snapshot_parts[key] = value * ratio
-    recurring = snapshot_parts.get("recurring_dividend_per_share")
-    if recurring is not None:
-        snapshot_parts["recurring_dividend_per_share"] = restated(
-            recurring, ratio, per_receipt)
+    if snapshot_parts.get("ttm_eps") is not None:
+        snapshot_parts["ttm_eps"] = snapshot_parts["ttm_eps"] * ratio
 
 
 def _basis_conflict(gaap: dict, dei: dict, annual_eps: dict[int, Fact],
@@ -7376,7 +7001,7 @@ def _basis_conflict(gaap: dict, dei: dict, annual_eps: dict[int, Fact],
     """
     if has_nci:
         return None
-    counts = _annual_share_counts(gaap, dei, annual_eps, annual_ni, preferred)
+    counts = _rebased_annual_share_counts(gaap, dei, annual_eps, annual_ni, preferred)
     shared = sorted(set(annual_eps) & set(annual_ni) & set(counts), reverse=True)
     if not shared:
         return None
@@ -7766,6 +7391,16 @@ def _annual_share_counts(gaap: dict, dei: dict,
     return dict(sorted(out.items()))
 
 
+def _common_income(income: Decimal, preferred: Decimal | None,
+                   source: Fact | None) -> Decimal:
+    """Income available to common: preferred dividends come out, unless the
+    income element is already stated after them (QSP's FY2015 figure is
+    NetIncomeLossAvailableToCommonStockholdersBasic)."""
+    if preferred is None or "AvailableToCommon" in (_tag_of(source) or ""):
+        return income
+    return income - preferred
+
+
 def _derived_annual_eps(gaap: dict, dei: dict, annual_eps: dict[int, Fact],
                         annual_ni: dict[int, Fact], annual_preferred: dict[int, Fact],
                         has_nci: bool = False) -> dict[int, Fact]:
@@ -7779,7 +7414,8 @@ def _derived_annual_eps(gaap: dict, dei: dict, annual_eps: dict[int, Fact],
     and makes the price look cheap. It serves only where the balance sheet shows
     no minority interest to inflate it (ARES would have read 2.60 against a
     genuine 3.00-odd; a co-op with no NCI is unaffected)."""
-    counts = _annual_share_counts(gaap, dei, annual_eps, annual_ni, annual_preferred)
+    counts = _rebased_annual_share_counts(
+        gaap, dei, annual_eps, annual_ni, annual_preferred)
     # Where the group figure would be divided by the parent's own count, the
     # parent-attributable series takes its place — refusing the year outright
     # would leave a partnership with no per-unit figure at all when its own
@@ -7801,7 +7437,7 @@ def _derived_annual_eps(gaap: dict, dei: dict, annual_eps: dict[int, Fact],
         if end and share_end and (share_end - end).days > _DERIVED_EPS_SHARE_LAG:
             continue  # a count struck long after the year describes a different company
         preferred = annual_preferred.get(year)
-        common = income.value - (preferred.value if preferred else Decimal(0))
+        common = _common_income(income.value, preferred and preferred.value, income)
         p, q = income.provenance, count.provenance
         out[year] = Fact(
             value=common / count.value,
@@ -7857,28 +7493,9 @@ _CLASS_AXES = frozenset((
     "LimitedPartnersCapitalAccountByClass", "ClassesOfShareCapital",
 ))
 
-# A company-specific filing-backed bridge for an issuer whose standard facts do
-# not identify the priced security.  U-Haul's FY2023-FY2026 reports allocate EPS
-# and dividends between UHAL Voting Common and UHAL.B Series N Non-Voting Common.
-# DERA preserves the voting class as these two issuer-defined members, while the
-# Company Facts API flattens the non-voting sibling into UHAL.  ``EquityComponents``
-# is also widely used for equity roll-forwards and is not a safe global class axis;
-# keep this exception exact to the verified CIK+ticker instead.
-_VERIFIED_SECURITY_DIMENSIONS = {
-    ("0000004457", "UHAL"): frozenset((
-        ("EquityComponents", "CommonStock"),
-        ("ClassOfStock", "AmercoCommonStock"),
-        # The FY2026 filing moved the same voting security to the standard
-        # CommonClassA member; the report table still labels it Voting Stock.
-        ("ClassOfStock", "CommonClassA"),
-    )),
-}
+_VERIFIED_SECURITY_DIMENSIONS = _CORRECTIONS["security_dimensions"]
 
-_VERIFIED_SECURITY_SIBLING_DIMENSIONS = {
-    ("0000004457", "UHAL"): frozenset((
-        ("ClassOfStock", "NonvotingCommonStock"),
-    )),
-}
+_VERIFIED_SECURITY_SIBLING_DIMENSIONS = _CORRECTIONS["security_sibling_dimensions"]
 
 
 def _sum_verified_share_facts(
@@ -8306,18 +7923,8 @@ def annual_ratios(gaap: dict, annual_ni: dict[int, Fact], annual_revenue: dict[i
     for year, iso_end in ends.items():
         end = date.fromisoformat(iso_end)
         exact = _taxonomy_at_end(gaap, end, annual_only=True)
-        debt_total, debt_long, debt_short = _debt_figures(exact, end, cl.get(year))
-        debt_parts = _sum_facts("CombinedDebt", [debt_long, debt_short])
-        # This is the historical equivalent of `settled_debt`: a filing total
-        # may coexist with incomplete components, so at one date use the larger
-        # representation. Without a total, both long and short buckets must be
-        # explicitly present; missing debt is never silently read as zero.
-        if debt_total is not None:
-            debt = _fresher_or_larger(debt_total, debt_parts)
-        elif debt_long is not None and debt_short is not None:
-            debt = debt_parts
-        else:
-            debt = None
+        # the same total `balance.settled_debt` reads; missing debt is never zero
+        debt, _, _ = _debt_figures(exact, end, cl.get(year))
         if debt is not None:
             combined_debt[year] = debt
     goodwill, intangibles = _annual_goodwill_and_intangibles(gaap, ends, years)
@@ -8325,7 +7932,10 @@ def annual_ratios(gaap: dict, annual_ni: dict[int, Fact], annual_revenue: dict[i
         annual_eps = _annual_eps(gaap)
     if annual_gross_profit is None:
         annual_gross_profit = _annual_gross_profit(gaap)
-    counts = _annual_share_counts(gaap, {}, annual_eps, annual_ni)
+    # Award counts are filed on the basis of their own year, so they compare with
+    # the count as filed; per-share figures use the count on today's split basis.
+    filed_counts = _annual_share_counts(gaap, {}, annual_eps, annual_ni)
+    counts = _split_rebase(filed_counts, _split_evidence(gaap), _cik_of(gaap), count=True)
     if annual_share_counts is not None:
         # The snapshot has already selected dimensioned counts onto the traded
         # class. Company Facts cannot reproduce those, so let them fill its gaps.
@@ -8362,7 +7972,7 @@ def annual_ratios(gaap: dict, annual_ni: dict[int, Fact], annual_revenue: dict[i
 
     out: dict[int, dict] = {}
     for year in sorted(set(annual_ni) | set(ca) | set(assets))[-years:]:
-        row: dict[str, float] = {}
+        row: dict[str, float | str] = {}
         ca_v, cl_v = at(ca, year), at(cl, year)
         if ca_v is not None and cl_v:
             row["current_ratio"] = float(ca_v / cl_v)
@@ -8401,8 +8011,15 @@ def annual_ratios(gaap: dict, annual_ni: dict[int, Fact], annual_revenue: dict[i
                 row["common_equity"] = float(equity)
                 row["total_liabilities"] = float(l_v)
             debt = at(combined_debt, year)
-            if (equity > 0 and debt is not None and debt >= 0
-                    and (a_v is None or debt <= a_v)):
+            # Debt that was filed but cannot be right is not unreported debt: say
+            # why, so no reader fills the gap with an assumed zero.
+            rejected = (None if debt is None
+                        else "negative" if debt < 0
+                        else "exceeds total assets" if a_v is not None and debt > a_v
+                        else None)
+            if rejected:
+                row["combined_debt_rejected"] = rejected
+            elif equity > 0 and debt is not None:
                 row["common_equity"] = float(equity)
                 row["combined_debt"] = float(debt)
                 row["debt_to_equity"] = float(debt / equity)
@@ -8417,10 +8034,13 @@ def annual_ratios(gaap: dict, annual_ni: dict[int, Fact], annual_revenue: dict[i
         if shares and shares > 0:
             # see the guard in build_snapshot: an award count above the whole share
             # count is a mis-tag, and each kind is judged on its own before summing
+            filed_shares = at(filed_counts, year) or shares
             awards = [v for v in (at(options, year), at(rsus, year))
-                      if v is not None and 0 <= v <= shares]
+                      if v is not None and 0 <= v <= filed_shares]
             if awards:
-                row["award_pct"] = float(sum(awards) / shares * 100)
+                row["award_pct"] = float(sum(awards) / filed_shares * 100)
+            if rev is not None and rev > 0:
+                row["sps"] = float(rev / shares)
             if equity is not None:
                 row["bvps"] = float(equity / shares)
                 if tangible is not None:
@@ -8429,7 +8049,8 @@ def annual_ratios(gaap: dict, annual_ni: dict[int, Fact], annual_revenue: dict[i
                 row["ncavps"] = float((ca_v - l_v - (at(preferred, year) or 0)
                                        - (at(minority, year) or 0)) / shares)
         if row:
-            out[year] = {k: round(v, 4) for k, v in row.items()}
+            out[year] = {k: round(v, 4) if isinstance(v, float) else v
+                         for k, v in row.items()}
             # the date this year's figures were struck at, so export prices them
             # against the market of that day rather than of the following December
             if year in ends:
@@ -8842,9 +8463,8 @@ def _context_notes(gaap: dict, annual_eps: dict[int, Fact],
                 "the tax return has not yet collected."
             ))
 
-    # Rent is not borrowed money under criterion 3, which is Graham's reading and
-    # the engine's policy — but a company can carry more of it than debt, and the
-    # test that ignores it should say how much it is ignoring.
+    # Rent is not borrowed money in the debt figure — but a company can carry more
+    # of it than debt, and a figure that ignores it should say how much it ignores.
     leases = _latest_instant(gaap, "OperatingLeaseLiability", LEASE_OBLIGATION_TAGS)
     if leases is not None and leases.value > 0:
         debt = long_term_debt.value if long_term_debt else Decimal(0)
@@ -8908,7 +8528,7 @@ def _implied_shares(gaap: dict, annual_eps: dict[int, Fact], annual_ni: dict[int
     if eps.value == 0 or not _eps_uses_total_income(eps):
         return None
     preferred = (annual_preferred or {}).get(year)
-    common = ni.value - (preferred.value if preferred else Decimal(0))
+    common = _common_income(ni.value, preferred and preferred.value, ni)
     implied = common / eps.value
     if implied > 0:
         return implied
@@ -9042,338 +8662,3 @@ def _weighted_shares(gaap: dict, not_before: date | None) -> Fact | None:
                 best = e
         return _fact("SharesOutstanding (weighted-average proxy)", tag, best)
     return None
-
-
-def _is_a_rate_not_a_total(gaap: dict, tag: str, unit: tuple[str, ...],
-                           annual: dict[int, Fact]) -> bool:
-    """Whether a per-share dividend element states the quarterly rate rather than
-    the year's total.
-
-    Visa tags 0.59 for a ninety-day quarter and 0.59 again for the whole fiscal
-    year: the element carries the rate per payment, repeated against every
-    context. Treating that as a year's dividends understates the yield fourfold,
-    and the filer's own facts are what give it away — a total cannot equal one
-    of its own quarters."""
-    for year, fact in annual.items():
-        end = fact.provenance.period_end
-        if end is None:
-            continue
-        for e in _entries(gaap, tag, unit):
-            if "start" not in e or not _is_financial_form(e.get("form", "")):
-                continue
-            if e["end"] != end.isoformat() or not 80 <= _days(e) <= 100:
-                continue
-            if _dec(e["val"]) == fact.value:
-                return True
-    return False
-
-
-def _dividend_per_share(gaap: dict, dividend: Fact | None, shares: Fact | None,
-                        fresh: date | None = None) -> Decimal | None:
-    """A dividend fact covers whatever span the filer tagged — a quarter for one
-    company, half a year for another — so the raw figure is not comparable. Roll it
-    to twelve months the same way earnings are, then express it per share."""
-    if dividend is None:
-        return None
-    # The element that proves a company still pays is not always the one it uses
-    # for its annual totals: Coca-Cola's freshest dividend fact is quarterly
-    # under DividendsCommonStockCash, and it tags no annual series there at all,
-    # so reading the yield from that one tag alone left 167 payers — Coke, ADP,
-    # Visa, Exxon — showing that they pay without saying how much. Every chained
-    # element is tried, per-share ones first: those need no share count, so they
-    # cannot inherit an error from it.
-    chosen = _tag_of(dividend)
-    ordered = sorted(
-        DIVIDEND_TAGS,
-        key=lambda pair: (pair[0] != chosen, "USD/shares" not in pair[1]),
-    )
-    for tag, unit in ordered:
-        # The chain's own unit declaration decides per-share vs dollar aggregate;
-        # a name test would silently mis-scale any newly added per-unit tag.
-        per_share = "USD/shares" in unit
-        annual = _annual_series(gaap, tag, unit=unit)
-        if not annual:
-            continue
-        if per_share and _is_a_rate_not_a_total(gaap, tag, unit, annual):
-            continue
-        # A twelve-month roll built from a series that stopped years ago is not a
-        # twelve-month figure. Wynn's 2012 special dividend was still being divided
-        # by a 2026 price and published as a 9.49% yield.
-        if fresh is not None:
-            newest = max((f.provenance.period_end for f in annual.values()
-                          if f.provenance.period_end), default=None)
-            if newest is None or newest < fresh:
-                continue
-        ttm, _ = _ttm_eps(gaap, annual, unit=unit, per_share=False)
-        if ttm is None or ttm <= 0:
-            continue
-        if per_share:
-            return ttm
-        if shares is not None and shares.value > 0:
-            return ttm / shares.value
-    return None
-
-
-_RECURRING_DIVIDEND_TAGS = (
-    "CommonStockDividendsPerShareDeclared",
-    "CommonStockDividendsPerShareCashPaid",
-)
-_QUARTER_DAYS = range(80, 101)
-_RECURRING_HISTORY_DAYS = 300
-_RECURRING_FRESH_DAYS = 120
-_SPECIAL_MULTIPLE = Decimal("1.5")
-_RECURRING_STABILITY = Decimal("0.25")
-
-
-def _recurring_dividend_per_share(gaap: dict, asof: date | None) -> Fact | None:
-    """Latest ordinary quarterly common-dividend rate, annualized.
-
-    The trailing cash total intentionally remains a separate figure: an annual or
-    TTM total cannot say how much was regular and how much was special. A recurring
-    rate is therefore published only when the filer supplies at least three recent,
-    direct per-share quarterly facts. If the newest quarter jumps above the recent
-    run, it is treated as special-inclusive and the latest ordinary-sized quarter
-    is used instead. Partnerships and investment companies are excluded because
-    their standard per-unit facts commonly include variable or supplemental
-    distributions that cannot be separated into a recurring rate.
-    """
-    by_period: dict[str, tuple[str, dict]] = {}
-    for tag in _RECURRING_DIVIDEND_TAGS:
-        for e in _entries(gaap, tag, ("USD/shares",)):
-            if ("start" not in e or not _is_financial_form(e.get("form", ""))
-                    or _days(e) not in _QUARTER_DAYS or _dec(e["val"]) <= 0):
-                continue
-            # One economic quarter has one end date. Duplicate contexts with a
-            # one-day start-date difference must not manufacture extra history.
-            key = e["end"]
-            prior = by_period.get(key)
-            # A later filing supersedes an earlier one for the exact quarter.
-            # On a tie, declared is the more direct statement of the rate.
-            if (prior is None or e.get("filed", "") > prior[1].get("filed", "")
-                    or (e.get("filed", "") == prior[1].get("filed", "")
-                        and tag == _RECURRING_DIVIDEND_TAGS[0])):
-                by_period[key] = (tag, e)
-    if not by_period:
-        return None
-
-    quarters = sorted(by_period.values(), key=lambda item: item[1]["end"], reverse=True)
-    latest_end = date.fromisoformat(quarters[0][1]["end"])
-    if asof is not None and not 0 <= (asof - latest_end).days <= _RECURRING_FRESH_DAYS:
-        return None
-
-    recent = [item for item in quarters
-              if (latest_end - date.fromisoformat(item[1]["end"])).days
-              <= _RECURRING_HISTORY_DAYS]
-    if len(recent) < 3:
-        return None
-
-    chosen_tag, chosen = recent[0]
-    prior_values = sorted(_dec(e["val"]) for _, e in recent[1:5])
-    if len(prior_values) >= 2:
-        middle = len(prior_values) // 2
-        prior_median = (prior_values[middle] if len(prior_values) % 2
-                        else (prior_values[middle - 1] + prior_values[middle]) / 2)
-        stable = [value for value in prior_values
-                  if abs(value / prior_median - 1) <= _RECURRING_STABILITY]
-        if len(stable) < 2:
-            return None
-        if _dec(chosen["val"]) > prior_median * _SPECIAL_MULTIPLE:
-            ordinary = next(
-                ((tag, e) for tag, e in recent[1:]
-                 if abs(_dec(e["val"]) / prior_median - 1) <= _RECURRING_STABILITY),
-                None,
-            )
-            if ordinary is None:
-                return None
-            chosen_tag, chosen = ordinary
-
-    reported = _fact("RecurringDividendPerShare", chosen_tag, chosen)
-    p = reported.provenance
-    return Fact(value=reported.value * 4, provenance=Provenance(
-        concept="RecurringDividendPerShare (latest quarterly rate annualized x4)",
-        tag=p.tag, fiscal_year=p.fiscal_year, form=p.form,
-        accession=p.accession, filed=p.filed, period_end=p.period_end,
-        period_start=p.period_start, segments=p.segments,
-    ))
-
-
-def _dividend_record(gaap: dict) -> dict | None:
-    """Which calendar years the filer actually paid a common dividend, from the
-    chained tags' own facts. XBRL history only begins around 2009-2011, so the
-    start of the record is part of the answer: "paid since 2011" can mean "paid
-    for longer than the record can show" — display must say when the record begins."""
-    totals: dict[int, Decimal] = {}
-    aggregate_entries = [
-        e for tag, unit in DIVIDEND_TAGS if tag in _AGGREGATE_DIVIDEND_TAGS
-        for e in _entries(gaap, tag, unit)
-        if "start" in e and _is_financial_form(e.get("form", ""))
-    ]
-    settlement_periods = {
-        (e["start"], e["end"]) for e in aggregate_entries
-        if _dec(e["val"]) > 0 and _settles_prior_dividend_payable(gaap, e)
-    }
-    payable_ends = {
-        payable["end"]
-        for payable_tag in ("DividendsPayableCurrent", "DividendsPayable")
-        for payable in _entries(gaap, payable_tag, ("USD",))
-        if "start" not in payable and _dec(payable["val"]) > 0
-    }
-    aggregate_annual_zeros = [
-        e for e in aggregate_entries if _dec(e["val"]) == 0
-        and _is_annual_form(e.get("form", "")) and _days(e) in _ANNUAL_DAYS
-        and e["end"] in payable_ends
-    ] if settlement_periods else []
-    for tag, unit in DIVIDEND_TAGS:
-        entries = [e for e in _entries(gaap, tag, unit)
-                   if "start" in e and _is_financial_form(e.get("form", ""))]
-        annual_zeros = aggregate_annual_zeros if tag in _AGGREGATE_DIVIDEND_TAGS else []
-        for e in entries:
-            if _dec(e["val"]) <= 0:
-                continue
-            # A later filed full-year zero contradicts an earlier positive YTD
-            # value for the exact same cumulative period. This is deliberately
-            # narrower than preferring annual facts by calendar year: doing that
-            # moved real payment years for non-December filers.
-            if any(z["start"] == e["start"] and z["end"] >= e["end"]
-                   and z["filed"] >= e["filed"] for z in annual_zeros):
-                continue
-            if (tag in _AGGREGATE_DIVIDEND_TAGS
-                    and (e["start"], e["end"]) in settlement_periods):
-                continue
-            year = int(e["end"][:4])
-            totals[year] = max(totals.get(year, Decimal(0)), _dec(e["val"]))
-    if not totals:
-        return None
-    # Graham's twenty years is a record of *paying*, and a company that cut its
-    # dividend to a rounding error did interrupt it. A year whose largest payment
-    # is a small fraction of the record's typical one is a suspension with a
-    # residue, not a paid year.
-    ordered = sorted(totals.values())
-    typical = ordered[len(ordered) // 2]
-    paid = {y for y, v in totals.items() if v >= typical * _SUSPENSION_SHARE}
-    if not paid:
-        return None
-    years = sorted(paid)
-    streak_from = years[-1]
-    for y in reversed(years[:-1]):
-        if y != streak_from - 1:
-            break
-        streak_from = y
-    return {"first": years[0], "latest": years[-1],
-            "streak_from": streak_from, "paid_years": len(years)}
-
-
-def _is_all_preferred(gaap: dict, e: dict) -> bool:
-    """Whether a payment for this exact period is entirely the preferred's."""
-    for tag in PREFERRED_DIVIDEND_TAGS:
-        for other in _entries(gaap, tag, ("USD",)):
-            if (other.get("start") == e.get("start") and other.get("end") == e.get("end")
-                    and _dec(other["val"]) >= _dec(e["val"]) * Decimal("0.99")):
-                return True
-    return False
-
-
-def _settles_prior_dividend_payable(gaap: dict, e: dict) -> bool:
-    """Whether an aggregate cash-flow payment merely clears an old payable.
-
-    PFHO paid a 2015 dividend liability in 2025, mostly by escheating unclaimed
-    funds to a state administrator. ``PaymentsOfDividends`` therefore says
-    $37,000 even though no current dividend was declared. Require a current and
-    prior payable, an exact-period aggregate matching their decline, and no
-    common-specific payment for that period before treating the aggregate as a
-    legacy settlement rather than criterion-5 evidence.
-    """
-    start, end = e.get("start"), e.get("end")
-    if not start or not end:
-        return False
-    for tag, unit in DIVIDEND_TAGS:
-        if tag in _AGGREGATE_DIVIDEND_TAGS:
-            continue
-        if any(other.get("start") == start and other.get("end") == end
-               and _dec(other["val"]) > 0 for other in _entries(gaap, tag, unit)):
-            return False
-    aggregates = [other for tag, unit in DIVIDEND_TAGS
-                  if tag in _AGGREGATE_DIVIDEND_TAGS
-                  for other in _entries(gaap, tag, unit)
-                  if other.get("start") == start and other.get("end") == end
-                  and _dec(other["val"]) > 0]
-    if not aggregates:
-        return False
-    payment = max(_dec(other["val"]) for other in aggregates)
-    payable_entries = [other for tag in ("DividendsPayableCurrent", "DividendsPayable")
-                       for other in _entries(gaap, tag, ("USD",))
-                       if "start" not in other and _is_financial_form(other.get("form", ""))]
-    current = [other for other in payable_entries if other.get("end") == end]
-    # Compare the opening liability with the closing one. Interim instants inside
-    # the payment period merely show the settlement happening in stages (PFHO's
-    # $37,000 became $36,375 and then $36,250 before reaching zero).
-    prior = [other for other in payable_entries if other.get("end", "") < start
-             and (date.fromisoformat(end) - date.fromisoformat(other["end"])).days <= _STALE_DAYS]
-    if not current or not prior:
-        return False
-    current_value = _dec(max(current, key=lambda other: other["filed"])["val"])
-    prior_end = max(other["end"] for other in prior)
-    prior_value = _dec(max((other for other in prior if other["end"] == prior_end),
-                           key=lambda other: other["filed"])["val"])
-    decline = prior_value - current_value
-    tolerance = max(Decimal(1), payment * Decimal("0.01"))
-    period_start = date.fromisoformat(start)
-    # A normal dividend declared near year-end is payable at the opening date
-    # and paid promptly; that is a real current payout even if the cash payment
-    # happens to equal the payable's decline. PFHO's decade-old unclaimed amount
-    # remained more than 90% outstanding through midyear, then was escheated.
-    lingered = any(
-        start < other.get("end", "") < end
-        and (date.fromisoformat(other["end"]) - period_start).days >= 150
-        and _dec(other["val"]) >= prior_value * Decimal("0.90")
-        for other in payable_entries
-    )
-    return decline > 0 and lingered and abs(payment - decline) <= tolerance
-
-
-def _dividend(gaap: dict, reference: date | None) -> tuple[bool | None, Fact | None]:
-    if reference is None:
-        return None, None
-    for tag, unit in DIVIDEND_TAGS:
-        positive = [e for e in _entries(gaap, tag, unit) if "start" in e and _dec(e["val"]) > 0]
-        if not positive:
-            continue
-        e = max(positive, key=lambda e: (e["end"], e["filed"]))
-        # An aggregate tag can hold a payment the common never receives: Boeing's
-        # PaymentsOfDividends for the half year to 2026-06-30 is 172,000,000, and
-        # its own DividendsPreferredStock for that identical period is the same
-        # 172,000,000 — the cash-flow line reads "Dividends paid on mandatory
-        # convertible preferred stock" and there is no common line at all. Where
-        # the whole of a payment is the preferred's, it is not evidence that the
-        # common is paid.
-        if tag in _AGGREGATE_DIVIDEND_TAGS and _is_all_preferred(gaap, e):
-            continue
-        if tag in _AGGREGATE_DIVIDEND_TAGS and _settles_prior_dividend_payable(gaap, e):
-            continue
-        if (reference - date.fromisoformat(e["end"])).days <= _days(e) + _DIVIDEND_LAG_DAYS:
-            concept = ("Dividends (aggregate — may include preferred and noncontrolling)"
-                       if tag in _AGGREGATE_DIVIDEND_TAGS else "Dividends (common stock)")
-            return True, _fact(concept, tag, e)
-    # The chain missed, but a recent positive fact under ANY other dividend- or
-    # distribution-named tag means the filer likely pays via a tag we don't
-    # read: unknown, never FAIL. Up-C filers whose only payouts go to NCI
-    # holders (SDHC/GLXY pattern) intentionally land here as unknown.
-    floor = (reference - timedelta(days=_DIVIDEND_RECENCY_DAYS)).isoformat()
-    chained = {tag for tag, _ in DIVIDEND_TAGS}
-    for tag, tagdata in gaap.items():
-        low = tag.lower()
-        if tag in chained or ("dividend" not in low and "distribut" not in low):
-            continue
-        if _DIVIDEND_EVIDENCE_EXCLUDE_RE.search(tag):
-            continue
-        for unit_name, unit in tagdata.get("units", {}).items():
-            if unit_name in ("shares", "pure"):  # counts and ratios are not payouts
-                continue
-            for e in unit:
-                if (_is_financial_form(e.get("form", ""))
-                        and e.get("end", "") >= floor
-                        and isinstance(e.get("val"), (int, float)) and e["val"] > 0):
-                    return None, None
-    # Dividend payers must report payments in the cash-flow statement; no recent
-    # positive fact under any dividend-named tag => not currently paying.
-    return False, None

@@ -32,23 +32,21 @@ that its services or features already exist.
 
 ## Invariants
 
-- Criteria are numbered 1, 2, 3, 4, 5, and 7. There is no criterion 6: Graham's
-  growth test is disclosed but never scored. Look criteria up by number (`byN`),
-  never by array position.
-- Snapshots are stored without prices. At export, `sync.apply_price()` settles
-  criteria 1 and 7. The browser does not recompute them; `priceToPass()` only
-  answers what price would clear the tests.
-- Missing data is never zero in reported fields or Graham grades: missing evidence
-  remains `INSUFFICIENT`. Company detail defaults to the disclosed
-  `?assume_absent_zero=true` view (with an explicit strict-mode switch). Return
+- Owner decision 2026-11-23: Graham criteria tests are removed; the product shows
+  ratios and evidence only. There are no criteria, verdicts, grades or alignment
+  profiles.
+- Snapshots are stored without prices. At export, `sync.apply_price()` settles the
+  plain `pe` and `ptbv` fields once. The browser never recomputes them.
+- `sync.ship_row()` is the one allowlist of what `dashboard.json` carries; export
+  and `make regress` both call it.
+- Missing data is never zero in reported fields: missing evidence stays missing.
+  Company detail always shows the per-company zero-assumption view, with
+  impossible ratios marked N/M; P/E and P/TBV there stay strict. Return
   Quality prefers measured inputs and excludes returns without positive capital.
   Unreported debt may be assumed zero with disclosure; validated estimated
   ROIC/RONTA receive 75% credit. Missing inputs earn no scoring credit. Keep their
   weights and apply the missing-penalty rules in `product/personal-research.md`.
-  Neither view may alter the strict stored criteria or verdict.
-- Grade precedence, pinned by `web/test/grade.test.mjs`, is: definitive non-price
-  `FAIL` -> `BLOCKED`; any uncomputable criterion -> `UNGRADEABLE`; valuation-only
-  failures -> `NEAR-PASS`/`CLOSE`. A measured `FAIL` outranks `INDETERMINATE`.
+  Neither view may alter a stored strict figure.
 - Use incremental ingestion for new filings and verified source changes. Reconcile
   corrections, withdrawals, and mutable source responses as defined in
   `product/shared-data.md`; an existing filing ID is not proof it is unchanged.
@@ -58,7 +56,7 @@ that its services or features already exist.
   tickerless or preferred-only cache rows until they can enter the dashboard.
   Use `make derive-all` only for exhaustive cache maintenance.
 - Instant facts more than 400 days older than the balance sheet are missing.
-  Fundamentals more than 450 days older than the quote withhold price criteria.
+  Fundamentals more than 450 days older than the quote withhold P/E and P/TBV.
 - Current 20-F/40-F filers enter only when the annual filing carries a coherent
   US-GAAP or standard IFRS balance sheet in one identifiable ISO currency and its
   current cover exactly matches the ticker to supported common equity. A
@@ -95,11 +93,11 @@ Unit tests alone are never sufficient.
 2. Run `make regress` against the full universe, not only a sample.
 3. Rebuild through the same export/enrichment path the UI consumes.
 4. Run `make audit` and, for changed provenance or extraction, `make audit-filings`.
-5. Explain every changed field and verdict. Intended changes require filing-backed
+5. Explain every changed field. Intended changes require filing-backed
    evidence; unexplained changes are regressions and block completion.
-6. Check payload identities and UI-derived values, including criteria, verdict,
-   market cap, valuation multiples, yields, historical ratios, alignment/profile
-   results, notes, source accessions, row count, and ticker/CIK uniqueness.
+6. Check payload identities and UI-derived values, including P/E, P/TBV,
+   market cap, valuation multiples, yields, historical ratios, profile, filing
+   questions, source accessions, row count, and ticker/CIK uniqueness.
 
 Never report "zero regressions" when the database, raw filing cache, price inputs,
 or baseline UI payload are unavailable. Report the change as unverified and stop

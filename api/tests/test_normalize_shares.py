@@ -91,103 +91,6 @@ def test_basic_only_filer_still_gets_weighted_share_proxy():
     assert "WeightedAverageNumberOfSharesOutstandingBasic" in s.shares_outstanding.provenance.tag
 
 
-def test_per_share_dividend_detection_uses_the_chain_unit_not_the_name():
-    gaap = {k: v for k, v in GAAP.items() if k != "PaymentsOfDividendsCommonStock"}
-    gaap["CommonStockDividendsPerShareCashPaid"] = tagdata("USD/shares", [
-        dur("2026-01-01", "2026-03-31", 0.5, form="10-Q", accn="q126", filed="2026-05-05"),
-        dur("2025-01-01", "2025-03-31", 0.45, form="10-Q", accn="q125", filed="2025-05-05"),
-        dur("2025-01-01", "2025-12-31", 1.9, form="10-K", accn="k25", filed="2026-02-15")])
-    s = build(gaap)
-    # per-share fact is used directly, never divided by the share count again
-    assert s.dividend_per_share == Decimal("1.9") + Decimal("0.5") - Decimal("0.45")
-
-
-def test_recurring_dividend_annualizes_regular_quarter_and_excludes_bke_style_special():
-    gaap = {k: v for k, v in GAAP.items() if k != "PaymentsOfDividendsCommonStock"}
-    gaap["CommonStockDividendsPerShareCashPaid"] = tagdata("USD/shares", [
-        dur("2025-01-01", "2025-03-31", 0.35, form="10-Q", accn="q125"),
-        dur("2025-04-01", "2025-06-30", 0.35, form="10-Q", accn="q225"),
-        dur("2025-07-01", "2025-09-30", 0.35, form="10-Q", accn="q325"),
-        dur("2025-10-01", "2025-12-31", 0.35, form="10-K", accn="k25"),
-        # The annual cash figure contains a $3.00 special on top of $1.40 regular.
-        dur("2025-01-01", "2025-12-31", 4.40, form="10-K", accn="k25"),
-        dur("2026-01-01", "2026-03-31", 0.35, form="10-Q", accn="q126"),
-    ])
-
-    s = build(gaap)
-
-    assert s.dividend_per_share == Decimal("4.40")
-    assert s.recurring_dividend_per_share.value == Decimal("1.40")
-    assert s.recurring_dividend_per_share.provenance.period_end == date(2026, 3, 31)
-    assert "annualized" in s.recurring_dividend_per_share.provenance.concept
-
-
-def test_a_special_in_the_latest_quarter_does_not_become_the_recurring_rate():
-    gaap = dict(GAAP)
-    gaap["CommonStockDividendsPerShareDeclared"] = tagdata("USD/shares", [
-        dur("2025-04-01", "2025-06-30", 0.35, form="10-Q", accn="q225"),
-        dur("2025-07-01", "2025-09-30", 0.35, form="10-Q", accn="q325"),
-        dur("2025-10-01", "2025-12-31", 0.35, form="10-K", accn="k25"),
-        dur("2026-01-01", "2026-03-31", 3.35, form="10-Q", accn="q126"),
-    ])
-
-    recurring = build(gaap).recurring_dividend_per_share
-
-    assert recurring.value == Decimal("1.40")
-    assert recurring.provenance.period_end == date(2025, 12, 31)
-
-
-def test_recurring_dividend_is_missing_without_three_recent_direct_quarters():
-    gaap = dict(GAAP)
-    gaap["CommonStockDividendsPerShareDeclared"] = tagdata("USD/shares", [
-        dur("2025-10-01", "2025-12-31", 0.35, form="10-K", accn="k25"),
-        dur("2026-01-01", "2026-03-31", 0.35, form="10-Q", accn="q126"),
-    ])
-
-    assert build(gaap).recurring_dividend_per_share is None
-
-
-def test_variable_quarterly_distributions_are_not_called_recurring():
-    gaap = dict(GAAP)
-    gaap["CommonStockDividendsPerShareDeclared"] = tagdata("USD/shares", [
-        dur("2025-07-01", "2025-09-30", 0.20, form="10-Q", accn="q325"),
-        dur("2025-10-01", "2025-12-31", 0.70, form="10-K", accn="k25"),
-        dur("2026-01-01", "2026-03-31", 0.80, form="10-Q", accn="q126"),
-    ])
-
-    assert build(gaap).recurring_dividend_per_share is None
-
-
-def test_per_unit_lp_distribution_feeds_dps_without_a_share_count_uan_style():
-    gaap = {k: v for k, v in GAAP.items()
-            if k not in ("PaymentsOfDividendsCommonStock", "CommonStockSharesOutstanding")}
-    gaap["DistributionMadeToLimitedPartnerDistributionsPaidPerUnit"] = tagdata("USD/shares", [
-        dur("2026-01-01", "2026-03-31", 2.26, form="10-Q", accn="q126", filed="2026-05-05"),
-        dur("2025-01-01", "2025-03-31", 1.80, form="10-Q", accn="q125", filed="2025-05-05"),
-        dur("2025-01-01", "2025-12-31", 4.37, form="10-K", accn="k25", filed="2026-02-15")])
-    s = build(gaap)
-    assert s.pays_dividend is True
-    # per-unit fact used directly: 4.37 + 2.26 - 1.80 — never divided by shares
-    assert s.dividend_per_share == Decimal("4.37") + Decimal("2.26") - Decimal("1.80")
-
-
-def test_investment_company_per_share_beats_the_fragmented_amount_tag_main_style():
-    gaap = {k: v for k, v in GAAP.items() if k != "PaymentsOfDividendsCommonStock"}
-    gaap["InvestmentCompanyDistributionToShareholdersPerShare"] = tagdata("USD/shares", [
-        dur("2026-01-01", "2026-03-31", 0.77, form="10-Q", accn="q126", filed="2026-05-05")])
-    gaap["InvestmentCompanyDividendDistribution"] = tagdata("USD", [
-        dur("2026-01-01", "2026-03-31", 30.4e6, form="10-Q", accn="q126", filed="2026-05-05")])
-    s = build(gaap)
-    assert "PerShare" in s.dividend.provenance.tag
-
-
-def test_share_and_ratio_units_are_never_payout_evidence():
-    gaap = {k: v for k, v in GAAP.items() if k != "PaymentsOfDividendsCommonStock"}
-    gaap["CommonStockDividendsShares"] = tagdata("shares", [
-        dur("2026-01-01", "2026-03-31", 1e6, form="10-Q", accn="q126", filed="2026-05-05")])
-    assert build(gaap).pays_dividend is False  # no dollar payout anywhere -> not paying
-
-
 def test_lp_weighted_units_serve_as_the_share_proxy_et_style():
     gaap = {k: v for k, v in GAAP.items() if k != "CommonStockSharesOutstanding"}
     gaap["WeightedAverageLimitedPartnershipUnitsOutstandingDiluted"] = tagdata("shares", [
@@ -221,17 +124,6 @@ def test_lp_unit_instant_needs_the_partnership_gate_maa_style():
     del gaap["StockholdersEquity"]
     gaap["PartnersCapital"] = tagdata("USD", [inst("2026-03-31", 1e9, accn="q126")])
     assert float(build(gaap).shares_outstanding.value) == 2.9e6
-
-
-def test_warrant_remeasurement_note_claims_no_direction():
-    gaap = dict(GAAP)
-    gaap["IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest"] = \
-        tagdata("USD", [dur("2026-01-01", "2026-03-31", 1e9, form="10-Q", accn="q126", filed="2026-05-05")])
-    gaap["FairValueAdjustmentOfWarrants"] = tagdata("USD", [
-        dur("2026-01-01", "2026-03-31", 200e6, form="10-Q", accn="q126", filed="2026-05-05")])
-    note = next(n["text"] for n in build(gaap).earnings_quality if "warrant" in n["text"].lower())
-    assert "cannot settle" in note
-    assert "added to" not in note and "reduced" not in note
 
 
 def test_dual_class_instant_fragment_loses_to_corroborated_weighted_hei_style():
@@ -325,42 +217,6 @@ def test_a_zero_share_count_is_not_a_share_count():
     gaap = dict(GAAP)
     gaap["CommonStockSharesOutstanding"] = tagdata("shares", [inst("2026-03-31", 0, accn="q126")])
     assert build(gaap).shares_outstanding is None
-
-
-def test_yield_reads_the_annual_series_even_from_another_chained_tag_ko_style():
-    """Coca-Cola's freshest dividend fact is quarterly under one element while
-    its annual series lives under another; reading only the winning tag left
-    167 payers stating that they pay without saying how much."""
-    gaap = {k: v for k, v in GAAP.items() if k != "PaymentsOfDividendsCommonStock"}
-    gaap["DividendsCommonStockCash"] = tagdata("USD", [          # freshest, quarterly only
-        dur("2026-01-01", "2026-04-03", 2.28e9, form="10-Q", accn="q126", filed="2026-05-05")])
-    gaap["CommonStockDividendsPerShareCashPaid"] = tagdata("USD/shares", [
-        dur("2025-01-01", "2025-12-31", 2.06, form="10-K", accn="k25", filed="2026-02-15")])
-    s = build(gaap)
-    assert s.pays_dividend is True
-    assert s.dividend.provenance.tag.endswith("DividendsCommonStockCash")  # recency unchanged
-    assert s.dividend_per_share == Decimal("2.06")                          # yield from the series
-
-
-def test_a_per_share_rate_repeated_across_contexts_is_not_a_years_dividends():
-    """Visa tags 0.59 for a quarter and 0.59 again for the fiscal year: the
-    element carries the rate per payment. Taking it as the annual total would
-    understate the yield fourfold, so the figure is withheld instead.  The
-    shared TEST fixture is a December filer, so these contexts use that same
-    fiscal calendar; Visa's equivalent real contexts end in September."""
-    gaap = {k: v for k, v in GAAP.items() if k != "PaymentsOfDividendsCommonStock"}
-    gaap["CommonStockDividendsPerShareDeclared"] = tagdata("USD/shares", [
-        dur("2025-01-01", "2025-12-31", 0.59, form="10-K", accn="k25", filed="2026-02-15"),
-        dur("2025-10-01", "2025-12-31", 0.59, form="10-K", accn="k25", filed="2026-02-15"),
-    ])
-    assert build(gaap).dividend_per_share is None
-
-    # a genuine annual total, larger than any one quarter, is used
-    gaap["CommonStockDividendsPerShareDeclared"] = tagdata("USD/shares", [
-        dur("2025-01-01", "2025-12-31", 2.36, form="10-K", accn="k25", filed="2026-02-15"),
-        dur("2025-10-01", "2025-12-31", 0.59, form="10-K", accn="k25", filed="2026-02-15"),
-    ])
-    assert build(gaap).dividend_per_share == Decimal("2.36")
 
 
 def test_several_share_classes_leave_the_figure_missing_visa_style():
@@ -772,7 +628,7 @@ def test_uhal_uses_voting_class_eps_and_dividends_but_companywide_share_count():
     assert s.shares_outstanding.value == Decimal("196077880")
     assert s.annual_share_counts[2025].value == Decimal("196077880")
     assert s.annual_share_counts[2026].value == Decimal("196077880")
-    assert s.pays_dividend is False
-    assert s.dividend is None
-    assert s.dividend_record is None
+    # the voting class states no dividends per share; the company paid 35.294M
+    assert s.annual_dividends_per_share == {}
+    assert s.annual_dividends_paid[2026].value == Decimal("35294000")
     assert s.basis_conflict is None

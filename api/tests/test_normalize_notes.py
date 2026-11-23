@@ -252,83 +252,6 @@ def test_non_usd_ifrs_statements_are_normalized_in_their_reported_currency():
     assert snapshot.annual_eps[2025].provenance.unit == "EUR/shares"
 
 
-def test_dividend_recent_positive_payment():
-    s = build()
-    assert s.pays_dividend is True
-    assert s.dividend.provenance.tag == "us-gaap:PaymentsOfDividendsCommonStock"
-
-
-def test_no_dividend_facts_means_not_paying():
-    gaap = {k: v for k, v in GAAP.items() if k != "PaymentsOfDividendsCommonStock"}
-    assert build(gaap).pays_dividend is False
-
-
-def test_stale_dividend_means_not_paying():
-    gaap = dict(GAAP)
-    gaap["PaymentsOfDividendsCommonStock"] = tagdata("USD", [
-        dur("2022-01-01", "2022-03-31", 2e9, form="10-Q", accn="q122", filed="2022-05-05"),
-    ])
-    assert build(gaap).pays_dividend is False
-
-
-def test_unchained_dividend_tag_gives_unknown_not_false():
-    gaap = {k: v for k, v in GAAP.items() if k != "PaymentsOfDividendsCommonStock"}
-    gaap["DividendsDeclaredButUnpaid"] = tagdata("USD", [
-        dur("2026-01-01", "2026-03-31", 2e9, form="10-Q", accn="q126", filed="2026-05-05")])
-    s = build(gaap)
-    assert s.pays_dividend is None  # unknown, never a confident FAIL
-
-
-def test_suspended_quarterly_payer_fails_within_two_quarters():
-    # last positive quarterly dividend ended two quarters before the balance sheet
-    gaap = dict(GAAP)
-    gaap["PaymentsOfDividendsCommonStock"] = tagdata("USD", [
-        dur("2025-07-01", "2025-09-30", 2e9, form="10-Q", accn="q325", filed="2025-11-05")])
-    assert build(gaap).pays_dividend is False
-
-
-def test_annual_cadence_dividend_still_current():
-    # filer tags dividends only in the 10-K: a full-year fact ending a quarter ago is current
-    gaap = dict(GAAP)
-    gaap["PaymentsOfDividendsCommonStock"] = tagdata("USD", [
-        dur("2025-01-01", "2025-12-31", 8e9, form="10-K", accn="k25", filed="2026-02-15")])
-    assert build(gaap).pays_dividend is True
-
-
-def test_common_specific_dividend_tag_preferred_over_aggregate():
-    gaap = dict(GAAP)
-    gaap["PaymentsOfDividends"] = tagdata("USD", [
-        dur("2026-01-01", "2026-03-31", 9e9, form="10-Q", accn="q126", filed="2026-05-05")])
-    s = build(gaap)  # GAAP already has PaymentsOfDividendsCommonStock
-    assert s.dividend.provenance.tag.endswith("PaymentsOfDividendsCommonStock")
-    assert "common stock" in s.dividend.provenance.concept
-
-
-def test_aggregate_dividend_tag_is_labelled_as_such():
-    gaap = {k: v for k, v in GAAP.items() if k != "PaymentsOfDividendsCommonStock"}
-    gaap["PaymentsOfDividends"] = tagdata("USD", [
-        dur("2026-01-01", "2026-03-31", 9e9, form="10-Q", accn="q126", filed="2026-05-05")])
-    s = build(gaap)
-    assert s.pays_dividend is True
-    assert "aggregate" in s.dividend.provenance.concept
-
-
-def test_inbound_dividends_are_not_payer_evidence():
-    # dividends RECEIVED from equity-method investees (INTC/BRK pattern) must not
-    # soften a non-payer's confident False into unknown
-    gaap = {k: v for k, v in GAAP.items() if k != "PaymentsOfDividendsCommonStock"}
-    gaap["EquityMethodInvestmentDividendsOrDistributions"] = tagdata("USD", [
-        dur("2026-01-01", "2026-03-31", 4e8, form="10-Q", accn="q126", filed="2026-05-05")])
-    assert build(gaap).pays_dividend is False
-
-
-def test_widened_dividend_chain_tag_detected():
-    gaap = {k: v for k, v in GAAP.items() if k != "PaymentsOfDividendsCommonStock"}
-    gaap["DividendsCommonStockCash"] = tagdata("USD", [
-        dur("2026-01-01", "2026-03-31", 2e9, form="10-Q", accn="q126", filed="2026-05-05")])
-    assert build(gaap).pays_dividend is True
-
-
 def test_foreign_ifrs_filer_requires_an_exact_cover_security():
     facts = {"facts": {"ifrs-full": {
         "Assets": tagdata("USD", [inst("2025-12-31", 1e9, form="20-F")])
@@ -374,137 +297,6 @@ def test_income_tax_is_not_deducted_twice_from_reported_net_income():
         dur("2025-01-01", "2025-12-31", -20e9, accn="k25", filed="2026-02-15")])
     oe = build(gaap).owner_earnings
     assert float(oe.all_capex_floor.value) == 70e9
-
-
-def test_dividend_record_streak_and_interruption():
-    gaap = dict(GAAP)
-    quarters = []
-    for year in (2020, 2021, 2023, 2024, 2025):     # skipped 2022 entirely
-        quarters.append(dur(f"{year}-01-01", f"{year}-03-31", 1e8, form="10-Q",
-                            accn=f"q{year}", filed=f"{year}-05-05"))
-    gaap["PaymentsOfDividendsCommonStock"] = tagdata("USD", quarters)
-    s = build(gaap)
-    assert s.dividend_record == {"first": 2020, "latest": 2025,
-                                 "streak_from": 2023, "paid_years": 5}
-
-
-def test_legacy_dividend_payable_settlement_is_not_a_current_dividend_pfho_style():
-    gaap = {k: v for k, v in GAAP.items() if k != "PaymentsOfDividendsCommonStock"}
-    gaap["PaymentsOfDividends"] = tagdata("USD", [
-        dur("2025-01-01", "2025-12-31", 37_000, accn="k25", filed="2026-03-13")])
-    gaap["DividendsCash"] = tagdata("USD", [
-        dur("2023-01-01", "2023-03-31", 1_000, form="10-Q", accn="q23",
-            filed="2023-05-01"),
-        dur("2024-01-01", "2024-03-31", 1_000, form="10-Q", accn="q24",
-            filed="2024-05-01"),
-        dur("2024-01-01", "2024-12-31", 0, accn="k24", filed="2025-03-14"),
-        dur("2025-01-01", "2025-12-31", 750, accn="k25", filed="2026-03-13"),
-    ])
-    gaap["DividendsPayableCurrent"] = tagdata("USD", [
-        inst("2024-12-31", 37_000, form="10-K", accn="k25", filed="2026-03-13"),
-        inst("2025-06-30", 36_375, form="10-Q", accn="q25", filed="2025-08-04"),
-        inst("2025-12-31", 0, form="10-K", accn="k25", filed="2026-03-13"),
-    ])
-    s = build(gaap)
-    assert s.pays_dividend is False
-    assert s.dividend is None
-    assert s.dividend_record == {"first": 2023, "latest": 2023,
-                                 "streak_from": 2023, "paid_years": 1}
-
-
-def test_lp_distributions_count_as_the_common_payout_epd_style():
-    gaap = {k: v for k, v in GAAP.items() if k != "PaymentsOfDividendsCommonStock"}
-    gaap["DistributionMadeToLimitedPartnerCashDistributionsPaid"] = tagdata("USD", [
-        dur("2026-01-01", "2026-03-31", 1.2e9, form="10-Q", accn="q126", filed="2026-05-05")])
-    s = build(gaap)
-    assert s.pays_dividend is True
-    assert "common" in s.dividend.provenance.concept
-
-
-def test_partners_capital_distributions_carry_the_aggregate_label_mplx_style():
-    # the equity-statement total includes GP/IDR holders: disclosed, not "common"
-    gaap = {k: v for k, v in GAAP.items() if k != "PaymentsOfDividendsCommonStock"}
-    gaap["PartnersCapitalAccountDistributions"] = tagdata("USD", [
-        dur("2026-01-01", "2026-03-31", 1.02e9, form="10-Q", accn="q126", filed="2026-05-05")])
-    s = build(gaap)
-    assert s.pays_dividend is True
-    assert "aggregate" in s.dividend.provenance.concept
-
-
-def test_distribution_named_tag_is_evidence_for_unknown_not_fail():
-    gaap = {k: v for k, v in GAAP.items() if k != "PaymentsOfDividendsCommonStock"}
-    gaap["DistributionsMade"] = tagdata("USD", [
-        dur("2026-01-01", "2026-03-31", 5e8, form="10-Q", accn="q126", filed="2026-05-05")])
-    assert build(gaap).pays_dividend is None  # unknown, never a false FAIL
-
-
-def test_one_time_gain_is_disclosed_with_flipped_wording():
-    gaap = dict(GAAP)
-    gaap["IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest"] = \
-        tagdata("USD", [dur("2026-01-01", "2026-03-31", 1e9, form="10-Q", accn="q126", filed="2026-05-05")])
-    gaap["GainLossOnInvestments"] = tagdata("USD", [
-        dur("2026-01-01", "2026-03-31", 300e6, form="10-Q", accn="q126", filed="2026-05-05")])
-    s = build(gaap)
-    note = next(n["text"] for n in s.earnings_quality if "investment gain" in n["text"].lower())
-    assert "added to" in note  # positive gain BOOSTS income — opposite of a charge
-
-
-def test_additional_sale_gain_tags_use_the_same_earnings_quality_guard():
-    cases = (
-        ("GainOnSaleOfInvestments", "investment sale gain"),
-        ("GainLossOnSaleOfProperty", "property disposal gain"),
-        ("GainOrLossOnSaleOfStockInSubsidiary", "subsidiary stock sale gain"),
-    )
-    for tag, label in cases:
-        gaap = dict(GAAP)
-        gaap["IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest"] = \
-            tagdata("USD", [dur("2026-01-01", "2026-03-31", 1e9, form="10-Q", accn="q126", filed="2026-05-05")])
-        gaap[tag] = tagdata("USD", [
-            dur("2026-01-01", "2026-03-31", 300e6, form="10-Q", accn="q126", filed="2026-05-05")])
-
-        note = next(n["text"] for n in build(gaap).earnings_quality
-                    if label in n["text"].lower())
-
-        assert "added to" in note
-
-
-def test_debt_conversion_and_inflation_effects_are_earnings_quality_inputs():
-    gaap = dict(GAAP)
-    gaap["IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest"] = \
-        tagdata("USD", [dur("2026-01-01", "2026-03-31", 1e9,
-                            form="10-Q", accn="q126", filed="2026-05-05")])
-    gaap["InducedConversionOfConvertibleDebtExpense"] = tagdata("USD", [
-        dur("2026-01-01", "2026-03-31", 250e6,
-            form="10-Q", accn="q126", filed="2026-05-05")])
-    gaap["AmountRecognizedInIncomeDueToInflationaryAccounting"] = tagdata("USD", [
-        dur("2026-01-01", "2026-03-31", 150e6,
-            form="10-Q", accn="q126", filed="2026-05-05")])
-
-    notes = [n["text"] for n in build(gaap).earnings_quality]
-    conversion = next(n for n in notes if "debt-conversion" in n.lower())
-    inflation = next(n for n in notes if "inflationary" in n.lower())
-    assert "reduced pre-tax income" in conversion
-    assert "direction the filing's sign convention cannot settle" in inflation
-
-
-def test_other_nonrecurring_expense_successor_is_visible_without_duplication():
-    gaap = dict(GAAP)
-    gaap["IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest"] = \
-        tagdata("USD", [dur("2026-01-01", "2026-03-31", 200e6,
-                            form="10-Q", accn="q126", filed="2026-05-05")])
-    current = dur("2026-01-01", "2026-03-31", 39.4e6,
-                  form="10-Q", accn="q126", filed="2026-05-05")
-    gaap["OtherNonrecurringExpense"] = tagdata("USD", [current])
-    notes = [n["text"] for n in build(gaap).earnings_quality
-             if "nonrecurring" in n["text"].lower()]
-    assert len(notes) == 1 and "reduced pre-tax income" in notes[0]
-
-    # BRKR tags one printed rollup under both predecessor and successor. Equal
-    # facts are one economic event and must remain one warning.
-    gaap["OtherNonrecurringIncomeExpense"] = tagdata("USD", [current])
-    notes = [n["text"] for n in build(gaap).earnings_quality
-             if "nonrecurring" in n["text"].lower()]
-    assert len(notes) == 1
 
 
 def test_afs_successor_tag_is_the_fragment_never_the_total_pfe_style():
@@ -638,7 +430,7 @@ def test_lease_obligations_are_disclosed_beside_the_debt_test_that_ignores_them(
     assert "200,000M" in note and "long-term debt" in note
 
 
-def test_lease_cost_and_fixed_charge_proxy_keep_one_reported_period():
+def test_lease_cost_keeps_one_reported_period():
     gaap = dict(OE_GAAP)
     gaap["OperatingLeaseLiability"] = tagdata("USD", [
         inst("2026-03-31", 200e9, accn="q126")])
@@ -649,8 +441,6 @@ def test_lease_cost_and_fixed_charge_proxy_keep_one_reported_period():
     snapshot = build(gaap)
     assert float(snapshot.operating_lease_liability.value) == 200e9
     assert float(snapshot.lease_cost.value) == 8e9
-    assert float(snapshot.fixed_charge_coverage.value) == pytest.approx(10.8)
-    assert len(snapshot.fixed_charge_coverage.provenance.components) == 3
 
 
 def test_a_lease_book_that_is_trivial_to_the_company_says_nothing():

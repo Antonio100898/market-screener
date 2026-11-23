@@ -434,7 +434,7 @@ Mortgage, Vivid Seats.
 
 ### 1.11 Settled debt → criterion 3 and the capitalisation figures (engine v70)
 
-`screens.enterprising.settled_debt()` is the single place the rollup-versus-parts
+`balance.settled_debt()` is the single place the rollup-versus-parts
 reconciliation lives, and the row exports its answer as `debt` (41% of rows;
 `total_debt` alone is tagged by only 7%). Criterion 3 weighs it and the detail
 panel adds it to the market value of the common. `None` means unknown, never

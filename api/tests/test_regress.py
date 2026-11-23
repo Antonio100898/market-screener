@@ -1,6 +1,6 @@
 """The real-company regression gate must include final UI calculations."""
 
-from screener.regress import _flat, _fx_history_for_row, _price_history_for_row
+from screener.regress import _flat, _fx_history_for_row, _merged_row, _price_history_for_row
 
 
 def test_only_current_quote_fields_are_volatile_not_historical_multiples():
@@ -57,3 +57,17 @@ def test_regression_reuses_export_fx_history_for_foreign_statements(monkeypatch)
         {"date": "2025-12-31", "close": 0.8}
     ]
     assert calls == [(conn, "USD", "GBP")]
+
+
+def test_regression_starts_from_the_fresh_derive_and_keeps_only_export_fields():
+    shipped = {"cik": "1", "ticker": "TEST", "price": 10.0, "listed": "y",
+               "fx": {"rate": 1.4}, "data_pending": {"note": "old"},
+               "reporting_currency": "CAD", "ttm_eps": 1.0}
+    fresh = {"cik": "1", "ticker": "TEST", "ttm_eps": 2.0}
+
+    merged = _merged_row(shipped, fresh)
+
+    assert merged["ttm_eps"] == 2.0
+    assert merged["price"] == 10.0 and merged["listed"] == "y" and merged["fx"]
+    # fields the engine stopped emitting show as removed, not unchanged
+    assert "data_pending" not in merged and "reporting_currency" not in merged

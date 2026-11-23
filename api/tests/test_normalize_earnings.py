@@ -1131,9 +1131,8 @@ def test_a_receipt_rebases_every_per_security_figure_and_no_dollar_total():
     assert receipt.shares_outstanding.value == ordinary.shares_outstanding.value / 2
     assert receipt.ttm_eps == ordinary.ttm_eps * 2
     assert receipt.annual_eps[2025].value == ordinary.annual_eps[2025].value * 2
-    assert receipt.dividend_per_share == ordinary.dividend_per_share * 2
-    assert (receipt.recurring_dividend_per_share.value
-            == ordinary.recurring_dividend_per_share.value * 2)
+    assert (receipt.annual_dividends_per_share[2025].value
+            == ordinary.annual_dividends_per_share[2025].value * 2)
     assert receipt.ttm_eps_vintage == {k: v * 2 for k, v in ordinary.ttm_eps_vintage.items()}
     assert [f.value for f in receipt.ttm_eps_inputs] == [
         f.value * 2 for f in ordinary.ttm_eps_inputs]

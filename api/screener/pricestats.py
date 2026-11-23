@@ -9,8 +9,8 @@ book has no rule about drawdowns — so every figure here is disclosure.
 
 Everything here is the price against its own past — no earnings enter. A ratio
 mixing the two would need a P/E per past week, and the only EPS series available
-by date is the annual one, which puts it on a different basis from criterion 1's
-trailing twelve months. Two P/Es in one panel is a trap; the multiples stay in
+by date is the annual one, which puts it on a different basis from the trailing
+twelve-month P/E. Two P/Es in one panel is a trap; the multiples stay in
 the screen, and this module answers "what has the market done to this price".
 
 One limit, disclosed to the reader: the series is *weekly closes*, so a high is

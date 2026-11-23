@@ -153,3 +153,75 @@ def test_edinet_skips_withdrawn_filings():
     row = {"docID": "S100YETA", "docTypeCode": "120", "xbrlFlag": "1",
            "edinetCode": "E01772", "secCode": "67520"}
     assert annual_filings([{**row, "withdrawalStatus": "2"}, row]) == [row]
+
+
+def test_edinet_non_archive_body_is_an_error_and_not_retained(tmp_path):
+    def respond(request):
+        return httpx.Response(200, json={"StatusCode": 404, "message": "not found"})
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as http:
+        client = EdinetClient("private-test-key", http=http, cache_dir=tmp_path)
+        with pytest.raises(EdinetError, match="S100YETA"):
+            client.xbrl_archive("S100YETA")
+    assert not (tmp_path / "edinet" / "S100YETA.zip").exists()
+
+
+def _annual(doc, day, **extra):
+    return {"docID": doc, "edinetCode": "E01772", "secCode": "67520",
+            "docTypeCode": "120", "xbrlFlag": "1", "withdrawalStatus": "0",
+            "submitDateTime": f"{day} 15:00", **extra}
+
+
+class _Lists:
+    """Retained lists; every day up to the last given one has a list."""
+
+    def __init__(self, days):
+        from datetime import date, timedelta
+        last = max(date.fromisoformat(day) for day in days)
+        day = min(date.fromisoformat(day) for day in days)
+        self.days = {}
+        while day <= last:
+            self.days[day.isoformat()] = days.get(day.isoformat(), [])
+            day += timedelta(days=1)
+
+    def documents_on(self, day):
+        if day not in self.days:
+            raise EdinetError("EDINET_API_KEY is required")
+        return self.days[day]
+
+
+def test_edinet_index_drops_reports_withdrawn_on_a_later_day():
+    from datetime import date
+    from screener.sources.edinet import annual_index
+
+    lists = _Lists({
+        # the original day's list was retained before the withdrawal
+        "2026-06-19": [_annual("S100ORIG", "2026-06-19"), _annual("S100KEEP", "2026-06-19")],
+        "2026-06-20": [_annual("S100CORR", "2026-06-20", docTypeCode="130",
+                               parentDocID="S100ORIG")],
+        # the withdrawal notice names the withdrawn report as its parent
+        "2026-07-01": [{"docID": "S100NOTE", "parentDocID": "S100ORIG",
+                        "withdrawalStatus": "1", "docTypeCode": None}],
+    })
+    records, withdrawn, checked = annual_index(
+        lists, date(2026, 6, 19), date(2026, 6, 20), through=date(2026, 7, 2))
+    assert [r["docID"] for r in records] == ["S100KEEP"]
+    assert withdrawn == {"S100ORIG"}
+    assert checked == date(2026, 7, 1)   # 2026-07-02 is not retained
+
+
+def test_edinet_index_keeps_one_record_per_document_with_its_latest_details():
+    from datetime import date
+    from screener.sources.edinet import annual_index
+
+    lists = _Lists({
+        "2026-06-19": [_annual("S100EDIT", "2026-06-19", periodEnd="2025-03-31")],
+        "2026-06-20": [_annual("S100EDIT", "2026-06-19", periodEnd="2026-03-31",
+                               docInfoEditStatus="1")],
+    })
+    records, _, _ = annual_index(lists, date(2026, 6, 19), date(2026, 6, 19),
+                                 through=date(2026, 6, 20))
+    assert [(r["docID"], r["periodEnd"]) for r in records] == [("S100EDIT", "2026-03-31")]
+    # the edit's listing day is not its submission day, so it is not imported again
+    assert annual_index(lists, date(2026, 6, 20), date(2026, 6, 20),
+                        through=date(2026, 6, 20))[0] == []

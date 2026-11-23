@@ -3,25 +3,17 @@
 // and Sets serialise badly as query strings.
 const KEY = "screener-view";
 
-/** Every table-filter control in its genuinely unfiltered state. */
+/** Every table-filter control in its genuinely unfiltered state. Range bounds are
+ * null when unset; market cap bounds are billions of USD. */
 export function unfilteredView() {
   return {
-    gaps: "ALL",
-    lens: "BOTH",
-    fit: "ALL",
-    profiles: [],
     sectors: [],
     venues: [],
     indexes: [],
-    minCap: 0,
-    minMet: 0,
-    minPositiveEps: 0,
-    maxPe: 0,
-    maxPe3: 0,
-    trackedOnly: false,
-    hideNA: false,
-    hideNoApply: false,
-    belowNcav: false,
+    peMin: null,
+    peMax: null,
+    capMin: null,
+    capMax: null,
   };
 }
 
@@ -29,22 +21,18 @@ const selected = (value) => value?.size ?? value?.length ?? 0;
 
 /** Whether the table is narrower than the full loaded universe. */
 export function hasActiveFilters(view) {
-  return view.lens !== "BOTH"
-    || view.fit !== "ALL"
-    || view.gaps !== "ALL"
-    || selected(view.profiles) > 0
-    || selected(view.sectors) > 0
+  return selected(view.sectors) > 0
     || selected(view.venues) > 0
     || selected(view.indexes) > 0
-    || view.minCap > 0
-    || view.minMet > 0
-    || view.minPositiveEps > 0
-    || view.maxPe > 0
-    || view.maxPe3 > 0
-    || Boolean(view.trackedOnly)
-    || Boolean(view.hideNA)
-    || Boolean(view.hideNoApply)
-    || Boolean(view.belowNcav);
+    || [view.peMin, view.peMax, view.capMin, view.capMax].some((bound) => bound != null);
+}
+
+/** Whether a value lies inside an optional [min, max] range. A missing value is
+ * outside any range that has a bound; it is never treated as zero. */
+export function inRange(value, min, max) {
+  if (min == null && max == null) return true;
+  if (value == null) return false;
+  return (min == null || value >= min) && (max == null || value <= max);
 }
 
 const DEFAULTS = {
@@ -63,12 +51,18 @@ export function loadView() {
 }
 
 let pending = null;
+let pendingPatch = null;
 
 export function saveView(patch) {
-  const next = { ...loadView(), ...patch };
-  // scrolling fires constantly; coalesce writes into one per frame
-  cancelAnimationFrame(pending);
+  // scrolling fires constantly; coalesce writes into one per frame. Patches made
+  // before the frame runs are merged in memory: storage does not hold them yet,
+  // so rebuilding from storage alone would drop every patch but the last.
+  pendingPatch = { ...pendingPatch, ...patch };
+  if (pending != null) return;
   pending = requestAnimationFrame(() => {
+    const next = { ...loadView(), ...pendingPatch };
+    pending = null;
+    pendingPatch = null;
     try {
       localStorage.setItem(KEY, JSON.stringify(next));
     } catch {

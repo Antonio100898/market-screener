@@ -29,23 +29,98 @@ R_URL = "https://www.sec.gov/Archives/edgar/data/{cik}/{accn}/R{n}.htm"
 # a cover is one of the first few rendered reports; beyond that come statements
 COVER_REPORTS = (1, 2, 3)
 
-_WORDS = {
-    "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7,
-    "eight": 8, "nine": 9, "ten": 10, "eleven": 11, "twelve": 12, "thirteen": 13,
-    "fifteen": 15, "twenty": 20, "twenty-five": 25, "forty": 40, "fifty": 50,
-    "one hundred": 100, "two hundred": 200, "five hundred": 500,
-    "one thousand": 1000, "two thousand": 2000,
+_UNITS = {
+    "zero": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
+    "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11, "twelve": 12,
+    "thirteen": 13, "fourteen": 14, "fifteen": 15, "sixteen": 16, "seventeen": 17,
+    "eighteen": 18, "nineteen": 19,
 }
-_NUMBER_WORD = "|".join(sorted((re.escape(word) for word in _WORDS), key=len, reverse=True))
+_TENS = {"twenty": 20, "thirty": 30, "forty": 40, "fifty": 50, "sixty": 60,
+         "seventy": 70, "eighty": 80, "ninety": 90}
+_SCALES = {"hundred": 100, "thousand": 1000}
+_DENOMINATORS = {
+    "half": 2, "halves": 2, "third": 3, "quarter": 4, "fourth": 4, "fifth": 5,
+    "sixth": 6, "seventh": 7, "eighth": 8, "ninth": 9, "tenth": 10, "twentieth": 20,
+    "fiftieth": 50, "hundredth": 100, "thousandth": 1000,
+}
+# The sentence that states a receipt's ratio: "each [ADS] representing <quantity>
+# [of one] <ordinary/common/class> share(s)". The quantity is read strictly by
+# `_quantity`; anything it cannot read gives no ratio.
 _RATIO = re.compile(
     r"(?:each\s+(?:\w+\s+){0,3}?|(?:one|an?)\s+(?:american\s+)?depositary\s+share\s+)"
     r"repr\w*\s+(?:the\s+right\s+to\s+\w+\s+)?"
-    rf"(?:(?P<num>[\d,.]+)|(?P<word>{_NUMBER_WORD}))\s+"
-    r"(?:(?:ordinary|common)\s+shares?|(?:class|series)\s+\w+\s+"
-    r"(?:(?:ordinary|common)\s+)?shares?"
-    r"|shares?(?:\s+of\s+(?:common|ordinary)\s+stock)?)",
+    r"(?P<qty>[\w,./()\- ]{1,60}?)\s+"
+    r"(?:of\s+(?:one|an?|1)\s+)?"
+    r"(?:(?:class|series)\s+\w+\s+)?(?:(?:ordinary|common)\s+)?shares?\b",
     re.I,
 )
+_NOT_A_SHARE_RECEIPT = re.compile(
+    r"\b(?:preferred|preference|warrants?|notes?|bonds?|debentures?|debt)\b", re.I)
+_DIGITS = re.compile(r"\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?")
+
+
+def _cardinal(words: list[str]) -> int | None:
+    """A whole number spelled in English words ("two hundred fifty"), or None."""
+    total, current, seen = 0, 0, False
+    for word in words:
+        if word == "and" and seen:
+            continue
+        if word in _UNITS:
+            rest = current % 100
+            # a unit follows only a bare tens word: "twenty-five", not "twenty ten"
+            if rest and (rest < 20 or rest % 10 or _UNITS[word] >= 10):
+                return None
+            current += _UNITS[word]
+        elif word in _TENS:
+            if current % 100:
+                return None
+            current += _TENS[word]
+        elif word in _SCALES:
+            if not current:
+                return None
+            if word == "hundred":
+                if current >= 100:
+                    return None
+                current *= 100
+            else:
+                if total:
+                    return None
+                total, current = current * 1000, 0
+        else:
+            return None
+        seen = True
+    return total + current if seen else None
+
+
+def _number(text: str) -> Decimal | None:
+    """Digits ("2,000", "0.5", "1/10", "1/1,000th") or words ("one-half", "twenty")."""
+    text = text.strip()
+    if _DIGITS.fullmatch(text):
+        return Decimal(text.replace(",", ""))
+    fraction = re.fullmatch(rf"({_DIGITS.pattern})\s*/\s*({_DIGITS.pattern})(?:st|nd|rd|th)?",
+                            text)
+    if fraction:
+        numerator, denominator = (Decimal(part.replace(",", "")) for part in fraction.groups())
+        return numerator / denominator if denominator else None
+    words = re.split(r"[\s-]+", text.lower())
+    last = words[-1]
+    plural = last[:-1] if last.endswith("s") and last[:-1] in _DENOMINATORS else last
+    if len(words) > 1 and plural in _DENOMINATORS:
+        numerator = _cardinal(words[:-1])
+        return Decimal(numerator) / _DENOMINATORS[plural] if numerator else None
+    whole = _cardinal(words)
+    return Decimal(whole) if whole is not None else None
+
+
+def _quantity(text: str) -> Decimal | None:
+    """The quantity of a ratio sentence; "ten (10)" must agree with itself."""
+    spelled = re.fullmatch(r"(.+?)\s*\(\s*([^()]+?)\s*\)", text.strip())
+    if spelled:
+        words, digits = _number(spelled.group(1)), _number(spelled.group(2))
+        value = words if words is not None and words == digits else None
+    else:
+        value = _number(text)
+    return value if value is not None and value > 0 else None
 _DEPOSITARY_SECURITY = re.compile(
     r"\b(?:american\s+)?deposit(?:ary|ory)\b|\b(?:ADS|ADR)s?\b", re.I,
 )
@@ -196,18 +271,14 @@ def unique_securities(rows: list[dict]) -> list[dict]:
 def depositary_ratio(title: str) -> Decimal | None:
     """How many underlying shares one receipt stands for, from the title's own
     sentence. None where the title describes no receipt — an ordinary share class
-    says nothing about a ratio, which is the right answer for most filers."""
+    says nothing about a ratio, which is the right answer for most filers — and
+    None where the quantity cannot be read exactly, since a wrong ratio misprices
+    every per-share figure."""
+    title = title or ""
+    if _NOT_A_SHARE_RECEIPT.search(title):
+        return None  # a receipt for preferred stock or debt has no common-share ratio
     match = _RATIO.search(title)
-    if not match:
-        return None
-    if match.group("num"):
-        try:
-            return Decimal(match.group("num").replace(",", ""))
-        except Exception:
-            return None
-    word = " ".join((match.group("word") or "").split()).lower()
-    value = _WORDS.get(word) or _WORDS.get(word.split()[-1] if word else "")
-    return Decimal(value) if value else None
+    return _quantity(match.group("qty")) if match else None
 
 
 def is_depositary_security(title: str) -> bool:

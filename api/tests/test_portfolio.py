@@ -26,7 +26,8 @@ def row(price=25):
         "bvps": 12,
         "tbvps": 10,
         "ncavps": 4,
-        "recurring_dividend_per_share": 0.5,
+        "annual_dividends_per_share": {"2025": 0.5},
+        "dividend_yield_year": 2025,
         "owner_earnings": {
             "fiscal_year": 2025,
             "status": "ESTIMATE_ONLY",
@@ -36,28 +37,6 @@ def row(price=25):
                 "maintenance_estimate_per_share": 2.5,
                 "free_cash_flow_per_share": 1.5,
             }},
-        },
-        "criteria": [
-            {"n": 1, "status": "FAIL", "value": price / 2, "note": None},
-            {"n": 2, "status": "PASS", "value": 2, "note": None},
-            {"n": 3, "status": "PASS", "value": 0.5, "note": None},
-            {"n": 4, "status": "PASS", "value": 1, "note": None},
-            {"n": 5, "status": "PASS", "value": 2, "note": None},
-            {"n": 7, "status": "FAIL", "value": price / 10, "note": None},
-        ],
-        "alignment": {
-            "enterprising": {
-                "verdict": "BLOCKED", "passed": 4, "total": 6, "unknown": 0,
-                "tests": {},
-            },
-            "defensive": {
-                "verdict": "BLOCKED", "passed": 5, "total": 6, "unknown": 0,
-                "tests": {
-                    "size": "PASS", "financial_position": "PASS",
-                    "stability_10y": "PASS", "dividend_20y": "PASS",
-                    "growth_10y": "PASS", "valuation": "FAIL",
-                },
-            },
         },
     }
 
@@ -90,14 +69,12 @@ def trade(identifier, side, quantity, price, fees, when):
     }
 
 
-def test_trade_price_resettles_only_price_criteria_and_multiples():
+def test_trade_price_resettles_the_multiples():
     saved = snapshot(9)
-    by_n = {criterion["n"]: criterion for criterion in saved["execution"]["criteria"]}
 
-    assert by_n[1]["status"] == "PASS"
-    assert by_n[1]["value"] == 4.5
-    assert by_n[7]["status"] == "PASS"
-    assert by_n[2] == row()["criteria"][1]
+    assert saved["execution"] == {"valuation": saved["execution"]["valuation"]}
+    assert saved["execution"]["valuation"]["pe"] == 4.5
+    assert saved["execution"]["valuation"]["ptbv"] == 0.9
     assert saved["execution"]["valuation"]["pe3"] == 4.5
     assert saved["execution"]["valuation"]["owner_earnings_yield"] is None
     assert saved["execution"]["valuation"]["all_capex_floor_yield"] == pytest.approx(2 / 9 * 100)
@@ -306,7 +283,7 @@ def test_portfolio_api_records_and_removes_a_trade(tmp_path, monkeypatch):
     assert body["portfolio"]["summary"]["positions"] == 1
     assert body["portfolio"]["summary"]["cost_basis"] == 37
     trade_id = body["trade"]["id"]
-    assert body["trade"]["decision_snapshot"]["execution"]["criteria"][0]["status"] == "PASS"
+    assert body["trade"]["decision_snapshot"]["execution"]["valuation"]["pe"] == 4.5
 
     # Portfolio reads the exact dashboard row used by Research. It does not make
     # a private live request that can give the two pages different prices.
@@ -434,3 +411,63 @@ def test_portfolio_api_discovers_and_live_prices_crypto(tmp_path, monkeypatch):
         "quantity": "1", "currency": "USD",
     })
     assert invalid.status_code == 422
+
+
+def test_closed_position_keeps_its_realized_profit():
+    result = portfolio.build_portfolio(
+        {"id": 1, "name": "Paper", "base_currency": "USD"},
+        [trade(1, "BUY", 10, 100, 0, "2026-01-01T10:00:00+00:00"),
+         trade(2, "SELL", 10, 150, 0, "2026-02-01T10:00:00+00:00")],
+        {"0000000001": row()},
+    )
+
+    assert result["summary"]["positions"] == 0
+    assert result["summary"]["realized_pnl"] == 500
+
+
+def test_unpriced_position_withholds_portfolio_value_and_unrealized_pnl():
+    unpriced = {**trade(2, "BUY", 10, 100, 0, "2026-01-01T10:00:00+00:00"),
+                "cik": "0000000002", "ticker": "NOQUOTE"}
+    result = portfolio.build_portfolio(
+        {"id": 1, "name": "Paper", "base_currency": "USD"},
+        [trade(1, "BUY", 10, 100, 0, "2026-01-01T10:00:00+00:00"), unpriced],
+        {"0000000001": row(120), "0000000002": {**row(), "price": None}},
+    )
+
+    assert result["summary"]["cost_basis"] == 2000
+    assert result["summary"]["market_value"] is None
+    assert result["summary"]["unrealized_pnl"] is None
+    assert result["summary"]["unrealized_pnl_pct"] is None
+
+
+def test_ledger_orders_trades_by_instant_not_by_timestamp_text():
+    # 00:00Z buy, then 01:00Z sell: the text of the sell's timestamp sorts first
+    result = portfolio.build_portfolio(
+        {"id": 1, "name": "Paper", "base_currency": "USD"},
+        [trade(2, "SELL", 10, 150, 0, "2026-03-01T20:00:00-05:00"),
+         trade(1, "BUY", 10, 100, 0, "2026-03-02T09:00:00+09:00")],
+        {"0000000001": row()},
+    )
+
+    assert result["summary"]["realized_pnl"] == 500
+
+
+def test_trade_currency_must_match_the_security_quote(tmp_path, monkeypatch):
+    original_connect = store.connect
+    database = tmp_path / "api-portfolio-fx.db"
+    monkeypatch.setattr(api.store, "connect", lambda: original_connect(database))
+    tokyo = {**row(), "currency": "JPY", "reporting_currency": "JPY", "quote_currency": "JPY"}
+    dashboard = {"generated": "2026-08-28T12:00:00+00:00", "engine_version": 106,
+                 "rows": [tokyo]}
+    monkeypatch.setattr(api, "_portfolio_rows", lambda: (
+        dashboard, {"0000000001": tokyo}))
+    client = TestClient(api.app)
+    selected = client.get("/portfolio").json()["portfolio"]
+
+    response = client.post(f"/portfolio/{selected['id']}/trades", json={
+        "cik": "0000000001", "side": "BUY", "quantity": "4", "price": "21",
+        "fees": "0", "currency": "USD", "executed_at": "2026-08-28T14:30:00+03:00",
+    })
+
+    assert response.status_code == 422
+    assert "quoted in JPY" in response.json()["detail"]

@@ -1,3 +1,5 @@
+import { currencySymbol } from "./format.js";
+
 /**
  * The earnings record, drawn at the width of the panel.
  *
@@ -50,16 +52,17 @@ export default function EpsCurve({ annualEps, ttmEps, currency = "USD" }) {
   const at = (i) => `${x(i).toFixed(1)},${y(values[i]).toFixed(1)}`;
 
   const lastAudited = points[points.length - 1].audited ? points.length - 1 : points.length - 2;
-  const line = points.slice(0, lastAudited + 1).map((_, i) => at(i)).join(" ");
+  // the line breaks at a missing fiscal year instead of bridging it
+  const segments = epsSegments(years.slice(0, lastAudited + 1));
+  const lines = segments.map((indexes) => indexes.map(at).join(" "));
   const tail = lastAudited < points.length - 1 ? `${at(lastAudited)} ${at(points.length - 1)}` : null;
   // the area between the line and zero is what a run of losses looks like from
   // across a room
-  const area = `${line} ${x(lastAudited).toFixed(1)},${y(0).toFixed(1)} `
-             + `${x(0).toFixed(1)},${y(0).toFixed(1)}`;
+  const areas = segments.map((indexes, s) => `${lines[s]} ${x(indexes.at(-1)).toFixed(1)},${y(0).toFixed(1)} `
+             + `${x(indexes[0]).toFixed(1)},${y(0).toFixed(1)}`);
 
   // the dashed trailing point is not a fiscal year, so it is not one of the
-  // "figures" the caption counts: six companies read "1 of 14 figures is a loss"
-  // with the whole curve red while criterion 4 passed on the same series
+  // audited figures the colour counts
   const audited = points.filter((p) => p.audited).map((p) => p.value);
   const losses = audited.filter((v) => v < 0).length;
   // one loss in thirteen years is not a failing record; the line turns red only
@@ -89,9 +92,11 @@ export default function EpsCurve({ annualEps, ttmEps, currency = "USD" }) {
         <line x1={PAD.left} x2={W - PAD.right} y1={y(bottom)} y2={y(bottom)} className="eps-grid" />
         <text x={PAD.left - 8} y={y(bottom) + 4} className="eps-axis" textAnchor="end">{fmt(bottom, currency)}</text>
 
-        <polygon points={area} fill={colour} opacity="0.07" />
-        <polyline points={line} fill="none" stroke={colour} strokeWidth="2"
-                  strokeLinejoin="round" strokeLinecap="round" />
+        {areas.map((area) => <polygon key={`area-${area}`} points={area} fill={colour} opacity="0.07" />)}
+        {lines.map((line) => (
+          <polyline key={`line-${line}`} points={line} fill="none" stroke={colour} strokeWidth="2"
+                    strokeLinejoin="round" strokeLinecap="round" />
+        ))}
         {tail && (
           <polyline points={tail} fill="none" stroke={colour} strokeWidth="2"
                     strokeDasharray="5 4" strokeLinecap="round" />
@@ -112,8 +117,18 @@ export default function EpsCurve({ annualEps, ttmEps, currency = "USD" }) {
   );
 }
 
+/** Index runs of consecutive fiscal years: [2019, 2020, 2022] → [[0, 1], [2]]. */
+export function epsSegments(years) {
+  const out = [];
+  years.forEach((year, i) => {
+    if (i > 0 && year - years[i - 1] === 1) out.at(-1).push(i);
+    else out.push([i]);
+  });
+  return out;
+}
+
 function fmt(value, currency) {
-  const symbol = ({ EUR: "€", GBP: "£", JPY: "¥" }[currency] ?? "$");
+  const symbol = currencySymbol(currency);
   return `${symbol}${Number(value).toLocaleString(undefined, { minimumFractionDigits: 2,
                                                                maximumFractionDigits: 2 })}`;
 }

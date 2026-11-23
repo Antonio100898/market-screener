@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import time
 from contextlib import asynccontextmanager
-from dataclasses import replace
 from datetime import datetime
 from decimal import Decimal
 from functools import lru_cache
@@ -18,13 +18,9 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import auth, evidence, jobs, portfolio, pricestats, profiles, store, sync
-from .models import CriterionResult, Fact, FinancialSnapshot, ScreenResult
-from .normalize import UnsupportedFilerError, build_snapshot
-from .screens.enterprising import evaluate
-from .sources.edgar import EdgarClient, EdgarError, NoXbrlDataError, UnknownTickerError
+from . import auth, evidence, jobs, portfolio, profiles, store, sync
+from .sources.edgar import EdgarClient
 from .sources.crypto import CoinbaseCryptoProvider
-from .sources.prices import YahooPriceProvider
 
 
 @asynccontextmanager
@@ -36,7 +32,7 @@ async def _lifespan(_app: FastAPI):
         jobs.stop_hourly_quotes()
 
 
-app = FastAPI(title="Graham Enterprising Screener", version="1.0", lifespan=_lifespan)
+app = FastAPI(title="Market Screener", version="1.0", lifespan=_lifespan)
 # no-op unless SCREENER_TOKEN is set, which is how a tunnelled instance is run
 app.middleware("http")(auth.require_token)
 # The dashboard payload is one 35MB JSON document of mostly repeated keys; it
@@ -44,21 +40,42 @@ app.middleware("http")(auth.require_token)
 # first visit.
 app.add_middleware(GZipMiddleware, minimum_size=1024)
 _edgar = EdgarClient()
-_prices = YahooPriceProvider()
 _crypto = CoinbaseCryptoProvider()
 
 
 _QUARTERLY_FORMS = frozenset({"10-Q", "10-Q/A", "6-K", "6-K/A"})
 
 
-def _latest_quarterly_filing(cik: str) -> dict | None:
-    """Return the newest interim/quarterly filing from the SEC submissions index."""
+_QUARTERLY_TTL_SECONDS = 6 * 3600
+_QUARTERLY_RETRY_SECONDS = 300   # a failed lookup is retried soon, not on every open
+UNAVAILABLE = object()           # lookup failed: distinct from "no filing found"
+_quarterly_cache: dict[str, tuple[float, object]] = {}
+
+
+def _latest_quarterly_filing(cik: str):
+    """Newest interim filing, None when there is none, UNAVAILABLE when SEC failed."""
     if not str(cik).isdigit():
         return None
+    now = time.monotonic()
+    cached = _quarterly_cache.get(cik)
+    if cached is not None and now < cached[0]:
+        return cached[1]
     try:
         submissions = _edgar.submissions(cik)
     except Exception:
-        return None
+        _quarterly_cache[cik] = (now + _QUARTERLY_RETRY_SECONDS, UNAVAILABLE)
+        return UNAVAILABLE
+    latest = _newest_quarterly(cik, submissions)
+    _quarterly_cache[cik] = (now + _QUARTERLY_TTL_SECONDS, latest)
+    return latest
+
+
+def _with_quarterly_filing(row: dict, filing) -> dict:
+    """The detail omits the field when SEC could not be asked."""
+    return row if filing is UNAVAILABLE else {**row, "latest_quarterly_filing": filing}
+
+
+def _newest_quarterly(cik: str, submissions: dict) -> dict | None:
     recent = (submissions.get("filings") or {}).get("recent") or {}
     fields = (recent.get("form") or [], recent.get("filingDate") or [],
               recent.get("reportDate") or [], recent.get("accessionNumber") or [],
@@ -80,112 +97,6 @@ def _latest_quarterly_filing(cik: str) -> dict | None:
             f"{latest['accession'].replace('-', '')}/{latest['accession']}-index.htm"
         )
     return latest
-
-
-def _snapshot_for(ticker: str, assume_absent_zero: bool = False) -> FinancialSnapshot:
-    wanted = ticker.upper()
-    if wanted.endswith(".T"):
-        conn = store.connect()
-        try:
-            company = conn.execute(
-                "SELECT cik FROM company WHERE ticker = ? AND cik GLOB 'E[0-9]*'",
-                (wanted,),
-            ).fetchone()
-            if company is not None:
-                bundle = evidence.EvidenceLoader(conn, _edgar).load(company["cik"], wanted)
-                return build_snapshot(bundle.ticker, bundle.cik, bundle.facts,
-                                      assume_absent_zero=assume_absent_zero)
-        finally:
-            conn.close()
-    try:
-        cik = _edgar.cik_for(ticker)
-        facts = _edgar.company_facts(cik)
-    except UnknownTickerError:
-        raise HTTPException(
-            404, f"unknown ticker {ticker}: not in SEC mapping (delisted or never SEC-registered)"
-        )
-    except NoXbrlDataError:
-        raise HTTPException(
-            404,
-            f"no XBRL data for {ticker}: the filer has never submitted structured data "
-            "(typical for ADR shells and pre-2009 registrants)",
-        )
-    except EdgarError as exc:
-        raise HTTPException(502, f"EDGAR unavailable: {exc}")
-    try:
-        conn = store.connect()
-        try:
-            bundle = evidence.EvidenceLoader(conn, _edgar).load(cik, ticker.upper(), facts)
-        finally:
-            conn.close()
-        return build_snapshot(bundle.ticker, bundle.cik, bundle.facts,
-                              assume_absent_zero=assume_absent_zero,
-                              dimensioned=bundle.dimensioned, receipt=bundle.receipt)
-    except UnsupportedFilerError as exc:
-        raise HTTPException(422, str(exc))
-
-
-def _price_stats(hist) -> dict | None:
-    """Disclosure beside the verdict: where the price sits in its own history."""
-    if hist is None or not hist.closes:
-        return None
-    stats = pricestats.compute(hist.closes, hist.quote.price)
-    return None if stats is None else {k: _num(v) if isinstance(v, Decimal) else v
-                                       for k, v in stats.items()}
-
-
-def _market_evidence(ticker: str, snap: FinancialSnapshot, *, history: bool):
-    """Quote/history in the traded currency, converted when statements differ."""
-    quote_currency = snap.reporting_currency if str(snap.cik).startswith("E") else "USD"
-    market = (_prices.history(ticker, expected_currency=quote_currency) if history
-              else _prices.quote(ticker, expected_currency=quote_currency))
-    quote = market.quote if history and market else market
-    if quote is None or snap.reporting_currency == quote_currency:
-        return market, quote
-    fx = _prices.exchange_rate_history("USD", snap.reporting_currency)
-    if fx is None:
-        return market, None
-    converted = replace(
-        quote,
-        price=quote.price * fx.quote.price,
-        source=f"{quote.source} + {fx.quote.source}",
-    )
-    return market, converted
-
-
-@app.get("/screen/enterprising/{ticker}")
-def screen_enterprising(ticker: str, assume_absent_zero: bool = False):
-    snap = _snapshot_for(ticker, assume_absent_zero)
-    # one request carries both the quote and the five-year weekly series
-    hist, quote = _market_evidence(ticker, snap, history=True)
-    result = _screen_dict(evaluate(snap, quote))
-    result["price_stats"] = _price_stats(hist)
-    return result
-
-
-class BatchRequest(BaseModel):
-    tickers: list[str]
-    assume_absent_zero: bool = False
-
-
-@app.post("/screen/enterprising")
-def screen_enterprising_batch(req: BatchRequest):
-    results = []
-    for ticker in req.tickers:
-        try:
-            snap = _snapshot_for(ticker, req.assume_absent_zero)
-            _, quote = _market_evidence(ticker, snap, history=False)
-            results.append(_screen_dict(evaluate(snap, quote)))
-        except HTTPException as exc:
-            results.append({"ticker": ticker.upper(), "error": exc.detail})
-        except Exception as exc:  # one malformed filing must not void the whole batch
-            results.append({"ticker": ticker.upper(), "error": f"internal error: {exc!r}"})
-    return {"results": results}
-
-
-@app.get("/fundamentals/{ticker}")
-def fundamentals(ticker: str, assume_absent_zero: bool = False):
-    return _snapshot_dict(_snapshot_for(ticker, assume_absent_zero))
 
 
 STATIC = Path(__file__).parent / "static"
@@ -254,11 +165,6 @@ def tracked_remove(cik: str):
         conn.close()
 
 
-class PortfolioRequest(BaseModel):
-    name: str
-    base_currency: str = "USD"
-
-
 class PortfolioTradeRequest(BaseModel):
     cik: str
     side: Literal["BUY", "SELL"] = "BUY"
@@ -307,73 +213,140 @@ def _portfolio_rows() -> tuple[dict, dict[str, dict]]:
     return dashboard, {row["cik"]: row for row in dashboard.get("rows", [])}
 
 
+# Each ratio's inputs, numerator first and denominator last, with the cell key
+# that holds the input when the year's table stores it (None: not stored).
+_PRICE = ("fiscal-year-end market price", "price")
+_REVENUE = ("same-year revenue", "revenue")
+_NET_INCOME = ("same-year net income", None)
+_SHARES = ("same-year share count", ("bvps", "tbvps", "ncavps", "sps"))
 _ANNUAL_RATIO_INPUTS = {
-    "pe": ("fiscal-year-end market price", "vintage trailing EPS"),
-    "pe3": ("fiscal-year-end market price", "three-year average EPS"),
-    "pb": ("fiscal-year-end market price", "common book value per share"),
-    "ptbv": ("fiscal-year-end market price", "tangible book value per share"),
-    "pncav": ("fiscal-year-end market price", "net current asset value per share"),
-    "current_ratio": ("same-year current assets", "same-year current liabilities"),
-    "debt_to_equity": ("same-year combined debt", "same-year common equity"),
+    "pe": (_PRICE, ("vintage trailing EPS", None)),
+    "pe3": (_PRICE, ("three-year average EPS", None)),
+    "pb": (_PRICE, ("common book value per share", "bvps")),
+    "ptbv": (_PRICE, ("tangible book value per share", "tbvps")),
+    "pncav": (_PRICE, ("net current asset value per share", "ncavps")),
+    "ps": (_PRICE, ("revenue per share", "sps")),
+    "dividends_per_share": (("dividends per share as reported", "dividends_per_share"),),
+    "current_ratio": (("same-year current assets", None),
+                      ("same-year current liabilities", None)),
+    "debt_to_equity": (("same-year combined debt", "combined_debt"),
+                       ("same-year common equity", "common_equity")),
     "working_capital_to_debt": (
-        "same-year current assets", "same-year current liabilities",
-        "same-year combined debt"),
-    "award_pct": ("same-year equity-award count", "same-year share count"),
-    "revenue": ("same-year revenue",),
-    "gross_margin": ("same-year gross profit", "same-year revenue"),
-    "net_margin": ("same-year net income", "same-year revenue"),
-    "operating_margin": ("same-year operating income", "same-year revenue"),
-    "return_on_book": ("same-year net income", "ending common equity"),
-    "return_on_equity": ("same-year net income", "average common equity"),
+        ("same-year current assets", None), ("same-year current liabilities", None),
+        ("same-year combined debt", "combined_debt")),
+    "award_pct": (("same-year equity-award count", None), _SHARES),
+    "revenue": (_REVENUE,),
+    "gross_margin": (("same-year gross profit", None), _REVENUE),
+    "net_margin": (_NET_INCOME, _REVENUE),
+    "operating_margin": (("same-year operating income", None), _REVENUE),
+    "return_on_book": (_NET_INCOME, ("ending common equity", "common_equity")),
+    "return_on_equity": (_NET_INCOME, ("average common equity", "average_common_equity")),
     "return_on_net_tangible_assets": (
-        "same-year net income", "net tangible assets"),
+        _NET_INCOME, ("net tangible assets", "net_tangible_assets")),
 }
 
 
-def _fill_assumed_ratio_gaps(row: dict) -> list[dict]:
-    """Remove ratio-table dashes in explicit assumption mode, with disclosure.
+def _stored(cell: dict, keys) -> bool | None:
+    """Whether the year's table holds this input; None when it never stores it."""
+    if keys is None:
+        return None
+    keys = (keys,) if isinstance(keys, str) else keys
+    return any(cell.get(key) is not None for key in keys)
 
-    Direct missing observations (revenue and awards) become zero. A missing
-    quotient is marked N/M because replacing both inputs with zero produces an
-    undefined denominator, not a defensible 0% return.
+
+def _positive(cell: dict, key: str) -> bool:
+    value = cell.get(key)
+    return isinstance(value, (int, float)) and value > 0
+
+
+def _fill_assumed_ratio_gaps(row: dict) -> dict[str, list[str]]:
+    """Remove ratio-table dashes in explicit assumption mode.
+
+    Missing revenue becomes zero. Missing awards become a zero percentage only
+    against a known share count, and missing debt a zero D/E only against
+    positive equity. Any other missing ratio is marked N/M with the inputs that
+    are actually absent. Returns the keys filled with 0, by fiscal year.
     """
-    details = []
-    direct_zero = {"revenue", "award_pct"}
+    filled: dict[str, list[str]] = {}
+    cells = (row.get("annual_ratios") or {}).values()
+    # a ratio no year carries has no yearly history at all: blank, not N/M
+    recorded = {key for cell in cells for key in _ANNUAL_RATIO_INPUTS if cell.get(key) is not None}
     for year, cell in sorted((row.get("annual_ratios") or {}).items()):
+        reported = dict(cell)  # inputs as filed, before this loop fills any
         for key, inputs in _ANNUAL_RATIO_INPUTS.items():
             if cell.get(key) is not None or cell.get(f"{key}_undefined") is not None:
                 continue
-            named = ", ".join(inputs)
-            if key in direct_zero:
+            # a debt figure normalize rejected was reported, not absent: never zero
+            if key == "debt_to_equity" and reported.get("combined_debt_rejected"):
+                cell[f"{key}_undefined"] = (
+                    f"debt to equity could not be measured for FY{year}: the reported "
+                    f"combined debt was rejected ({reported['combined_debt_rejected']}), "
+                    "so the table displays N/M")
+                continue
+            zero_fill = (
+                key == "revenue"
+                or (key == "award_pct" and _stored(reported, _SHARES[1]))
+                or (key == "debt_to_equity" and not _stored(reported, "combined_debt")
+                    and _positive(reported, "common_equity")))
+            if key not in recorded and not zero_fill and key != "award_pct":
+                continue
+            # no stored price for that year end: the ratio is unpriced, not undefined
+            if inputs[0] is _PRICE and cell.get("price") is None:
+                continue
+            if zero_fill:
                 cell[key] = 0.0
-                message = (
-                    f"{named} was not reported in recognized source evidence for FY{year}; "
-                    "the displayed value was assumed to be 0")
+                filled.setdefault(str(year), []).append(key)
             else:
-                message = (
-                    f"{key.replace('_', ' ')} could not be measured because the "
-                    f"required {named} was not reported/available for FY{year}; "
-                    "missing inputs were assumed to be 0, leaving no meaningful "
-                    "denominator, so the table displays N/M")
-                cell[f"{key}_undefined"] = message
-            details.append({
-                "scope": "historical",
-                "fiscal_year": int(year),
-                "field": key,
-                "message": message,
-            })
-    return details
+                cell[f"{key}_undefined"] = _not_measurable(key, inputs, reported, year)
+    return filled
+
+
+def _not_measurable(key: str, inputs, cell: dict, year) -> str:
+    name = key.replace("_", " ")
+    absent = [label for label, keys in inputs if _stored(cell, keys) is False]
+    unknown = [label for label, keys in inputs if _stored(cell, keys) is None]
+    if absent:
+        reason = f"{', '.join(absent)} was not reported/available"
+        if inputs[-1][0] in absent:
+            reason += "; assuming 0 would leave a zero denominator"
+    elif unknown:
+        reason = (f"{', '.join(unknown)} was not reported/available or failed "
+                  "a validity check")
+    else:
+        reason = "its inputs were present but failed a validity check"
+    return f"{name} could not be measured for FY{year}: {reason}, so the table displays N/M"
+
+
+# Which displayed figure each snapshot assumption zeroes. "debt" covers whichever
+# of the two buckets was unreported; the other may still be a filed figure.
+_ASSUMED_FIELDS = (
+    ("long_term_debt", {"debt"}),
+    ("short_term_debt", {"debt", "short_term_debt"}),
+    ("goodwill", {"goodwill"}),
+    ("intangibles", {"intangibles"}),
+)
+
+
+def _assumed_fields(row: dict) -> list[str]:
+    """Row fields whose value is an assumed 0: assumed, and with no filed source."""
+    assumed = set(row.get("assumptions") or ())
+    sources = row.get("sources") or {}
+    return [field for field, tokens in _ASSUMED_FIELDS
+            if assumed & tokens and field not in sources]
+
+
+# Strict, filing-only multiples: assumed zeros never reach a price ratio.
+_STRICT_KEYS = ("pe", "ptbv")
 
 
 @app.get("/company/{ticker}/dashboard")
-def company_dashboard(ticker: str, assume_absent_zero: bool = True):
-    """Rebuild one displayed row under an explicit evidence assumption.
+def company_dashboard(ticker: str):
+    """Rebuild one displayed row with absent figures assumed zero.
 
-    The static universe remains strict: missing evidence is missing. This route
-    is intentionally per-company and defaults on for the detail panel, which
-    discloses every zero substitution and offers a strict-value switch. It reads
-    the same cached filing bundle as derive, then runs the same price and profile
-    enrichment used by the exported payload.
+    The static universe remains strict: missing evidence is missing. The detail
+    panel shows this per-company view instead, where a zero substitution fills
+    the ratio history and an impossible ratio reads N/M. It reads the same cached
+    filing bundle as derive and prices it the same way as the export.
     """
     wanted = ticker.upper()
     base = next(
@@ -384,8 +357,6 @@ def company_dashboard(ticker: str, assume_absent_zero: bool = True):
     if base is None:
         raise HTTPException(404, f"{wanted} is not in the current dashboard")
     latest_quarterly_filing = _latest_quarterly_filing(base["cik"])
-    if not assume_absent_zero:
-        return {**base, "latest_quarterly_filing": latest_quarterly_filing}
 
     conn = store.connect()
     try:
@@ -394,42 +365,11 @@ def company_dashboard(ticker: str, assume_absent_zero: bool = True):
                 base["cik"], base.get("ticker"))
             status, derived = sync._derive_evidence(
                 bundle, assume_absent_zero=True)
-        except Exception as exc:
-            return {
-                **base,
-                "latest_quarterly_filing": latest_quarterly_filing,
-                "assumption_mode": {
-                    "requested": True,
-                    "status": "UNAVAILABLE",
-                    "applied": [],
-                    "details": [],
-                    "note": f"Local evidence rebuild failed for {wanted}: {exc!r}"[:300],
-                },
-            }
+        except Exception:
+            derived, status = None, "error"
         if derived is None or status not in {"ok", "pending_facts"}:
-            detail = (derived or {}).get("error") or status
-            return {
-                **base,
-                "latest_quarterly_filing": latest_quarterly_filing,
-                "assumption_mode": {
-                    "requested": True,
-                    "status": "UNAVAILABLE",
-                    "applied": [],
-                    "details": [],
-                    "note": f"Local evidence rebuild could not derive {wanted}: {detail}"[:300],
-                },
-            }
-
-        # Export removes these engine-only inputs. Restore the filing-index data
-        # needed to reproduce its stale-data and profile notes for this one row.
-        company = conn.execute(
-            "SELECT last_filing, events_from FROM company WHERE cik = ?",
-            (base["cik"],),
-        ).fetchone()
-        filing_events = [dict(row) for row in conn.execute(
-            "SELECT filed, item, accn FROM filing_event WHERE cik = ? ORDER BY filed",
-            (base["cik"],),
-        )]
+            # the strict shipped row is the panel's fallback
+            return _with_quarterly_filing(base, latest_quarterly_filing)
         closes = store.price_history(conn, base["cik"])
         reporting_currency = (
             derived.get("reporting_currency") or derived.get("currency") or "USD")
@@ -439,83 +379,18 @@ def company_dashboard(ticker: str, assume_absent_zero: bool = True):
         conn.close()
 
     row = {**base, **derived}
-    row["latest_quarterly_filing"] = latest_quarterly_filing
-    row["last_filing"] = company["last_filing"] if company else None
-    row["events_from"] = company["events_from"] if company else None
-    row["filing_events"] = filing_events
     sync._set_fx(row, fx_record)
     sync.apply_price(row, row.get("price"))
     sync._price_the_ratio_history(
         row, closes, (fx_record or {}).get("closes") or [])
-    for key in ("graham_profile", "graham_profile_meta", "analysis_routes",
-                "prose_gaps", "alignment"):
-        row.pop(key, None)
-    row.update(profiles.enrich(row))
-    ratio_gap_details = _fill_assumed_ratio_gaps(row)
-    historical_assumptions = {
-        assumption
-        for cell in (row.get("annual_ratios") or {}).values()
-        for assumption in (cell.get("operating_return_assumptions") or ())
-    }
-    applied = sorted(set(row.get("assumptions") or ()) | historical_assumptions)
-    labels = {
-        "debt": "long- and short-term debt",
-        "short_term_debt": "short-term debt",
-        "short_term_investments": "short-term investments",
-        "noncurrent_investments": "noncurrent investments",
-        "goodwill": "goodwill",
-        "intangibles": "other intangible assets",
-        "operating_income": "operating income",
-        "tax_rate": "effective income-tax rate",
-        "total_assets": "total assets",
-        "current_liabilities": "current liabilities",
-        "cash": "cash and cash equivalents",
-        "restricted_cash": "restricted cash included in the cash rollup",
-    }
-    details = list(ratio_gap_details)
-    current_end = row.get("balance_sheet_date") or "the latest balance sheet"
-    currency = row.get("currency") or "USD"
-    for field in sorted(row.get("assumptions") or ()):
-        details.append({
-            "scope": "current",
-            "field": field,
-                "message": (
-                    f"{labels.get(field, field.replace('_', ' '))} was not reported "
-                    f"in recognized current source evidence at {current_end}; "
-                    f"assumed 0 {currency}"),
-        })
-    for year, cell in sorted((row.get("annual_ratios") or {}).items()):
-        for message in cell.get("operating_return_caveats") or ():
-            lower = message.lower()
-            if (("assum" in lower and "0" in lower)
-                    and ("not reported" in lower or "no exact-date" in lower)):
-                details.append({
-                    "scope": "historical",
-                    "fiscal_year": int(year),
-                    "message": message,
-                })
-    unique_details = []
-    seen_details = set()
-    for detail in details:
-        identity = (detail.get("scope"), detail.get("fiscal_year"),
-                    detail.get("field"), detail["message"])
-        if identity not in seen_details:
-            seen_details.add(identity)
-            unique_details.append(detail)
-    row["assumption_mode"] = {
-        "requested": True,
-        "status": "APPLIED",
-        "applied": applied,
-        "details": unique_details,
-        "note": ("Current screening assumptions require silence in the latest annual "
-                 "report and later structured filings. Historical ratio details list "
-                 "every recognized filing, workbook, or market input that was not reported or "
-                 "available and was therefore replaced by zero in this detail-only "
-                 "mode; N/M identifies a resulting zero or invalid denominator."),
-    }
-    for key in ("ttm_eps_vintage", "filing_events", "events_from", "last_filing"):
-        row.pop(key, None)
-    return row
+    for key in _STRICT_KEYS:
+        row[key] = base.get(key)
+    filled = _fill_assumed_ratio_gaps(row)
+    assumed = _assumed_fields(row)
+    shipped = sync.ship_row(row)
+    # detail-only: which shown figures rest on a zero that was never reported
+    shipped["assumed_zero"] = {"fields": assumed, "ratios": filled}
+    return _with_quarterly_filing(shipped, latest_quarterly_filing)
 
 
 def _portfolio_response(conn, selected: dict) -> dict:
@@ -537,52 +412,11 @@ def _portfolio_response(conn, selected: dict) -> dict:
         raise HTTPException(409, str(exc))
 
 
-@app.get("/portfolios")
-def portfolio_list():
-    conn = store.connect()
-    try:
-        if not store.portfolios(conn):
-            store.ensure_portfolio(conn)
-        return {"portfolios": store.portfolios(conn)}
-    finally:
-        conn.close()
-
-
-@app.post("/portfolios")
-def portfolio_create(req: PortfolioRequest):
-    name = req.name.strip()
-    currency = req.base_currency.strip().upper()
-    if not name:
-        raise HTTPException(422, "portfolio name is required")
-    if len(currency) != 3 or not currency.isalpha():
-        raise HTTPException(422, "base currency must be a three-letter code")
-    conn = store.connect()
-    try:
-        try:
-            return store.create_portfolio(conn, name, currency)
-        except sqlite3.IntegrityError:
-            raise HTTPException(409, f"portfolio {name!r} already exists")
-    finally:
-        conn.close()
-
-
 @app.get("/portfolio")
 def portfolio_default():
     conn = store.connect()
     try:
         selected = store.ensure_portfolio(conn)
-        return _portfolio_response(conn, selected)
-    finally:
-        conn.close()
-
-
-@app.get("/portfolio/{portfolio_id}")
-def portfolio_get(portfolio_id: int):
-    conn = store.connect()
-    try:
-        selected = store.portfolio_by_id(conn, portfolio_id)
-        if selected is None:
-            raise HTTPException(404, f"portfolio {portfolio_id} not found")
         return _portfolio_response(conn, selected)
     finally:
         conn.close()
@@ -615,9 +449,18 @@ def portfolio_trade_add(portfolio_id: int, req: PortfolioTradeRequest):
                 f"{selected['name']} is a {selected['base_currency']} portfolio; "
                 "FX conversion is not implemented, so another currency cannot be totalled safely",
             )
+        quote_currency = sync._quote_currency(row)
+        if currency != quote_currency:
+            raise HTTPException(
+                422,
+                f"{row['ticker']} is quoted in {quote_currency}; a {currency} fill cannot "
+                "be compared with its quotes. FX conversion is not implemented",
+            )
+        existing = store.portfolio_trades(conn, portfolio_id)
         snapshot = portfolio.decision_snapshot(dashboard, row, price)
         candidate = {
-            "id": 0,
+            # after every saved trade at the same instant
+            "id": max((trade["id"] for trade in existing), default=0) + 1,
             "portfolio_id": portfolio_id,
             "cik": req.cik,
             "ticker": row["ticker"],
@@ -635,10 +478,8 @@ def portfolio_trade_add(portfolio_id: int, req: PortfolioTradeRequest):
             "created_at": datetime.now(req.executed_at.tzinfo).isoformat(),
         }
         if req.side == "SELL":
-            hypothetical = store.portfolio_trades(conn, portfolio_id) + [candidate]
-            hypothetical.sort(key=lambda trade: (trade["executed_at"], trade["id"]))
             try:
-                portfolio.build_portfolio(selected, hypothetical, rows)
+                portfolio.build_portfolio(selected, existing + [candidate], rows)
             except portfolio.PortfolioError as exc:
                 raise HTTPException(409, str(exc))
         try:
@@ -917,107 +758,6 @@ def health():
     except httpx.HTTPError:
         edgar_ok = False
     return {"status": "ok" if edgar_ok else "degraded", "edgar_reachable": edgar_ok}
-
-
-def _num(value) -> float | None:
-    return float(value) if value is not None else None
-
-
-def _fact_dict(f: Fact) -> dict:
-    p = f.provenance
-    return {
-        "concept": p.concept,
-        "value": _num(f.value),
-        "tag": p.tag,
-        "fiscal_year": p.fiscal_year,
-        "form": p.form,
-        "accession": p.accession,
-        "filed": p.filed.isoformat(),
-        "period_end": p.period_end.isoformat() if p.period_end else None,
-        "period_start": p.period_start.isoformat() if p.period_start else None,
-    }
-
-
-def _criterion_dict(c: CriterionResult) -> dict:
-    return {
-        "criterion": c.criterion,
-        "name": c.name,
-        "status": c.status.value,
-        "value": _num(c.value),
-        "threshold": c.threshold,
-        "note": c.note,
-        "inputs": [_fact_dict(f) for f in c.inputs],
-    }
-
-
-def _screen_dict(r: ScreenResult) -> dict:
-    return {
-        "ticker": r.ticker,
-        "cik": r.cik,
-        "verdict": r.verdict.value,
-        "quote": {
-            "price": _num(r.quote.price),
-            "asof": r.quote.asof.isoformat(),
-            "source": r.quote.source,
-            "session": r.quote.session,
-            "market_state": r.quote.market_state,
-            "market_timezone": r.quote.market_timezone,
-            "market_state_asof": (r.quote.market_state_asof.isoformat()
-                                    if r.quote.market_state_asof else None),
-        }
-        if r.quote
-        else None,
-        "balance_sheet_date": r.balance_sheet_date.isoformat() if r.balance_sheet_date else None,
-        "annual_eps": {str(y): _num(v) for y, v in r.annual_eps_series.items()},
-        "assumptions": list(r.assumptions),
-        "criteria": [_criterion_dict(c) for c in r.criteria],
-        "eps_growth": _eps_growth_dict(r.eps_growth),
-    }
-
-
-def _eps_growth_dict(g) -> dict | None:
-    """Disclosure alongside the verdict — Graham's fixed 1966 base has no modern heir."""
-    if g is None:
-        return None
-    return {
-        "base_fiscal_year": g.base_fiscal_year,
-        "base_eps": _num(g.base_eps),
-        "latest_fiscal_year": g.latest_fiscal_year,
-        "latest_eps": _num(g.latest_eps),
-    }
-
-
-def _snapshot_dict(s: FinancialSnapshot) -> dict:
-    opt = lambda f: _fact_dict(f) if f else None  # noqa: E731
-    return {
-        "ticker": s.ticker,
-        "cik": s.cik,
-        "balance_sheet_date": s.balance_sheet_date.isoformat() if s.balance_sheet_date else None,
-        "ttm_eps": _num(s.ttm_eps),
-        "ttm_eps_inputs": [_fact_dict(f) for f in s.ttm_eps_inputs],
-        "annual_eps": {str(y): _fact_dict(f) for y, f in sorted(s.annual_eps.items())},
-        "ttm_net_income": _num(s.ttm_net_income),
-        "annual_net_income": {str(y): _fact_dict(f)
-                              for y, f in sorted(s.annual_net_income.items())},
-        "current_assets": opt(s.current_assets),
-        "current_liabilities": opt(s.current_liabilities),
-        "long_term_debt": opt(s.long_term_debt),
-        "short_term_debt": opt(s.short_term_debt),
-        "total_debt": opt(s.total_debt),
-        "total_assets": opt(s.total_assets),
-        "total_liabilities": opt(s.total_liabilities),
-        "goodwill": opt(s.goodwill),
-        "intangibles": opt(s.intangibles),
-        "preferred_stock": opt(s.preferred_stock),
-        "noncontrolling_interest": opt(s.noncontrolling_interest),
-        "shares_outstanding": opt(s.shares_outstanding),
-        "dividend": opt(s.dividend),
-        "pays_dividend": s.pays_dividend,
-        "dividend_per_share": _num(s.dividend_per_share),
-        "recurring_dividend_per_share": opt(s.recurring_dividend_per_share),
-        "assumed_zero": sorted(s.assumed_zero),
-        "earnings_quality": list(s.earnings_quality),
-    }
 
 
 # Mounted last so it never shadows the API routes above.

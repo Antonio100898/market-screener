@@ -4,7 +4,7 @@ import { currentRatio, indexValuation, medianPositive, priceToBook, reportedRate
 
 const row = ({ index = "S&P 500", pe = null, pe3 = null, ...extra } = {}) => ({
   idx: index ? [index] : [],
-  criteria: [{ n: 1, value: pe }],
+  pe,
   pe3,
   ...extra,
 });

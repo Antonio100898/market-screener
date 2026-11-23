@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { earningsQuality, epsEvidence } from "../src/earningsEvidence.js";
+import { epsEvidence } from "../src/earningsEvidence.js";
 
 const eps10 = Object.fromEntries(Array.from({ length: 10 }, (_, i) => [2016 + i, 1 + i / 10]));
 const eps13 = Object.fromEntries(Array.from({ length: 13 }, (_, i) => [2013 + i, 1 + i / 10]));
@@ -34,11 +34,4 @@ test("a deficit is visible in the ten-year evidence", () => {
   const result = epsEvidence({ ...eps10, 2020: -0.2 });
   assert.equal(result.positive, 9);
   assert.equal(result.stable, false);
-});
-
-test("earnings-quality warning appears only for material EPS and net-income divergence", () => {
-  const years = { 2021: 1, 2022: 1.1, 2023: 1.2, 2024: 1.3, 2025: 1.5 };
-  const diverging = { 2021: 100, 2022: 95, 2023: 90, 2024: 85, 2025: 70 };
-  assert.equal(earningsQuality(years, diverging)?.label, "EPS ↑ · NI ↓");
-  assert.equal(earningsQuality(years, { 2021: 100, 2022: 105, 2023: 110, 2024: 120, 2025: 130 }), null);
 });

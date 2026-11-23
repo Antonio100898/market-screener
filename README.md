@@ -4,11 +4,10 @@ Owner decisions: [product.md](product.md). Target design:
 [production architecture](docs/production-architecture.md) and
 [personal calculations](docs/personal-calculations.md).
 The design describes planned work. The implementation below remains the current
-local application, with Graham screening as its existing calculation set.
+local application.
 
-Evaluates US-listed SEC filers against Benjamin Graham's Enterprising Investor
-criteria (The Intelligent Investor, ch. 15), computed from primary SEC XBRL
-filings — never aggregator fundamentals — with provenance for every figure.
+Shows ratios and evidence for US-listed SEC filers, computed from primary SEC
+XBRL filings — never aggregator fundamentals — with provenance for every figure.
 The universe includes domestic filers and foreign 20-F/40-F filers when their
 current annual report supplies a coherent US-GAAP or standard IFRS balance sheet
 in one identifiable currency and its cover resolves the exact common-equity
@@ -20,13 +19,11 @@ reports and complete corrections when their security code matches the current JP
 Japanese quotes and statements remain in yen; fields without a verified filing
 concept remain blank.
 
-Six criteria are scored: P/E < 10, current ratio ≥ 1.5, debt ≤ 1.1× net current
-assets, positive EPS in each of the last 5 years, a current dividend, and price
-≤ 1.2× tangible book value. Graham's earnings-growth test is reported but never
-scored — it measured against a fixed 1966 base no modern year can honestly replace.
+Owner decision 2026-11-23: Graham criteria tests were removed. There are no
+pass/fail criteria, verdicts or grades; P/E and P/TBV are settled once at export.
 
 ```
-api/   Python: sources → normalisation → screens → FastAPI, plus the local store
+api/   Python: sources → normalisation → export → FastAPI, plus the local store
 web/   React SPA: one fetch of dashboard.json, all filtering client-side
 ```
 
@@ -67,10 +64,10 @@ the database and filing cache for the next run and publishes the rebuilt
 
 Raw filings are cached as files; derived snapshots live in SQLite
 (`~/.cache/graham-screener/screener.db`). Missing data is never treated as zero in
-reported figures, history, or Graham verdicts. Company detail opens with its
-disclosed zero-assumption view and can switch back to strict filing values. Return
-Quality uses the same convention through a separate, labelled discovery overlay;
-every substituted field is listed and the overlay never changes a Graham grade.
+reported figures or history. Company detail shows a per-company zero-assumption
+view of the ratio history, with impossible ratios marked N/M; its P/E and P/TBV
+stay strict. Return Quality uses the same convention through a separate, labelled
+discovery overlay that never changes a stored strict figure.
 
 ## Run
 
@@ -84,5 +81,6 @@ While the API server is running, it automatically runs `make quotes` when the
 shared dashboard is at least one hour old. Research and Portfolio both read that
 same atomic snapshot; there is no portfolio-only price overlay.
 
-Key API routes: `GET /dashboard.json`, `GET /screen/enterprising/{ticker}`,
-`GET /fundamentals/{ticker}` (audit trail: every figure with tag, form, accession).
+Key API routes: `GET /dashboard.json` (every figure with its source in
+`sources`: tag, form, accession), `GET /company/{ticker}/dashboard` (the detail
+panel's zero-assumption view).

@@ -4,20 +4,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import Decimal
-from enum import Enum
-
-
-class Status(str, Enum):
-    PASS = "PASS"
-    FAIL = "FAIL"
-    INSUFFICIENT_DATA = "INSUFFICIENT_DATA"
-    NOT_APPLICABLE = "NOT_APPLICABLE"
-
-
-class Verdict(str, Enum):
-    PASS = "PASS"
-    FAIL = "FAIL"
-    INDETERMINATE = "INDETERMINATE"
 
 
 @dataclass(frozen=True)
@@ -88,10 +74,11 @@ class AnnualOwnerEarnings:
     """
     reported_earnings: Fact
     depreciation_and_amortisation: Fact
-    total_capital_expenditure: Fact
+    # None when the year files no recognised CapEx; the floor and FCF stay empty too
+    total_capital_expenditure: Fact | None
     operating_cash_flow: Fact | None
     other_operating_cash_flow_adjustments: Fact | None
-    all_capex_floor: Fact
+    all_capex_floor: Fact | None
     maintenance_estimate: Fact
     free_cash_flow: Fact | None
     free_cash_flow_after_stock_compensation: Fact | None
@@ -247,19 +234,15 @@ class FinancialSnapshot:
     intangibles: Fact | None
     preferred_stock: Fact | None
     shares_outstanding: Fact | None
-    dividend: Fact | None  # evidence for pays_dividend, when True
-    dividend_per_share: Decimal | None  # rolled to twelve months, for the yield
-    pays_dividend: bool | None
     balance_sheet_date: date | None
-    # Contractual rent sits outside Graham's borrowed-money test. These fields
-    # expose it separately; fixed-charge coverage is a labelled proxy based on
-    # reported operating income, interest, and lease cost from one annual period.
+    # Contractual rent sits outside the debt figure; these fields expose it separately.
     operating_lease_liability: Fact | None = None
     lease_cost: Fact | None = None
-    fixed_charge_coverage: Fact | None = None
-    # A direct filing-reported quarterly common dividend rate, annualized. Unlike
-    # dividend_per_share, this deliberately excludes identifiable special cash.
-    recurring_dividend_per_share: Fact | None = None
+    # Dividends per share for each fiscal year as reported, on today's split
+    # (and receipt) basis, and dividends paid from the cash-flow statement. A year
+    # with no reported figure is absent, never zero.
+    annual_dividends_per_share: dict[int, Fact] = field(default_factory=dict)
+    annual_dividends_paid: dict[int, Fact] = field(default_factory=dict)
     # The weighted denominator each annual EPS was struck on. This is a reported
     # filing fact, unlike total net income / EPS, which is invalid when the two
     # figures have different scopes (continuing operations, LP allocations, BDCs).
@@ -274,21 +257,15 @@ class FinancialSnapshot:
     # deducted in TBV: Assets - Liabilities includes minority holders' equity;
     # None when the liabilities derivation already excluded it
     noncontrolling_interest: Fact | None = None
-    # disclosures about what the TTM earnings are made of — never criteria, but
-    # criterion 1 can turn on a single non-recurring line, so they are surfaced
-    earnings_quality: tuple[dict, ...] = ()   # {"kind", "text"}, as context_notes carries
     owner_earnings: OwnerEarnings | None = None
     # "Dec 31" -> TTM EPS computable from facts FILED by that date, rebased onto
     # today's share count; the hindsight-free denominator for historical P/E
     ttm_eps_vintage: dict[str, Decimal] = field(default_factory=dict)
-    # chapter-13 comparison inputs: sales, operating income, dividend continuity
+    # comparison inputs: sales and operating income
     annual_revenue: dict[int, Fact] = field(default_factory=dict)
     ttm_revenue: Decimal | None = None
     annual_gross_profit: dict[int, Fact] = field(default_factory=dict)
     annual_operating_income: dict[int, Fact] = field(default_factory=dict)
-    # {"first", "latest", "streak_from", "paid_years"} — calendar years with a
-    # positive common dividend; None when the record holds none
-    dividend_record: dict | None = None
     # mezzanine (temporary) equity senior to common — set only when it must be
     # deducted from common book: absent/zero preferred, liabilities not derived
     temporary_equity: Fact | None = None
@@ -318,49 +295,3 @@ class FinancialSnapshot:
     # Currency of every monetary statement figure. USD remains the default for
     # SEC Company Facts; foreign canonical adapters must state this explicitly.
     reporting_currency: str = "USD"
-    # The filing intentionally has no current/noncurrent balance-sheet split
-    # (banks and similar filers). Keep this structural fact even when one stale
-    # current total is withheld from display for a cross-period mismatch.
-    unclassified_balance_sheet: bool = False
-
-
-@dataclass(frozen=True)
-class EpsGrowth:
-    """Latest annual EPS against the best year in the 4-7-year window behind it.
-
-    Never a criterion. Graham's fifth requirement compared the latest year against
-    a *fixed* calendar year, 1966, and the book gives no rule for choosing that base
-    in any other year — a rolling pointer, a prior peak, and a prior average all
-    change what passing proves, and none of them is his. Rather than attribute a
-    modern base year to Graham, the comparison is reported and left to the reader.
-    """
-    base_fiscal_year: int
-    base_eps: Decimal
-    latest_fiscal_year: int
-    latest_eps: Decimal
-
-
-@dataclass(frozen=True)
-class CriterionResult:
-    criterion: int
-    name: str
-    status: Status
-    value: Decimal | None
-    threshold: str
-    inputs: tuple[Fact, ...]
-    note: str | None = None
-
-
-@dataclass(frozen=True)
-class ScreenResult:
-    ticker: str
-    cik: str
-    verdict: Verdict
-    criteria: tuple[CriterionResult, ...]
-    quote: Quote | None
-    balance_sheet_date: date | None
-    annual_eps_series: dict[int, Decimal]
-    # relaxations applied to the screen: assumed-zero concepts (opt-in)
-    assumptions: tuple[str, ...] = ()
-    # disclosure, not a test — see EpsGrowth
-    eps_growth: EpsGrowth | None = None

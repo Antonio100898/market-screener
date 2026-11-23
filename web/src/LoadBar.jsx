@@ -41,6 +41,9 @@ export default function LoadBar({ onFinished, shown }) {
   const [error, setError] = useState(null);
   const wasRunning = useRef(false);
   const autoDerived = useRef(false);
+  // the polling interval is created once; read the latest callback, not the first
+  const finished = useRef(onFinished);
+  finished.current = onFinished;
 
   const poll = () =>
     fetch("/sync/status")
@@ -49,7 +52,7 @@ export default function LoadBar({ onFinished, shown }) {
         setJob(s);
         if (wasRunning.current && s.status !== "running") {
           wasRunning.current = false;
-          onFinished?.();
+          finished.current?.();
         }
         if (s.status === "running") wasRunning.current = true;
         // engine moved since these snapshots were computed: recompute without

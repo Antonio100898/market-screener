@@ -535,7 +535,6 @@ def test_debt_identity_does_not_add_older_components_to_a_newer_rollup():
             "long_term_debt": {"end": "2025-12-31"},
             "short_term_debt": {"end": "2025-12-31"},
         },
-        "criteria": [],
     }
 
     debt = next(item for item in audit._identities(row) if item[0] == "debt")
@@ -565,10 +564,8 @@ def test_current_valuation_audit_uses_the_statement_currency_price():
         "fx": {"base": "USD", "counter": "JPY", "rate": 150.0},
         "ttm_eps": 2_000.0,
         "tbvps": 20_000.0,
-        "criteria": [
-            {"n": 1, "status": "PASS", "value": 15.0},
-            {"n": 7, "status": "PASS", "value": 1.5},
-        ],
+        "pe": 15.0,
+        "ptbv": 1.5,
     }
 
     checks = {name: (shown, expected) for name, shown, expected, *_ in
@@ -633,34 +630,6 @@ def test_derived_source_subtracts_each_filed_currency_candidate():
     assert 17 in audit._source_values(facts, source)
 
 
-def test_audit_checks_annualized_recurring_dividend_against_its_quarter(tmp_path):
-    cik = "0000000001"
-    facts = {"facts": {"us-gaap": {
-        "CommonStockDividendsPerShareCashPaid": {"units": {"USD/shares": [{
-            "start": "2026-01-01", "end": "2026-03-31", "val": 0.35,
-            "accn": "q126", "form": "10-Q", "filed": "2026-05-05",
-        }]}}
-    }}}
-    (tmp_path / f"companyfacts_{cik}.json").write_text(json.dumps(facts))
-    row = {
-        "cik": cik,
-        "ticker": "TEST",
-        "recurring_dividend_per_share": 1.40,
-        "sources": {"recurring_dividend_per_share": {
-            "tag": "us-gaap:CommonStockDividendsPerShareCashPaid",
-            "form": "10-Q", "accn": "q126", "start": "2026-01-01",
-            "end": "2026-03-31",
-            "filed": "2026-05-05",
-        }},
-        "criteria": [],
-    }
-
-    result = audit.audit([row], tmp_path, quiet=True)
-
-    assert result["totals"]["sourced_ok"] == 1
-    assert result["totals"]["sourced_bad"] == 0
-
-
 def test_duration_source_start_distinguishes_quarter_from_ytd_in_same_filing():
     facts = {"facts": {"us-gaap": {
         "CommonStockDividendsPerShareDeclared": {"units": {"USD/shares": [
@@ -695,18 +664,6 @@ def test_duration_source_unit_distinguishes_usd_rate_from_foreign_currency():
     assert audit._source_values(facts, source) == [0.03]
 
 
-def test_ch13_average_uses_decimal_inputs_before_display_rounding():
-    row = {
-        "annual_eps": {"2023": -0.085, "2024": 0.082, "2025": 0.108},
-        "ch13": {"latest_fy": 2025, "avg_recent": 0.04,
-                 "ten_year_present": 3, "ten_year_positive": 2},
-    }
-
-    checks = {name: (shown, expected) for name, shown, expected, *_ in
-              audit._derived_series(row)}
-    assert checks["ch13.avg_recent"] == (0.04, 0.04)
-
-
 def test_audit_recomputes_finkle_return_from_payload_evidence():
     row = {
         "total_assets": 200.0,
@@ -726,7 +683,6 @@ def test_audit_recomputes_finkle_return_from_payload_evidence():
             "on_equity": 24.0,
         },
         "debt_to_equity": 35 / 60,
-        "criteria": [],
     }
 
     checks = {name: (shown, expected) for name, shown, expected, *_ in
@@ -923,3 +879,168 @@ def test_audit_recomputes_the_annual_owner_cash_bridge():
     assert checks[
         "owner_earnings.annual_per_share.2025.cash_flow_bridge.free_cash_flow"
     ] == (63.0, 63.0)
+
+
+def test_pe_exactly_on_a_half_cent_is_consistent_with_either_display():
+    row = {"price": 0.6532, "ttm_eps": 1.84, "pe": 0.35}
+
+    pe = next(item for item in audit._identities(row) if item[0] == "pe")
+
+    assert audit._close(pe[1], pe[2], pe[4])
+
+
+def test_a_wrong_ptbv_is_a_derived_defect():
+    row = {"price": 12.0, "tbvps": 10.0, "ptbv": 1.5}
+
+    checks = {name: (shown, expected) for name, shown, expected, *_ in
+              audit._identities(row)}
+
+    assert checks["ptbv"] == (1.5, 1.2)
+    assert not audit._close(1.5, 1.2)
+
+
+def test_a_discontinued_piece_older_than_the_balance_sheet_window_is_flagged():
+    row = {"balance_sheet_date": "2026-03-31", "long_term_debt": 44.0,
+           "sources": {"long_term_debt": {"end": "2026-03-31", "components": [
+               {"tag": "us-gaap:SecuredLongTermDebt", "end": "2021-12-31"},
+               {"tag": "us-gaap:FinanceLeaseLiability", "end": "2026-03-31"}]}}}
+
+    assert [name for name, *_ in audit._one_date(row)] == ["long_term_debt"]
+
+
+def test_a_ratio_struck_across_dates_is_counted_but_not_a_defect(tmp_path):
+    row = {"cik": "0000000001", "ticker": "T", "current_assets": 10.0,
+           "current_liabilities": 2.0,
+           "sources": {"current_assets": {"end": "2026-09-30"},
+                       "current_liabilities": {"end": "2026-06-30"}}}
+
+    assert "current_ratio" in [name for name, *_ in audit._mixed_dates(row)]
+    result = audit.audit([row], tmp_path, quiet=True)
+    assert result["totals"]["mixed_info"] >= 1
+    assert result["problems"] == []
+
+
+def test_superseded_piece_is_looked_up_in_its_own_filed_currency():
+    facts = {"facts": {"us-gaap": {"OtherIndefiniteLivedIntangibleAssets": {"units": {
+        "JPY": [{"end": "2026-03-31", "val": 5, "form": "20-F", "accn": "a"}]}}}}}
+    row = {"reporting_currency": "JPY", "sources": {"intangibles": {
+        "end": "2026-03-31", "components": [{
+            "tag": "us-gaap:OtherIndefiniteLivedIntangibleAssets",
+            "end": "2011-03-31", "unit": "JPY"}]}}}
+
+    assert [name for name, *_ in audit._one_moment(row, facts)] == ["intangibles"]
+
+
+def test_combined_goodwill_line_is_checked_against_the_filed_fact(tmp_path):
+    cik = "0000000001"
+    facts = {"facts": {"us-gaap": {"IntangibleAssetsNetIncludingGoodwill": {"units": {
+        "USD": [{"end": "2025-12-31", "val": 100, "accn": "k", "form": "10-K"}]}}}}}
+    (tmp_path / f"companyfacts_{cik}.json").write_text(json.dumps(facts))
+    source = {"tag": "us-gaap:IntangibleAssetsNetIncludingGoodwill", "accn": "k",
+              "end": "2025-12-31",
+              "concept": "Goodwill (contained in the combined intangibles line)"}
+    row = {"cik": cik, "ticker": "T", "goodwill": 0.0, "intangibles": 90.0,
+           "sources": {"goodwill": source}}
+
+    result = audit.audit([row], tmp_path, quiet=True)
+
+    assert result["totals"]["sourced_bad"] == 1
+
+
+def test_newest_annual_eps_is_checked_against_its_source(tmp_path):
+    cik = "0000000001"
+    facts = {"facts": {"us-gaap": {"EarningsPerShareDiluted": {"units": {
+        "USD/shares": [{"start": "2025-01-01", "end": "2025-12-31", "val": 1.84,
+                        "accn": "k", "form": "10-K"}]}}}}}
+    (tmp_path / f"companyfacts_{cik}.json").write_text(json.dumps(facts))
+    row = {"cik": cik, "ticker": "T", "annual_eps": {"2024": 0.07, "2025": 1.94},
+           "sources": {"eps": {"tag": "us-gaap:EarningsPerShareDiluted", "accn": "k",
+                               "end": "2025-12-31"}}}
+
+    result = audit.audit([row], tmp_path, quiet=True)
+
+    assert result["totals"]["sourced_bad"] == 1
+
+
+def test_quiet_audit_prints_the_failing_line(tmp_path, capsys):
+    row = {"cik": "0000000001", "ticker": "T", "price": 0.6532, "ttm_eps": 1.84,
+           "pe": 0.50}
+
+    audit.audit([row], tmp_path, quiet=True)
+
+    assert "pe" in capsys.readouterr().out
+
+
+def test_unknown_ticker_fails_instead_of_auditing_nothing(tmp_path, monkeypatch):
+    dashboard = tmp_path / "d.json"
+    dashboard.write_text(json.dumps({"rows": [{"ticker": "TEST"}]}), encoding="utf-8")
+    monkeypatch.setattr(audit, "EdgarClient", type("E", (), {"cache_dir": tmp_path}))
+
+    assert audit.main(["--dashboard", str(dashboard), "--ticker", "TSET"]) == 2
+
+
+def _eps_row(tmp_path, entries, shown, concept=None):
+    cik = "0000000001"
+    facts = {"facts": {"us-gaap": {"EarningsPerShareBasic": {"units": {"USD/shares": entries}}}}}
+    (tmp_path / f"companyfacts_{cik}.json").write_text(json.dumps(facts))
+    source = {"tag": "us-gaap:EarningsPerShareBasic", "accn": "k", "end": "2025-12-31",
+              "filed": "2026-04-16"}
+    if concept:
+        source["concept"] = concept
+    return {"cik": cik, "ticker": "T", "annual_eps": {"2025": shown},
+            "sources": {"eps": source}}
+
+
+def test_eps_rebased_for_a_reverse_split_the_filer_later_restated_is_accepted(tmp_path):
+    entries = [
+        {"start": "2025-01-01", "end": "2025-12-31", "val": -4.12, "accn": "k",
+         "form": "10-K", "filed": "2026-04-16"},
+        {"start": "2025-07-01", "end": "2025-09-30", "val": -1.22, "accn": "q",
+         "form": "10-Q", "filed": "2026-08-12"},
+        {"start": "2025-07-01", "end": "2025-09-30", "val": -36.6, "accn": "r",
+         "form": "10-Q", "filed": "2026-11-12"},
+    ]
+
+    result = audit.audit([_eps_row(tmp_path, entries, -123.6)], tmp_path, quiet=True)
+
+    assert result["totals"]["sourced_bad"] == 0
+
+
+def test_disclosed_sign_correction_matches_the_negated_filed_eps(tmp_path):
+    entries = [{"start": "2025-01-01", "end": "2025-12-31", "val": 0.48, "accn": "k",
+                "form": "10-K", "filed": "2026-04-16"}]
+    concept = "EarningsPerShareDiluted (sign corrected: primary statement presentation verified)"
+
+    assert audit.audit([_eps_row(tmp_path, entries, -0.48, concept)], tmp_path,
+                       quiet=True)["totals"]["sourced_bad"] == 0
+    assert audit.audit([_eps_row(tmp_path, entries, -0.48)], tmp_path,
+                       quiet=True)["totals"]["sourced_bad"] == 1
+
+
+def test_dera_sidecar_fact_matches_a_source_ending_earlier_in_the_same_month(tmp_path):
+    cik = "0000000001"
+    tag = "WeightedAverageNumberOfDilutedSharesOutstanding"
+    (tmp_path / f"companyfacts_{cik}.json").write_text(json.dumps({"facts": {
+        "us-gaap": {tag: {"units": {"shares": [
+            {"end": "2025-11-30", "start": "2024-12-01", "accn": "k",
+             "val": 9_000_000, "segments": "ClassOfStock=CommonClassB;"}]}}}}}))
+    # written by older code: no flag, and a start on the last day of a month
+    (tmp_path / f"dimensioned_{cik}.json").write_text(json.dumps({"facts": {
+        "us-gaap": {tag: {"units": {"shares": [
+            {"end": "2025-12-31", "start": "2024-12-31", "accn": "k",
+             "val": 10_000_000, "segments": "ClassOfStock=CommonClassB;"}]}}}}}))
+    source = {"tag": f"us-gaap:{tag}", "accn": "k", "start": "2024-12-29",
+              "end": "2025-12-27", "segments": "ClassOfStock=CommonClassB;"}
+    facts = audit._facts(cik, tmp_path)
+
+    assert audit._values_in_filing(facts, "us-gaap", tag, source) == [10_000_000.0]
+    assert audit._values_in_filing(facts, "us-gaap", tag,
+                                   dict(source, end="2025-11-27")) == []
+
+
+def test_derived_formula_signs_honour_brackets():
+    from screener.audit import _operand_signs
+    assert _operand_signs(
+        "us-gaap:DebtCurrent - (us-gaap:LongTermDebt - us-gaap:LongTermDebtNoncurrent)"
+    ) == [1, -1, 1]
+    assert _operand_signs("us-gaap:Assets - us-gaap:Liabilities") == [1, -1]

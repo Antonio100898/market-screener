@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { send } from "./api.js";
 import { quoteStatus } from "./quote.js";
+import { prefillPrice } from "./portfolio.js";
 
 
 function localInputNow() {
@@ -15,11 +16,15 @@ export default function TradeModal({ portfolio, rows, initialRow, onClose, onSav
       .sort((a, b) => a.ticker.localeCompare(b.ticker)),
     [rows],
   );
+  // A position hands over only cik/ticker/price; its quote currency comes from the screen row.
+  const initialQuote = (candidate) => candidate && {
+    ...available.find((row) => row.cik === candidate.cik), ...candidate,
+  };
   const [cik, setCik] = useState(initialRow?.cik ?? available[0]?.cik ?? "");
   const selected = available.find((row) => row.cik === cik);
   const [side, setSide] = useState("BUY");
   const [quantity, setQuantity] = useState("");
-  const [price, setPrice] = useState(initialRow?.price?.toString() ?? "");
+  const [price, setPrice] = useState(() => prefillPrice(initialQuote(initialRow), portfolio.base_currency));
   const [fees, setFees] = useState("1");
   const [executedAt, setExecutedAt] = useState(localInputNow);
   const [broker, setBroker] = useState("IBKR");
@@ -30,9 +35,9 @@ export default function TradeModal({ portfolio, rows, initialRow, onClose, onSav
   useEffect(() => {
     if (initialRow) {
       setCik(initialRow.cik);
-      setPrice(initialRow.price?.toString() ?? "");
+      setPrice(prefillPrice(initialQuote(initialRow), portfolio.base_currency));
     }
-  }, [initialRow]);
+  }, [initialRow, portfolio.base_currency]);
 
   useEffect(() => {
     const esc = (event) => event.key === "Escape" && !saving && onClose();
@@ -43,7 +48,7 @@ export default function TradeModal({ portfolio, rows, initialRow, onClose, onSav
   const selectTicker = (value) => {
     setCik(value);
     const row = available.find((candidate) => candidate.cik === value);
-    if (row?.price != null) setPrice(row.price.toString());
+    setPrice(prefillPrice(row, portfolio.base_currency));
   };
 
   const submit = async (event) => {

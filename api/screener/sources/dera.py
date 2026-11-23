@@ -94,21 +94,18 @@ def download(quarter: Quarter, cache_dir: Path, user_agent: str) -> Path | None:
 
 def _period(ddate: str, qtrs: str) -> tuple[str | None, str]:
     """DERA states a period end and a length in quarters; the rest of the code
-    speaks start/end, so reconstruct it. Length 0 means a balance-sheet instant."""
+    speaks start/end, so reconstruct it. Length 0 means a balance-sheet instant.
+
+    DERA rounds every end date to a month end, so a period starts on the first
+    day of the month after the month end N quarters earlier.
+    """
     end = date(int(ddate[:4]), int(ddate[4:6]), int(ddate[6:8]))
     n = int(qtrs)
     if n == 0:
         return None, end.isoformat()
-    months = n * 3
-    year, month = end.year, end.month - months
-    while month <= 0:
-        month += 12
-        year -= 1
-    day = min(end.day, [31, 29 if year % 4 == 0 else 28, 31, 30, 31, 30,
-                        31, 31, 30, 31, 30, 31][month - 1])
-    # a period runs from the day after the previous close
-    start = date(year, month, day)
-    return (start + (date(1, 1, 2) - date(1, 1, 1))).isoformat(), end.isoformat()
+    months = end.year * 12 + end.month - 1 - n * 3 + 1
+    start = date(months // 12, months % 12 + 1, 1)
+    return start.isoformat(), end.isoformat()
 
 
 def harvest(zip_path: Path, ciks: set[str], tags: frozenset[str],
@@ -169,7 +166,9 @@ def harvest(zip_path: Path, ciks: set[str], tags: frozenset[str],
                     unit = "USD/shares"  # DERA states the unit as USD for per-share concepts
                 entry = {"end": end, "val": float(value), "accn": row["adsh"],
                          "form": form, "filed": _iso(filed), "fy": 0, "fp": "FY",
-                         "segments": row.get("segments", "")}
+                         "segments": row.get("segments", ""),
+                         # DERA rounds the true period end to the nearest month end
+                         "end_rounded_to_month": True}
                 if start is not None:
                     entry["start"] = start
                 namespace = ("ifrs-full" if is_ifrs else version.split("/", 1)[0]
@@ -183,6 +182,27 @@ def harvest(zip_path: Path, ciks: set[str], tags: frozenset[str],
 
 def _iso(filed: str) -> str:
     return f"{filed[:4]}-{filed[4:6]}-{filed[6:8]}" if len(filed) == 8 else filed
+
+
+def _repaired(sidecar: dict) -> dict:
+    """Bring entries written by older code to the current contract.
+
+    Every DERA end date is a month end, so every true start is the first day of
+    a month. Older code could start a period on the 29th to 31st of the month
+    before; such a start moves to the first day of the next month. Every entry
+    also states that its end date was rounded to a month end.
+    """
+    for tags in (sidecar.get("facts") or {}).values():
+        for data in tags.values():
+            for entries in (data.get("units") or {}).values():
+                for entry in entries:
+                    start = entry.get("start")
+                    if start and not start.endswith("-01"):
+                        day = date.fromisoformat(start)
+                        months = day.year * 12 + day.month
+                        entry["start"] = date(months // 12, months % 12 + 1, 1).isoformat()
+                    entry["end_rounded_to_month"] = True
+    return sidecar
 
 
 def sidecar_path(cache_dir: Path, cik: str) -> Path:
@@ -200,7 +220,7 @@ def merge_into_sidecars(harvested: dict[str, dict], cache_dir: Path,
         existing = {"facts": {}, "quarters": []}
         if path.exists():
             try:
-                existing = json.loads(path.read_text())
+                existing = _repaired(json.loads(path.read_text()))
             except ValueError:
                 pass
         for namespace, tags in doc["facts"].items():
@@ -218,7 +238,7 @@ def merge_into_sidecars(harvested: dict[str, dict], cache_dir: Path,
                             seen.add(key)
         quarters = set(existing.get("quarters") or ()) | {str(quarter)}
         existing["quarters"] = sorted(quarters)
-        encoded = json.dumps(existing, separators=(",", ":"))
+        encoded = json.dumps(_repaired(existing), separators=(",", ":"))
         before = path.read_text() if path.exists() else None
         if encoded != before:
             path.write_text(encoded)
@@ -231,6 +251,6 @@ def load_sidecar(cache_dir: Path, cik: str) -> dict | None:
     if not path.exists():
         return None
     try:
-        return json.loads(path.read_text())
+        return _repaired(json.loads(path.read_text()))
     except ValueError:
         return None

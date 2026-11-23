@@ -2,9 +2,15 @@
 import os
 
 import pytest
+from types import SimpleNamespace
 from fastapi.testclient import TestClient
 
 from screener import api
+
+
+@pytest.fixture(autouse=True)
+def fresh_quarterly_cache(monkeypatch):
+    monkeypatch.setattr(api, "_quarterly_cache", {})
 
 
 @pytest.fixture
@@ -62,37 +68,28 @@ def test_assumption_detail_failure_returns_strict_row_not_http_500(monkeypatch):
     assert response.status_code == 200
     payload = response.json()
     assert payload["ticker"] == "TEST"
-    assert payload["assumption_mode"]["status"] == "UNAVAILABLE"
-    assert "cached filing bundle is unavailable" in payload["assumption_mode"]["note"]
-
-
-def test_assumption_detail_can_still_request_strict_values(monkeypatch):
-    base = {"ticker": "TEST", "cik": "0000000001", "annual_ratios": {}}
-    monkeypatch.setattr(api, "_dashboard_payload", lambda: {"rows": [base]})
-
-    response = TestClient(api.app).get(
-        "/company/TEST/dashboard?assume_absent_zero=false")
-
-    assert response.status_code == 200
-    payload = response.json()
-    assert payload["ticker"] == base["ticker"]
-    assert payload["latest_quarterly_filing"] is None
+    assert "assumption_mode" not in payload
 
 
 def test_ratio_gap_overlay_uses_zero_or_not_measurable_without_dashes():
-    row = {"annual_ratios": {2025: {"net_margin": 12.5}}}
+    row = {"annual_ratios": {2025: {"net_margin": 12.5, "price": 10.0},
+                             2024: {"pe": 9.0, "current_ratio": 2.0, "price": 9.0},
+                             2016: {}}}
 
-    details = api._fill_assumed_ratio_gaps(row)
+    api._fill_assumed_ratio_gaps(row)
     cell = row["annual_ratios"][2025]
 
     assert cell["net_margin"] == 12.5
     assert cell["revenue"] == 0
-    assert cell["award_pct"] == 0
+    # no share count that year: a zero award percentage would invent a denominator
+    assert "share count" in cell["award_pct_undefined"]
     assert "pe_undefined" in cell
+    # a year with no stored price is unpriced, not "not meaningful"
+    assert "pe_undefined" not in row["annual_ratios"][2016]
     assert "current_ratio_undefined" in cell
+    # a ratio that no year carries stays blank rather than N/M
+    assert "pe3_undefined" not in cell
     assert not any(value is None for value in cell.values())
-    assert any(item["field"] == "revenue" and item["fiscal_year"] == 2025
-               for item in details)
 
 
 def test_latest_quarterly_filing_uses_newest_10q_or_6k(monkeypatch):
@@ -124,7 +121,10 @@ def test_company_detail_includes_latest_quarterly_filing(monkeypatch):
         "url": "https://www.sec.gov/Archives/edgar/data/1/testq-index.htm",
     })
 
-    response = TestClient(api.app).get("/company/TEST/dashboard?assume_absent_zero=false")
+    monkeypatch.setattr(api.evidence, "EvidenceLoader", lambda conn, edgar: SimpleNamespace(
+        load=lambda cik, ticker: (_ for _ in ()).throw(RuntimeError("no cache"))))
+
+    response = TestClient(api.app).get("/company/TEST/dashboard")
 
     assert response.status_code == 200
     assert response.json()["latest_quarterly_filing"]["form"] == "10-Q"

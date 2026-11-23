@@ -17,7 +17,7 @@ from .sources import cover, insiders
 
 # Bump when normalisation changes meaning; snapshots below this are recomputed
 # from stored raw facts, with no refetching.
-ENGINE_VERSION = 183  # map EDINET shares, parent equity, debt, CapEx, dividends per share
+ENGINE_VERSION = 190  # dividends as reported per year; debt from the company's own totals first
 
 DEFAULT_DB = Path.home() / ".cache" / "graham-screener" / "screener.db"
 _WRITE_ATTEMPTS = 5   # a recompute must not fail because the site was being read
@@ -133,6 +133,14 @@ CREATE TABLE IF NOT EXISTS price_history (
     series     TEXT NOT NULL   -- [[iso date, close], ...] oldest first
 );
 
+-- The split basis of each stored series: the splits its closes are adjusted for,
+-- and those the filing-derived per-share history does not yet reflect. No row
+-- means the series was stored before its basis was recorded.
+CREATE TABLE IF NOT EXISTS price_basis (
+    cik    TEXT PRIMARY KEY,
+    record TEXT NOT NULL   -- {"applied": [[day, factor]], "pending": [...]}
+);
+
 -- 8-K item codes: the events the filing index itself proves happened. The
 -- document is never read, so only codes whose meaning is fixed by the form are
 -- kept — an item number is evidence, a summary of the filing would be a guess.
@@ -159,6 +167,7 @@ CREATE TABLE IF NOT EXISTS insider_holding (
     accn            TEXT,            -- its accession or EDINET document ID
     form            TEXT,
     last_filed      TEXT,            -- the person's latest filing of any kind
+    mixed_classes   INTEGER,         -- 1 when the shares add several share classes
     PRIMARY KEY (cik, person)
 );
 
@@ -218,7 +227,7 @@ CREATE TABLE IF NOT EXISTS sync_state (
 
 REQUIRED_TABLES = frozenset({"company", "snapshot", "sync_state", "tracked", "portfolio",
                              "portfolio_trade", "portfolio_asset", "portfolio_cash",
-                             "price_history", "fx_history", "filing_event", "insider_holding",
+                             "price_history", "price_basis", "fx_history", "filing_event", "insider_holding",
                              "security_cover", "snapshot_dirty", "pending_filing"})
 
 
@@ -237,7 +246,21 @@ def connect(path: str | Path = DEFAULT_DB) -> sqlite3.Connection:
     have = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     if not REQUIRED_TABLES <= have:
         conn.executescript(SCHEMA)
+    _add_missing_columns(conn)
     return conn
+
+
+# Columns added to existing tables after their first release. The check is a
+# read; only a database that lacks one takes the write lock to add it.
+_LATER_COLUMNS = (("insider_holding", "mixed_classes", "INTEGER"),)
+
+
+def _add_missing_columns(conn) -> None:
+    for table, column, kind in _LATER_COLUMNS:
+        have = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+        if column not in have:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
+            conn.commit()
 
 
 def migrate(conn) -> None:
@@ -324,12 +347,24 @@ def _put_snapshot(conn, cik: str, status: str, data: dict | None) -> None:
             status = "ok"
         else:
             existing = conn.execute(
-                "SELECT status, data FROM snapshot WHERE cik = ?", (cik,)).fetchone()
+                "SELECT status, data, engine_version FROM snapshot WHERE cik = ?",
+                (cik,)).fetchone()
             if existing and existing["status"] == "ok" and existing["data"]:
+                # Nothing current can be computed until SEC completes the facts.
+                # The old figures stay, marked current so routine derives stop
+                # retrying them, and the pending note names the engine behind them.
                 preserved = json.loads(existing["data"])
+                computed = preserved.get("computed_by_engine") or existing["engine_version"]
+                if computed < ENGINE_VERSION:
+                    preserved["computed_by_engine"] = computed
+                    pending = {**pending, "note": (
+                        f"{pending.get('note') or 'SEC structured facts pending'} "
+                        f"These figures were computed by engine version {computed} and "
+                        "cannot be recomputed until SEC completes the facts.")}
                 preserved["data_pending"] = pending
-                conn.execute("UPDATE snapshot SET data = ? WHERE cik = ?",
-                             (json.dumps(preserved), cik))
+                conn.execute("UPDATE snapshot SET data = ?, engine_version = ? WHERE cik = ?",
+                             (json.dumps(preserved), ENGINE_VERSION, cik))
+                conn.execute("DELETE FROM snapshot_dirty WHERE cik = ?", (cik,))
                 return
     else:
         conn.execute("DELETE FROM pending_filing WHERE cik = ?", (cik,))
@@ -416,7 +451,7 @@ def set_state(conn, key: str, value: str) -> None:
 def dashboard_rows(conn) -> list[dict]:
     rows = conn.execute(
         """SELECT c.cik, c.ticker, c.name, c.industry, c.sector, c.exchange, c.filer_size,
-                  c.first_filed, c.events_from, c.last_filing, c.incorporation, c.listed,
+                  c.first_filed, c.last_filing, c.incorporation, c.listed,
                   s.data
            FROM snapshot s JOIN company c USING (cik)
            WHERE s.status = 'ok' AND s.data IS NOT NULL
@@ -428,7 +463,6 @@ def dashboard_rows(conn) -> list[dict]:
              -- was priced at a P/E of 8.06 on Oaktree's numbers.
              AND NOT """ + _PREFERRED_TICKER + """"""
     ).fetchall()
-    events = events_by_cik(conn)
     holdings = insider_holdings_by_cik(conn)
     out = []
     for r in rows:
@@ -437,10 +471,7 @@ def dashboard_rows(conn) -> list[dict]:
         d.update(name=r["name"], industry=r["industry"], sector=r["sector"],
                  exchange=r["exchange"], filer_size=r["filer_size"],
                  first_filed=r["first_filed"], last_filing=r["last_filing"],
-                 incorporation=r["incorporation"], listed=r["listed"],
-                 # what the filing index proved, and how far back it could see:
-                 # a company with no events and no scan are different answers
-                 filing_events=events.get(r["cik"], []), events_from=r["events_from"])
+                 incorporation=r["incorporation"], listed=r["listed"])
         d["management_holdings"] = insiders.summary(holdings.get(r["cik"], []), d.get("shares"))
         out.append(d)
     return out
@@ -517,6 +548,21 @@ def resolve_ticker_conflicts(conn, mapping: dict[str, tuple[str, str]]) -> int:
     return max(freed, 0)
 
 
+def resolve_external_listings(conn, exchange: str, tickers: set[str]) -> int:
+    """Clear the listing of imported companies the exchange no longer lists.
+
+    SEC's map settles US listings in `resolve_ticker_conflicts`; an imported
+    listing is settled by its own exchange's current list. An empty list is a
+    failed read, not every company delisting at once, so it changes nothing."""
+    if not tickers:
+        return 0
+    gone = [(r["cik"],) for r in conn.execute(
+        "SELECT cik, ticker FROM company WHERE listed = 'external' AND exchange = ?",
+        (exchange,)) if r["ticker"] not in tickers]
+    conn.executemany("UPDATE company SET listed = NULL WHERE cik = ?", gone)
+    return len(gone)
+
+
 def dashboard_ciks(conn) -> list[str]:
     """Just the identities behind the dashboard — for jobs that fetch per company
     and have no use for the snapshots themselves."""
@@ -541,19 +587,6 @@ def set_incorporation(conn, cik: str, code: str | None, description: str | None)
                  (f"{code}|{description or code}", cik))
 
 
-def set_events(conn, cik: str, events: list[dict], scanned_from: str | None) -> None:
-    """Replace this company's event record wholesale.
-
-    A rescan reads one index that is itself the whole truth about the window it
-    covers, so merging would keep events an amended index no longer shows — and
-    would leave `events_from` describing a scan that no longer explains the rows.
-    """
-    conn.execute("DELETE FROM filing_event WHERE cik = ?", (cik,))
-    conn.executemany(
-        "INSERT OR IGNORE INTO filing_event (cik, filed, item, accn) VALUES (?, ?, ?, ?)",
-        [(cik, e["filed"], e["item"], e["accn"]) for e in events],
-    )
-    conn.execute("UPDATE company SET events_from = ? WHERE cik = ?", (scanned_from, cik))
 
 
 def set_insider_holdings(conn, source: str, people: list[dict]) -> None:
@@ -562,27 +595,20 @@ def set_insider_holdings(conn, source: str, people: list[dict]) -> None:
     conn.execute("DELETE FROM insider_holding WHERE source = ?", (source,))
     conn.executemany(
         """INSERT OR REPLACE INTO insider_holding (cik, source, person, name, title, shares,
-               indirect_shares, filed, accn, form, last_filed)
+               indirect_shares, filed, accn, form, last_filed, mixed_classes)
            VALUES (:cik, :source, :person, :name, :title, :shares, :indirect_shares,
-                   :filed, :accn, :form, :last_filed)""", people)
+                   :filed, :accn, :form, :last_filed, :mixed_classes)""",
+        [{**p, "mixed_classes": int(bool(p.get("mixed_classes")))} for p in people])
 
 
 def insider_holdings_by_cik(conn) -> dict[str, list[dict]]:
     out: dict[str, list[dict]] = {}
     for r in conn.execute("SELECT * FROM insider_holding ORDER BY cik"):
-        out.setdefault(r["cik"], []).append(dict(r))
-    return out
-
-
-def events_by_cik(conn) -> dict[str, list[dict]]:
-    """Every stored event, grouped — one query for the whole export."""
-    out: dict[str, list[dict]] = {}
-    for r in conn.execute(
-        "SELECT cik, filed, item, accn FROM filing_event ORDER BY cik, filed"
-    ):
         out.setdefault(r["cik"], []).append(
-            {"filed": r["filed"], "item": r["item"], "accn": r["accn"]})
+            {**dict(r), "mixed_classes": bool(r["mixed_classes"])})
     return out
+
+
 
 
 def set_metadata(conn, cik: str, sic, industry, exchange, filer_size, ticker=None, name=None,
@@ -853,6 +879,19 @@ def set_price_history(conn, cik: str, closes) -> None:
     )
 
 
+def set_price_basis(conn, cik: str, record: dict) -> None:
+    conn.execute(
+        "INSERT INTO price_basis (cik, record) VALUES (?, ?) "
+        "ON CONFLICT(cik) DO UPDATE SET record = excluded.record",
+        (cik, json.dumps(record)),
+    )
+
+
+def price_basis(conn, cik: str) -> dict | None:
+    row = conn.execute("SELECT record FROM price_basis WHERE cik = ?", (cik,)).fetchone()
+    return json.loads(row["record"]) if row else None
+
+
 def price_history(conn, cik: str) -> list[tuple[date, float]]:
     row = conn.execute("SELECT series FROM price_history WHERE cik = ?", (cik,)).fetchone()
     if row is None:
@@ -933,9 +972,6 @@ def stats(conn) -> dict:
         "last_daily_index": get_state(conn, "last_daily_index"),
         "price_histories": q("SELECT COUNT(*) FROM price_history"),
         "fx_histories": q("SELECT COUNT(*) FROM fx_history"),
-        "companies_scanned_for_events": q(
-            "SELECT COUNT(*) FROM company WHERE events_from IS NOT NULL"),
-        "filing_events": q("SELECT COUNT(*) FROM filing_event"),
         "insider_holdings": q("SELECT COUNT(*) FROM insider_holding"),
         "engine_version": ENGINE_VERSION,
         # freshness for the UI: when filings were last fetched, when the newest

@@ -2,13 +2,15 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import Detail from "./Detail.jsx";
 import LoadBar from "./LoadBar.jsx";
 import MultiSelect from "./MultiSelect.jsx";
+import RangeSlider from "./RangeSlider.jsx";
 import EarningsEvidence, { epsEvidence } from "./EarningsEvidence.jsx";
 import { fetchJson, send } from "./api.js";
-import { below, spell } from "./format.js";
-import { hasActiveFilters, loadView, saveView, takeOverScrollRestoration, unfilteredView } from "./view.js";
-import { TOTAL_CRITERIA, byN, indexValuation, pe3,
+import { below, currencySymbol } from "./format.js";
+import { hasActiveFilters, inRange, loadView, saveView, takeOverScrollRestoration, unfilteredView } from "./view.js";
+import { indexValuation, pe3, tablePe,
          returnQualityPercentiles, valuationPrice } from "./screen.js";
-import { compareRows, normalizeSort, updateSort } from "./sort.js";
+import { compareRows, normalizeSort, tableSort, updateSort } from "./sort.js";
+import { profileMeta } from "./profile.js";
 import { payloadWarnings } from "./warnings.js";
 import Portfolio from "./Portfolio.jsx";
 import TradeModal from "./TradeModal.jsx";
@@ -35,28 +37,48 @@ function matcher(query) {
 // These columns sort best-first by negating their value, so ascending order puts the
 // largest at the top. The arrow must describe what the reader sees, not the sign.
 const DESCENDING_BY_DEFAULT = new Set([
-  "n_pass", "mcap", "ni", "trend", "offhigh", "eps10",
-  "returns",
+  "mcap", "offhigh", "eps10", "returns", "dividend",
 ]);
-const EPS_POSITIVE_FLOORS = [5, 6, 7, 9, 10];
-const PE_MAXIMUMS = [10, 15, 20, 25, 30];
-const LENSES = ["BOTH", "ENTERPRISING", "DEFENSIVE"];
-const FITS = ["ALL", "ALIGNED", "EVIDENCE_INCOMPLETE", "BLOCKED"];
-const PROFILE_NAMES = {
-  OPERATING: "Operating businesses", UTILITY: "Public utilities",
-  FINANCIAL: "Financials & real estate", SPECIAL: "Special structures",
-  REVIEW: "Manual review",
-};
-function enterprisingGap(row) {
-  const screen = row.alignment?.enterprising;
-  if (!screen || row.profile !== "OPERATING") return "OUT_OF_SCOPE";
-  if (screen.unknown > 0 || screen.verdict === "EVIDENCE_INCOMPLETE") return "INCOMPLETE";
-  const gaps = (screen.total ?? 0) - (screen.passed ?? 0);
-  if (gaps === 0) return "ALL_PASS";
-  if (gaps === 1) return "ONE_GAP";
-  if (gaps === 2) return "TWO_GAPS";
-  return "THREE_PLUS";
+const PAGES = { "#portfolio": "portfolio", "#tracked": "tracked" };
+const pageFromHash = () => PAGES[window.location.hash] ?? "screener";
+
+// Quote-currency amounts in USD, so one range or sort compares US and Japanese
+// companies alike. The row's explicit USD rate converts a non-USD quote; without
+// one the amount stays unknown.
+function toUsd(row, mcap) {
+  if (mcap == null) return null;
+  const quote = row.quote_currency ?? row.currency ?? "USD";
+  if (quote === "USD") return mcap;
+  return row.fx?.base === "USD" && row.fx.counter === quote && row.fx.rate > 0
+    ? mcap / row.fx.rate : null;
 }
+
+// null means "no value" — never a number. Returning Infinity here would park
+// those rows at the top as soon as the sort flipped to descending.
+function sortValue(r, key) {
+  if (key === "ticker") return r.ticker ?? "";
+  if (key === "sector") return r.sector ?? null;
+  if (key === "name") return r.name ?? "";
+  if (key === "pe") return tablePe(r);
+  if (key === "pe3") return r.pe3 ?? null;
+  if (key === "dividend") return r.dividendYield == null ? null : -r.dividendYield;
+  // the interesting end is the most beaten-down, so sort those to the top
+  if (key === "offhigh")
+    return r.price_stats?.pct_below_52w_high == null
+      ? null : -r.price_stats.pct_below_52w_high;
+  if (key === "price") return r.priceUsd;
+  if (key === "mcap") return r.mcapUsd == null ? null : -r.mcapUsd;
+  // sorted by the visible positive-year count; negative puts the most first
+  if (key === "eps10") return r.eps10 ? -r.eps10.positive : null;
+  if (key === "returns")
+    return r.returnQuality.score == null ? null : -r.returnQuality.score;
+  return 0;
+}
+
+const PE_STOPS = Array.from({ length: 51 }, (_, i) => i);   // 0..50; the right end is 50+
+// $B, roughly logarithmic so micro caps and mega caps both get room
+const CAP_STOPS = [0, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 25, 50, 100, 250, 500, 1000];
+const fmtCapStop = (b) => (b === 0 ? "$0" : b < 1 ? `$${Math.round(b * 1000)}M` : b >= 1000 ? `$${b / 1000}T` : `$${b}B`);
 
 function Th({ id, sort, onSort, children, className = "" }) {
   const priority = sort.findIndex((item) => item.key === id);
@@ -85,50 +107,38 @@ const TABLE_SORT_KEYS = new Set([
   "ticker", "name", "sector", "eps10", "returns", "mcap", "price", "offhigh",
   "pe", "pe3", "dividend",
 ]);
-const initialSort = normalizeSort(normalizeSort(saved.sort)
-  .map((item) => ["grade", "ptbv", "fit"].includes(item.key) ? { key: "n_pass", dir: 1 } : item)
-  .filter((item) => TABLE_SORT_KEYS.has(item.key)));
+const initialSort = tableSort(saved.sort, TABLE_SORT_KEYS);
 
 export default function App() {
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
   const [q, setQ] = useState(saved.q);
-  const [lens, setLens] = useState(saved.lens);
-  const [fit, setFit] = useState(saved.fit);
-  const [gaps, setGaps] = useState(saved.gaps);
   const [sort, setSort] = useState(() => normalizeSort(initialSort));
   const [visibleCount, setVisibleCount] = useState(300);
   const loadMoreRef = useRef(null);
   const [sectors_, setSectors] = useState(new Set(saved.sectors));
-  const [profiles, setProfiles] = useState(new Set(saved.profiles));
   const [idxSel, setIdxSel] = useState(new Set(saved.indexes));
   const [venues, setVenues] = useState(new Set(saved.venues));
-  const [minCap, setMinCap] = useState(saved.minCap);   // micro caps are mostly noise here
-  // criteria satisfied, 0 = no floor; a floor saved when the screen had more
-  // criteria would now match nothing, so it is clamped to what exists today
-  const [minMet, setMinMet] = useState(Math.min(saved.minMet, TOTAL_CRITERIA));
-  const [minPositiveEps, setMinPositiveEps] = useState(saved.minPositiveEps);
-  const [maxPe, setMaxPe] = useState(saved.maxPe);       // 0 = no ceiling
-  const [maxPe3, setMaxPe3] = useState(saved.maxPe3);    // 0 = no ceiling
+  const [peMin, setPeMin] = useState(saved.peMin);
+  const [peMax, setPeMax] = useState(saved.peMax);
+  const [capMin, setCapMin] = useState(saved.capMin);
+  const [capMax, setCapMax] = useState(saved.capMax);
   const [selected, setSelected] = useState(null);
   const [tracked, setTracked] = useState(new Set());
   const [trackingError, setTrackingError] = useState(null);
-  const [trackedOnly, setTrackedOnly] = useState(saved.trackedOnly);
-  const [hideNA, setHideNA] = useState(saved.hideNA);
-  const [hideNoApply, setHideNoApply] = useState(saved.hideNoApply);
-  const [belowNcav, setBelowNcav] = useState(saved.belowNcav);
-  const [page, setPage] = useState(() => window.location.hash === "#portfolio" ? "portfolio" : "screener");
+  const [page, setPage] = useState(pageFromHash);
   const [portfolioData, setPortfolioData] = useState(null);
   const [portfolioError, setPortfolioError] = useState(null);
   const [portfolioLoading, setPortfolioLoading] = useState(true);
   const [portfolioQ, setPortfolioQ] = useState("");
+  const [trackedQ, setTrackedQ] = useState("");
   const [tradeTarget, setTradeTarget] = useState(null);
 
   const load = useCallback(() => {
     // cache-bust so a finished sync shows immediately rather than the stale payload
     fetch(`/dashboard.json?t=${Date.now()}`)
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
-      .then(setData)
+      .then((next) => { setData(next); setError(null); })
       .catch((e) => setError(e.message));
   }, []);
 
@@ -150,20 +160,17 @@ export default function App() {
   }, [loadPortfolio, page]);
 
   useEffect(() => {
-    const changed = () => setPage(window.location.hash === "#portfolio" ? "portfolio" : "screener");
+    const changed = () => setPage(pageFromHash());
     window.addEventListener("hashchange", changed);
     return () => window.removeEventListener("hashchange", changed);
   }, []);
 
   useEffect(() => {
     saveView({
-      q, lens, fit, gaps, sectors: [...sectors_], profiles: [...profiles], venues: [...venues],
-      indexes: [...idxSel],
-      minCap, minMet, minPositiveEps, maxPe, maxPe3,
-      hideNA, hideNoApply, belowNcav, trackedOnly, sort,
+      q, sectors: [...sectors_], venues: [...venues], indexes: [...idxSel],
+      peMin, peMax, capMin, capMax, sort,
     });
-  }, [q, lens, fit, gaps, sectors_, profiles, venues, idxSel, minCap, minMet,
-    minPositiveEps, maxPe, maxPe3, hideNA, hideNoApply, belowNcav, trackedOnly, sort]);
+  }, [q, sectors_, venues, idxSel, peMin, peMax, capMin, capMax, sort]);
 
   useEffect(() => {
     const onScroll = () => saveView({ scroll: window.scrollY });
@@ -219,28 +226,19 @@ export default function App() {
   };
 
   const navigate = (next) => {
-    window.location.hash = next === "portfolio" ? "portfolio" : "";
+    window.location.hash = next === "screener" ? "" : next;
     setPage(next);
   };
 
   const clearFilters = () => {
     const empty = unfilteredView();
-    setLens(empty.lens);
-    setFit(empty.fit);
-    setGaps(empty.gaps);
-    setProfiles(new Set(empty.profiles));
     setSectors(new Set(empty.sectors));
     setVenues(new Set(empty.venues));
     setIdxSel(new Set(empty.indexes));
-    setMinCap(empty.minCap);
-    setMinMet(empty.minMet);
-    setMinPositiveEps(empty.minPositiveEps);
-    setMaxPe(empty.maxPe);
-    setMaxPe3(empty.maxPe3);
-    setTrackedOnly(empty.trackedOnly);
-    setHideNA(empty.hideNA);
-    setHideNoApply(empty.hideNoApply);
-    setBelowNcav(empty.belowNcav);
+    setPeMin(empty.peMin);
+    setPeMax(empty.peMax);
+    setCapMin(empty.capMin);
+    setCapMax(empty.capMax);
   };
 
   const deleteTrade = async (trade) => {
@@ -269,28 +267,19 @@ export default function App() {
     const returnQualities = returnQualityPercentiles(data.rows);
     return data.rows.map((r, index) => {
       const financialPrice = valuationPrice(r);
+      const mcap = r.price && r.shares ? r.price * r.shares : null;
       return {
         ...r,
-        mcap: r.price && r.shares ? r.price * r.shares : null,
+        mcap,
+        mcapUsd: toUsd(r, mcap),
+        priceUsd: toUsd(r, r.price ?? null),
         eps10: epsEvidence(r.annual_eps),
-        // any criterion we could not decide either way leaves the verdict incomplete
-        unjudged: r.criteria.some((c) => c.status !== "PASS" && c.status !== "FAIL"),
-        // criteria 2 and 3 cannot be asked of a filer with no classified balance
-        // sheet — unlike a missing figure, no later filing will ever supply it
-        inapplicable: r.criteria.some((c) => c.status === "NOT_APPLICABLE"),
         netNet: r.ncavps != null && financialPrice != null
           && r.ncavps > 0 && financialPrice <= r.ncavps,
-        // only while net current assets are positive: a negative denominator
-        // would turn the cheapest-looking ratio into the most expensive company
-        pncav: r.ncavps != null && financialPrice != null && r.ncavps > 0
-          ? financialPrice / r.ncavps : null,
         idx: r.index_memberships ?? [],
         pe3: pe3(r),
         returnQuality: returnQualities[index],
         dividendYield: dividendYield(r),
-        // This is the explicitly labelled total-capex floor return, not a
-        // definitive Buffett owner-earnings return.
-        roic: r.owner_earnings?.all_capex_return ?? null,
         profile: r.graham_profile ?? "REVIEW",
         warnings: payloadWarnings(r),
         // searched fields, flattened once: identity, industry, venue, and country
@@ -308,106 +297,52 @@ export default function App() {
   const view = useMemo(() => {
     const match = matcher(q);
     let out = rows;
-    if (profiles.size) out = out.filter((r) => profiles.has(r.profile));
-    if (lens !== "BOTH") {
-      const key = lens.toLowerCase();
-      // Selecting one lens also hides companies to which that historical method
-      // does not apply; their valuation evidence remains available under Both.
-      out = out.filter((r) => r.alignment?.[key]?.verdict !== "OUT_OF_SCOPE");
-    }
-    if (fit !== "ALL") {
-      const key = lens === "BOTH" ? null : lens.toLowerCase();
-      out = out.filter((r) => key
-        ? r.alignment?.[key]?.verdict === fit
-        : [r.alignment?.enterprising?.verdict, r.alignment?.defensive?.verdict].includes(fit));
-    }
-    // Gaps are meaningful only for Chapter 15's industrial direct tests.
-    if (lens === "ENTERPRISING" && gaps !== "ALL")
-      out = out.filter((r) => enterprisingGap(r) === gaps);
     if (sectors_.size) out = out.filter((r) => sectors_.has(r.sector ?? "Unclassified"));
     if (venues.size) out = out.filter((r) => venues.has(r.exchange));
     if (idxSel.size)
       out = out.filter((r) =>
         r.idx.some((m) => idxSel.has(m)) || (idxSel.has("Outside") && r.idx.length === 0));
-    // a company with no price or no share count cannot be sized, so a floor excludes it
-    if (minCap) out = out.filter((r) => (r.mcap ?? 0) >= minCap);
-    if (trackedOnly) out = out.filter((r) => tracked.has(r.cik));
-    if (minMet) out = out.filter((r) => r.n_pass >= minMet);
-    // Uses the same completed FY(L-9)..FY(L) evidence window shown in the table.
-    // Missing years stay missing; they are never silently filled with zero.
-    if (minPositiveEps) out = out.filter((r) => r.eps10?.positive >= minPositiveEps);
-    // A maximum multiple is meaningful only for positive earnings. Missing or
-    // non-positive multiples stay missing; they never sneak under the ceiling.
-    if (maxPe) out = out.filter((r) => {
-      const value = byN(r, 1).value;
-      return value != null && value > 0 && value <= maxPe;
+    // Market cap is compared in USD; a company that cannot be sized in USD is
+    // excluded by any bound. A P/E bound is meaningful only for positive
+    // earnings, so missing or non-positive multiples never fall inside it.
+    out = out.filter((r) => inRange(r.mcapUsd == null ? null : r.mcapUsd / 1e9, capMin, capMax));
+    if (peMin != null || peMax != null) out = out.filter((r) => {
+      const value = tablePe(r);
+      return value != null && value > 0 && inRange(value, peMin, peMax);
     });
-    if (maxPe3) out = out.filter((r) => r.pe3 != null && r.pe3 > 0 && r.pe3 <= maxPe3);
-    if (hideNoApply) out = out.filter((r) => !r.inapplicable);
-    if (hideNA) out = out.filter((r) => !r.unjudged);
-    if (belowNcav) out = out.filter((r) => r.netNet);
     if (match) out = match(out);
-    // null means "no value" — never a number. Returning Infinity here would park
-    // those rows at the top as soon as the sort flipped to descending.
-    const val = (r, key) => {
-      // Graham fit displays Enterprising and Defensive points together, so its
-      // sort follows that visible combined score rather than verdict labels.
-      if (key === "ticker") return r.ticker ?? "";
-      if (key === "sector") return r.sector ?? null;
-      if (key === "name") return r.name ?? "";
-      if (key === "n_pass") return -r.n_pass;
-      if (key === "pe") return byN(r, 1).value ?? null;
-      if (key === "pe3") return r.pe3 ?? null;
-      if (key === "dividend") return r.dividendYield == null ? null : -r.dividendYield;
-      // the interesting end is the most beaten-down, so sort those to the top
-      if (key === "offhigh")
-        return r.price_stats?.pct_below_52w_high == null
-          ? null : -r.price_stats.pct_below_52w_high;
-      if (key === "price") return r.price ?? null;
-      if (key === "mcap") return r.mcap == null ? null : -r.mcap;
-      if (key === "eps10") {
-        // The column is sorted by the visible positive-year count, not by its
-        // separate Graham growth calculation.  A negative value puts the most
-        // positive years first on the initial descending-style sort.
-        return r.eps10 ? -r.eps10.positive : null;
-      }
-      if (key === "returns")
-        return r.returnQuality.score == null ? null : -r.returnQuality.score;
-      return 0;
-    };
-    return out.sort((a, b) => compareRows(a, b, sort, val));
-  }, [rows, q, lens, fit, gaps, sort, sectors_, profiles, venues, idxSel, minCap,
-    minMet, minPositiveEps, maxPe, maxPe3, hideNA, hideNoApply, belowNcav,
-    trackedOnly, tracked]);
+    return out.sort((a, b) => compareRows(a, b, sort, sortValue));
+  }, [rows, q, sort, sectors_, venues, idxSel, peMin, peMax, capMin, capMax]);
+
+  // The Tracked tab lists every tracked company, whatever the Research filters;
+  // only its own search narrows it.
+  const trackedAll = useMemo(() => rows.filter((r) => tracked.has(r.cik)), [rows, tracked]);
+  const trackedView = useMemo(() => {
+    const match = matcher(trackedQ);
+    return (match ? match(trackedAll) : [...trackedAll])
+      .sort((a, b) => compareRows(a, b, sort, sortValue));
+  }, [trackedAll, trackedQ, sort]);
+  const shown = page === "tracked" ? trackedView : view;
 
   // Keep the initial DOM small, then append another page when the reader reaches
   // the end. Filtering/sorting starts a fresh window; the sentinel below handles
   // the rest without requiring a second click.
   useEffect(() => {
     setVisibleCount(300);
-  }, [q, lens, fit, gaps, sort, sectors_, profiles, venues, idxSel, minCap, minMet,
-    minPositiveEps, maxPe, maxPe3, hideNA, hideNoApply, belowNcav, trackedOnly, tracked]);
+  }, [page, q, trackedQ, sort, sectors_, venues, idxSel, peMin, peMax, capMin, capMax,
+    // starring a row on Research must not collapse the rows already loaded
+    page === "tracked" ? tracked : null]);
   useEffect(() => {
     const node = loadMoreRef.current;
-    if (!node || visibleCount >= view.length || typeof IntersectionObserver === "undefined") return undefined;
+    if (!node || visibleCount >= shown.length || typeof IntersectionObserver === "undefined") return undefined;
     const observer = new IntersectionObserver((entries) => {
       if (entries.some((entry) => entry.isIntersecting))
-        setVisibleCount((count) => Math.min(count + 300, view.length));
+        setVisibleCount((count) => Math.min(count + 300, shown.length));
     }, { rootMargin: "600px" });
     observer.observe(node);
     return () => observer.disconnect();
-  }, [visibleCount, view.length]);
+  }, [visibleCount, shown.length]);
 
-  // Counted over the rows on screen, not over all 5,893: with the app's own
-  // defaults the "below NCAV" chip read 132 beside a table holding one of them,
-  // and "judged on all 6" read 4,393 against 896. A count that describes a
-  // universe the reader cannot see is not a count of anything they can act on.
-  const positiveEpsCounts = useMemo(() => Object.fromEntries(
-    EPS_POSITIVE_FLOORS.map((floor) => [floor, view.filter((r) => r.eps10?.positive >= floor).length])
-  ), [view]);
-  const naCount = useMemo(() => view.filter((r) => r.unjudged).length, [view]);
-  const netNetCount = useMemo(() => view.filter((r) => r.netNet).length, [view]);
-  const noApplyCount = useMemo(() => view.filter((r) => r.inapplicable).length, [view]);
   const portfolioMatches = useMemo(() => [
     ...(portfolioData?.positions ?? []),
     ...(portfolioData?.assets?.bonds ?? []),
@@ -416,14 +351,6 @@ export default function App() {
     ? matchesPortfolio(holding, portfolioQ)
     : matchesPortfolioAsset(holding, portfolioQ)).length, [portfolioData, portfolioQ]);
 
-  const metCounts = useMemo(() => {
-    const c = {};
-    view.forEach((r) => {
-      for (let n = 1; n <= r.n_pass; n++) c[n] = (c[n] ?? 0) + 1;
-    });
-    return c;
-  }, [view]);
-
   const sectorCounts = useMemo(() => {
     const c = {};
     rows.forEach((r) => {
@@ -431,11 +358,6 @@ export default function App() {
       c[k] = (c[k] ?? 0) + 1;
     });
     return Object.entries(c).sort((a, b) => b[1] - a[1]);
-  }, [rows]);
-  const profileCounts = useMemo(() => {
-    const c = {};
-    rows.forEach((r) => (c[r.profile] = (c[r.profile] ?? 0) + 1));
-    return Object.entries(c).sort((a, b) => a[0].localeCompare(b[0]));
   }, [rows]);
   const exchanges = useMemo(() => {
     const c = {};
@@ -459,13 +381,12 @@ export default function App() {
     return match ? match(rows).length : 0;
   }, [rows, q]);
   const activeFilters = hasActiveFilters({
-    lens, fit, gaps, profiles, sectors: sectors_, venues, indexes: idxSel,
-    minCap, minMet, minPositiveEps, maxPe, maxPe3,
-    trackedOnly, hideNA, hideNoApply, belowNcav,
+    sectors: sectors_, venues, indexes: idxSel, peMin, peMax, capMin, capMax,
   });
 
 
-  if (error)
+  // a failed refresh must not hide a universe that is already loaded
+  if (error && !data)
     return (
       <div className="app">
         <LoadBar onFinished={load} />
@@ -485,7 +406,8 @@ export default function App() {
     <div className="app">
       <AppHeader page={page} onNavigate={navigate} rows={rows} data={data}
                  portfolioData={portfolioData} portfolioQ={portfolioQ}
-                 setPortfolioQ={setPortfolioQ} portfolioMatches={portfolioMatches} />
+                 setPortfolioQ={setPortfolioQ} portfolioMatches={portfolioMatches}
+                 trackedCount={tracked.size} />
       <LoadBar onFinished={() => { load(); loadPortfolio(); }} shown={rows.length} />
       <Portfolio data={portfolioData} loading={portfolioLoading} error={portfolioError}
                  query={portfolioQ}
@@ -503,10 +425,12 @@ export default function App() {
   return (
     <div className="app">
       <AppHeader page={page} onNavigate={navigate} rows={rows} data={data}
-                 portfolioData={portfolioData} q={q} setQ={setQ} matches={view.length} />
+                 portfolioData={portfolioData} q={page === "tracked" ? trackedQ : q}
+                 setQ={page === "tracked" ? setTrackedQ : setQ} matches={shown.length}
+                 trackedCount={tracked.size} />
       <LoadBar onFinished={load} shown={rows.length} />
 
-      <section className="index-valuation" aria-labelledby="sp500-valuation-title">
+      {page === "screener" && <section className="index-valuation" aria-labelledby="sp500-valuation-title">
         <div className="index-valuation-intro">
           <span className="index-valuation-kicker">Market reference</span>
           <h2 id="sp500-valuation-title">S&amp;P 500 valuation</h2>
@@ -528,101 +452,30 @@ export default function App() {
         <p className="index-valuation-note">
           Missing and non-positive multiples are excluded from each median, never counted as zero.
         </p>
-      </section>
+      </section>}
 
+      {error && <div className="msg err">Refresh failed: {error}. The previously loaded data is still shown.</div>}
       {trackingError && <div className="msg err">{trackingError}</div>}
 
-      <div className="filters graham-controls">
-        <select className="mincap lens" value={lens} onChange={(e) => setLens(e.target.value)}
-                title="Choose which Graham framework to use for the alignment view and ranking.">
-          <option value="BOTH">Graham lens: Both</option>
-          <option value="ENTERPRISING">Graham lens: Enterprising</option>
-          <option value="DEFENSIVE">Graham lens: Defensive</option>
-        </select>
-        {lens === "ENTERPRISING" && <select className="mincap lens" value={gaps} onChange={(e) => setGaps(e.target.value)}
-          title="A research filter for operating companies only. It counts measured gaps in the six direct Enterprising tests.">
-          <option value="ALL">Any Enterprising gaps</option>
-          <option value="ALL_PASS">All 6 direct tests</option>
-          <option value="ONE_GAP">One measured gap</option>
-          <option value="TWO_GAPS">Two measured gaps</option>
-          <option value="INCOMPLETE">Incomplete evidence</option>
-        </select>}
-        <select className="mincap lens" value={fit} onChange={(e) => setFit(e.target.value)}
-                title="Filter by the selected framework's alignment status. Under Both, a company is kept if either framework has that status.">
-          <option value="ALL">Any alignment evidence</option>
-          <option value="ALIGNED">Aligned only</option>
-          <option value="EVIDENCE_INCOMPLETE">Evidence incomplete</option>
-          <option value="BLOCKED">Blocked by a measured test</option>
-        </select>
-        <MultiSelect label="Applicability" options={profileCounts} selected={profiles} onChange={setProfiles}
-          formatName={(profile) => PROFILE_NAMES[profile] ?? profile}
-          renderOption={(profile) => PROFILE_NAMES[profile] ?? profile} />
+      {page === "screener" ? <div className="filters graham-controls">
         <MultiSelect label="Sector" options={sectorCounts} selected={sectors_} onChange={setSectors} />
         <MultiSelect label="Exchange" options={exchanges} selected={venues} onChange={setVenues} />
         <MultiSelect label="Index" options={indexCounts} selected={idxSel} onChange={setIdxSel} />
-        <select className="mincap" value={minMet} onChange={(e) => setMinMet(Number(e.target.value))}>
-          <option value={0}>Any criteria met</option>
-          {[...Array(4)].map((_, i) => TOTAL_CRITERIA - i).map((n) => (
-            <option key={n} value={n}>
-              {n}/{TOTAL_CRITERIA} and above{metCounts[n] ? ` (${metCounts[n].toLocaleString()})` : ""}
-            </option>
-          ))}
-        </select>
-        <select className="mincap" value={minPositiveEps} onChange={(e) => setMinPositiveEps(Number(e.target.value))}
-                title="Keeps companies with at least the chosen count of positive annual EPS observations in the completed FY(L-9)..FY(L) window. Missing years do not count as positive.">
-          <option value={0}>Any 10Y positive EPS count</option>
-          {EPS_POSITIVE_FLOORS.map((floor) => (
-            <option key={floor} value={floor}>
-              {floor}+ positive EPS years{positiveEpsCounts[floor] ? ` (${positiveEpsCounts[floor].toLocaleString()})` : ""}
-            </option>
-          ))}
-        </select>
-        <select className="mincap" value={maxPe} onChange={(e) => setMaxPe(Number(e.target.value))}
-                title="Maximum positive trailing P/E. Companies with missing or non-positive earnings are excluded when a maximum is selected.">
-          <option value={0}>Any P/E</option>
-          {PE_MAXIMUMS.map((maximum) => (
-            <option key={maximum} value={maximum}>P/E ≤ {maximum}</option>
-          ))}
-        </select>
-        <select className="mincap" value={maxPe3} onChange={(e) => setMaxPe3(Number(e.target.value))}
-                title="Maximum price divided by average EPS for the latest three completed fiscal years. Missing or non-positive averages are excluded.">
-          <option value={0}>Any P/E3</option>
-          {PE_MAXIMUMS.map((maximum) => (
-            <option key={maximum} value={maximum}>P/E3 ≤ {maximum}</option>
-          ))}
-        </select>
-        <select className="mincap" value={minCap} onChange={(e) => setMinCap(Number(e.target.value))}>
-          <option value={0}>Any size</option>
-          <option value={50e6}>$50M+</option>
-          <option value={500e6}>$500M+</option>
-          <option value={2e9}>$2B+</option>
-          <option value={10e9}>$10B+</option>
-        </select>
-        <button className={`chip na ${hideNoApply ? "on" : ""}`}
-                onClick={() => setHideNoApply((v) => !v)}
-                title="Banks, insurers and REITs file no classified balance sheet, so criteria 2 and 3 ask for a figure their accounts never contain. No later filing will supply it, so these can never be graded on every criterion.">
-          {hideNoApply ? "Applicable only" : "Hide not-applicable"} <span className="count">{noApplyCount}</span>
-        </button>
-        <button className={`chip na ${hideNA ? "on" : ""}`}
-                onClick={() => setHideNA((v) => !v)}
-                title="Hides any company where a criterion could not be decided — banks and homebuilders whose filings make criteria 2 and 3 meaningless, and companies missing the figures a test needs. What remains has been judged on every criterion.">
-          {hideNA ? "Judged only" : `Judged on all ${TOTAL_CRITERIA}`} <span className="count">{naCount}</span>
-        </button>
-        <button className={`chip netnet ${belowNcav ? "on" : ""}`}
-                onClick={() => setBelowNcav((v) => !v)}
-                title="Price at or below net current asset value per share — the liquid assets left after paying every liability. Graham's deepest-value test.">
-          ≤ NCAV <span className="count">{netNetCount}</span>
-        </button>
-        <button className={`chip star ${trackedOnly ? "on" : ""}`}
-                onClick={() => setTrackedOnly((v) => !v)}>
-          ★ Tracked <span className="count">{tracked.size}</span>
-        </button>
+        <RangeSlider label="P/E" stops={PE_STOPS} min={peMin} max={peMax} onMin={setPeMin} onMax={setPeMax}
+                     format={String} title="Trailing P/E range. Companies with missing or non-positive earnings are excluded when a bound is set." />
+        <RangeSlider label="Mkt cap" stops={CAP_STOPS} min={capMin} max={capMax} onMin={setCapMin} onMax={setCapMax}
+                     format={fmtCapStop} title="Market cap range in billions of US dollars. Non-USD quotes use the row's explicit USD rate; companies without one are excluded when a bound is set." />
         {activeFilters && <button className="chip clear" onClick={clearFilters}>clear all</button>}
         <span className="showing">
           showing {view.length.toLocaleString()} of {rows.length.toLocaleString()}
         </span>
         <span className="sort-help">Shift-click headers to add sort</span>
-      </div>
+      </div> : <div className="filters graham-controls">
+        <span className="showing">
+          {trackedQ.trim() ? `showing ${trackedView.length.toLocaleString()} of ` : ""}{trackedAll.length.toLocaleString()} tracked compan{trackedAll.length === 1 ? "y" : "ies"} · Research filters do not apply here
+        </span>
+        <span className="sort-help">Shift-click headers to add sort</span>
+      </div>}
 
       <table className="grid">
         <thead>
@@ -649,7 +502,7 @@ export default function App() {
           </tr>
         </thead>
         <tbody>
-          {view.slice(0, visibleCount).map((r) => (
+          {shown.slice(0, visibleCount).map((r) => (
             <tr key={r.cik} onClick={() => setSelected(r)}
                 className={`${tracked.has(r.cik) ? "istracked" : ""}${portfolioCiks.has(r.cik) ? " inportfolio" : ""}`.trim()}>
               <td className="starcol" data-label="">
@@ -686,7 +539,7 @@ export default function App() {
               </td>
               <td className="name" data-label="Company">{r.name}</td>
               <td className="sector" data-label="Sector" title={r.industry ?? ""}>
-                <span className={`profile-mini ${r.profile.toLowerCase()}`}>{r.graham_profile_meta?.short ?? r.profile}</span>
+                <span className={`profile-mini ${r.profile.toLowerCase()}`}>{profileMeta(r).short}</span>
                 <span className="sector-name">{r.sector ?? "Unclassified"}</span>
                 {r.exchange === "OTC" && <span className="otc">OTC</span>}
               </td>
@@ -737,7 +590,7 @@ export default function App() {
                   </>
                 )}
               </td>
-              <td className="num" data-label="P/E">{fmt(byN(r, 1).value)}</td>
+              <td className="num" data-label="P/E">{fmtPe(tablePe(r))}</td>
               <td className="num" data-label="P/E 3y"
                   title="current price over the average of the three latest annual EPS — one lucky or disastrous year moves it a third as much as it moves the TTM P/E">
                 {fmt(r.pe3)}
@@ -749,14 +602,17 @@ export default function App() {
           ))}
         </tbody>
       </table>
-      {visibleCount < view.length && (
+      {visibleCount < shown.length && (
         <div ref={loadMoreRef} className="load-more" aria-live="polite">
-          <button className="linkish" onClick={() => setVisibleCount((count) => Math.min(count + 300, view.length))}>
-            Load more ({Math.min(300, view.length - visibleCount).toLocaleString()})
+          <button className="linkish" onClick={() => setVisibleCount((count) => Math.min(count + 300, shown.length))}>
+            Load more ({Math.min(300, shown.length - visibleCount).toLocaleString()})
           </button>
         </div>
       )}
-      {view.length === 0 && matchesAnywhere > 0 && (
+      {page === "tracked" && trackedAll.length === 0 && (
+        <p className="msg dim">No tracked companies yet. Click ☆ next to a company in Research to track it.</p>
+      )}
+      {page === "screener" && view.length === 0 && matchesAnywhere > 0 && (
         <p className="msg">
           No match inside the current filters, but <b>{matchesAnywhere.toLocaleString()}</b>{" "}
           elsewhere.{" "}
@@ -765,7 +621,7 @@ export default function App() {
           </button>
         </p>
       )}
-      {view.length === 0 && matchesAnywhere === 0 && q.trim() && (
+      {page === "screener" && view.length === 0 && matchesAnywhere === 0 && q.trim() && (
         <p className="msg dim">Nothing matches “{q.trim()}”.</p>
       )}
 
@@ -784,21 +640,24 @@ export default function App() {
 }
 
 function AppHeader({ page, onNavigate, rows, data, portfolioData, q, setQ, matches,
-                     portfolioQ, setPortfolioQ, portfolioMatches }) {
+                     portfolioQ, setPortfolioQ, portfolioMatches, trackedCount = 0 }) {
   const searchValue = page === "portfolio" ? portfolioQ : q;
   const setSearch = page === "portfolio" ? setPortfolioQ : setQ;
   const searchMatches = page === "portfolio" ? portfolioMatches : matches;
   return (
     <header className="app-header">
       <div>
-        <h1>Graham Screener</h1>
+        <h1>Market Screener</h1>
         <p className="sub">
           {page === "portfolio"
             ? `${portfolioHoldingCount(portfolioData)} holdings · stocks, bonds, crypto and liquid cash`
-            : `${rows.length.toLocaleString()} companies · enterprising and defensive evidence · engine v${data.engine_version}`}
+            : `${rows.length.toLocaleString()} companies · engine v${data.engine_version}`}
         </p>
         <nav className="app-nav" aria-label="Primary views">
           <button className={page === "screener" ? "active" : ""} onClick={() => onNavigate("screener")}>Research</button>
+          <button className={page === "tracked" ? "active" : ""} onClick={() => onNavigate("tracked")}>
+            ★ Tracked <span>{trackedCount}</span>
+          </button>
           <button className={page === "portfolio" ? "active" : ""} onClick={() => onNavigate("portfolio")}>
             Portfolio <span>{portfolioHoldingCount(portfolioData)}</span>
           </button>
@@ -817,23 +676,18 @@ function AppHeader({ page, onNavigate, rows, data, portfolioData, q, setQ, match
 }
 
 const fmt = (v) => (v == null ? "—" : v.toLocaleString(undefined, { maximumFractionDigits: 2 }));
+// a P/E that rounds to 0 at two decimals is still positive; never show it as zero
+const fmtPe = (v) => (v != null && v > 0 && v < 0.01 ? "<0.01" : fmt(v));
 const annualFcf = (r) => Object.fromEntries(Object.entries(r.owner_earnings?.annual_per_share ?? {})
   .filter(([, v]) => v?.free_cash_flow_per_share != null)
   .map(([year, v]) => [year, v.free_cash_flow_per_share]));
-const dividendYield = (r) => {
-  const dps = r.recurring_dividend_per_share ?? r.dividend_per_share;
-  const price = valuationPrice(r);
-  return dps != null && price > 0 ? (dps / price) * 100 : null;
-};
+const dividendYield = (r) => r.dividend_yield ?? null;
 const fmtPercent = (v) => (v == null ? "—" : `${Number(v).toLocaleString(undefined, { maximumFractionDigits: 2 })}%`);
 function dividendTitle(r) {
-  const dps = r.recurring_dividend_per_share ?? r.dividend_per_share;
-  if (dps == null || r.dividendYield == null) return "No filing-backed dividend per share and current price pair is available";
-  const mode = r.recurring_dividend_per_share != null ? "Normal recurring annualized" : "Trailing twelve-month cash";
-  const special = r.recurring_dividend_per_share != null && r.dividend_per_share != null
-    && Math.abs(r.dividend_per_share - r.recurring_dividend_per_share) > 0.005
-    ? `; trailing cash including specials was ${fmtPrice(r.dividend_per_share, r.currency)}` : "";
-  return `${mode} dividend ${fmtPrice(dps, r.currency)} ÷ current price ${fmtPrice(valuationPrice(r), r.quote_currency ?? r.currency)}${special}`;
+  const year = r.dividend_yield_year;
+  const dps = year == null ? null : r.annual_dividends_per_share?.[year] ?? r.annual_dividends_per_share?.[String(year)];
+  if (dps == null || r.dividendYield == null) return "No reported dividends per share for the newest fiscal year and current price pair is available";
+  return `FY${year} dividends per share ${fmtPrice(dps, r.currency)} ÷ current price`;
 }
 const fmtScore = (v) => (v == null ? "—" : Number(v).toLocaleString(undefined, {
   minimumFractionDigits: 1, maximumFractionDigits: 1,
@@ -849,7 +703,6 @@ const fmtMultiple = (v) => (v == null ? "—" : `${v.toLocaleString(undefined, {
 const fmtQualityMultiple = (v, assumed) => `${assumed && v != null ? "≈ " : ""}${fmtMultiple(v)}`;
 
 // penny stocks rounded to 2dp all read "$0.00", which looks like missing data
-const currencySymbol = (currency) => ({ EUR: "€", GBP: "£", JPY: "¥" }[currency] ?? "$");
 const fmtPrice = (v, currency = "USD") => {
   if (v == null) return "—";
   const symbol = currencySymbol(currency);
@@ -858,25 +711,6 @@ const fmtPrice = (v, currency = "USD") => {
   if (v < 1) return `${symbol}${v.toFixed(3)}`;
   return `${symbol}${v.toFixed(2)}`;
 };
-
-// EPS can rise on buybacks alone, so flag when the two move differently
-function divergence(r) {
-  const e = r.trend?.change, n = r.niTrend?.change;
-  if (e == null || n == null) return null;
-  if (e > 0.05 && n < 0) return "▲EPS ▼earnings";
-  if (e < 0 && n > 0.05) return "▼EPS ▲earnings";
-  return null;
-}
-
-function niTitle(r) {
-  const n = r.niTrend;
-  const ttm = r.ttm_net_income != null
-    ? `TTM net income ${fmtCap(r.ttm_net_income, r.currency)}` : "";
-  if (!n) return ttm || "net income";
-  const pct = n.change == null ? "n/m" : `${n.change >= 0 ? "+" : ""}${Math.round(n.change * 100)}%`;
-  return `${ttm}\nchange over the window ${pct}\n` +
-         n.labels.map((l, i) => `${l} ${(n.values[i] / 1e6).toFixed(0)}M`).join("  ");
-}
 
 /** How long the market has kept the company down, and how far off its own range. */
 export function drawdownTitle(r) {

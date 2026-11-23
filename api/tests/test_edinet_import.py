@@ -2,6 +2,7 @@ import json
 from datetime import date
 
 from screener import store, sync
+from screener.sources.edinet import EdinetError
 
 
 def bundle(doc, value, published):
@@ -36,7 +37,8 @@ def test_import_uses_verified_listing_and_can_repeat_from_cached_archive(tmp_pat
         calls = 0
 
         def documents_on(self, day):
-            assert day == "2026-06-19"
+            if day != "2026-06-19":
+                return []
             return [{"docID": "S100YETA", "edinetCode": "E01772",
                      "secCode": "67520", "docTypeCode": "120", "xbrlFlag": "1",
                      "submitDateTime": "2026-06-19 10:48"}]
@@ -193,3 +195,66 @@ def test_history_keeps_only_the_latest_statement_scope():
     assert [entry["val"] for entry in data["facts"]["canonical"]["Assets"]["units"]["JPY"]] == ["900"]
     assert [report["document"] for report in data["_adapter"]["reports"]] == ["S100YETA"]
     assert data["_adapter"]["statement_scope"] == "consolidated"
+
+
+def test_import_removes_withdrawn_reports_from_stored_bundles(tmp_path, monkeypatch):
+    stored = sync._merge_edinet_facts(bundle("S100A001", "100", "2025-06-19"),
+                                      bundle("S100YETA", "200", "2026-06-19"))
+    stored = sync._merge_edinet_facts(stored, correction("S100ZD09", "S100A001", "101",
+                                                         "2025-11-10"))
+    (tmp_path / "companyfacts_E01772.json").write_text(json.dumps(stored))
+    conn = store.connect(tmp_path / "screener.db")
+    store.upsert_company(conn, "E01772", "6752.T", "Panasonic")
+    store.put_snapshot(conn, "E01772", "ok", {"cik": "E01772"})
+
+    class Client:
+        def documents_on(self, day):
+            if day != "2026-11-20":
+                return []
+            # the withdrawal notice names the withdrawn report as its parent
+            return [{"docID": "S100W001", "parentDocID": "S100YETA",
+                     "withdrawalStatus": "1", "docTypeCode": "120"}]
+
+    messages = []
+    assert sync.import_edinet(
+        conn, date(2026, 11, 20), date(2026, 11, 20), client=Client(), listings={},
+        cache_dir=tmp_path, progress=lambda message, *args: messages.append(message)) == 0
+
+    saved = json.loads((tmp_path / "companyfacts_E01772.json").read_text())
+    assert [r["document"] for r in saved["_adapter"]["reports"]] == ["S100ZD09"]
+    assert [e["accn"] for e in saved["facts"]["canonical"]["Assets"]["units"]["JPY"]] == [
+        "S100ZD09"]
+    assert store.needs_recompute(conn) == ["E01772"]
+    assert any("S100YETA removed" in message for message in messages)
+
+
+def test_an_unreadable_edinet_archive_skips_only_that_filing(tmp_path, monkeypatch):
+    class Client:
+        def documents_on(self, day):
+            if day != "2026-06-19":
+                return []
+            return [{"docID": doc, "edinetCode": entity, "secCode": code,
+                     "docTypeCode": "120", "xbrlFlag": "1",
+                     "submitDateTime": "2026-06-19 10:48"}
+                    for doc, entity, code in [("S100A001", "E00001", "11110"),
+                                              ("S100YETA", "E01772", "67520")]]
+
+        def xbrl_archive(self, doc):
+            if doc == "S100A001":
+                raise EdinetError("archive unavailable")
+            return b"archive"
+
+    monkeypatch.setattr(sync, "build_edinet_companyfacts",
+                        lambda record, archive, *, ticker: bundle(record["docID"], "200",
+                                                                  "2026-06-19"))
+    monkeypatch.setattr(sync, "_derive_evidence",
+                        lambda evidence: ("ok", {"cik": evidence.cik, "ticker": evidence.ticker}))
+    messages = []
+    conn = store.connect(tmp_path / "screener.db")
+    count = sync.import_edinet(
+        conn, date(2026, 6, 19), date(2026, 6, 19), client=Client(),
+        listings={"1111": {"name": "Other", "industry": "Other"},
+                  "6752": {"name": "Panasonic", "industry": "Electric Appliances"}},
+        cache_dir=tmp_path, progress=lambda message, *args: messages.append(message))
+    assert count == 1
+    assert any("S100A001 skipped: archive unavailable" in message for message in messages)

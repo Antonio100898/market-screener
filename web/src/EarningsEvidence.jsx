@@ -1,6 +1,6 @@
-import { epsEvidence, earningsQuality } from "./earningsEvidence.js";
+import { epsEvidence } from "./earningsEvidence.js";
 
-export { epsEvidence, earningsQuality };
+export { epsEvidence };
 
 const W = 76;
 const H = 21;

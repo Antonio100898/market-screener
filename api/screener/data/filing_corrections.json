@@ -1,0 +1,2730 @@
+{
+ "fiscal_year_offset_by_cik": {
+  "about": "Issuers whose audited report names its fiscal year differently from the end year that Company Facts uses. The value is added to that year. Each entry's note cites the report.",
+  "shape": "map",
+  "entries": [
+   {
+    "key": "0001113809",
+    "value": -1,
+    "note": "Build-A-Bear's inline-XBRL DocumentFiscalYearFocus uses the calendar end year, but the audited report itself calls the 52 weeks ended 2026-01-31 fiscal 2025 (and the 52 weeks ended 2025-02-01 fiscal 2024).  That issuer convention is not encoded in Company Facts and cannot be inferred from a Saturday-nearest-January calendar: Best Buy, TJX and Signet use the same shape but call their years by the end year."
+   }
+  ]
+ },
+ "fiscal_regime_starts": {
+  "about": "Exact issuer/calendar boundaries whose Company Facts ``fy`` metadata conflicts with the fiscal years printed in the audited reports. Keep this accession-shape allowlist narrow: a generic transition heuristic also relabelled predecessor statements retained under merger CIKs.",
+  "shape": "map",
+  "entries": [
+   {
+    "key": [
+     "0000067215",
+     "2017-07-29",
+     "2019-01-26"
+    ],
+    "value": 2019,
+    "note": "Dycom changed from a July close to January. Its report calls the six months ended 2018-01-27 the 2018 transition period and the next full year, ended 2019-01-26, fiscal 2019; Company Facts incorrectly labels that full year 2018."
+   }
+  ]
+ },
+ "filing_fiscal_ends": {
+  "about": "Single filings whose XBRL carries contexts with a fiscal year end other than the one printed on the cover and in the audited statements. The value is the printed year end.",
+  "shape": "map",
+  "entries": [
+   {
+    "key": [
+     "0001324948",
+     "0001213900-22-045106"
+    ],
+    "value": "2022-04-02",
+    "note": "RBC Bearings' restated FY2022 10-K/A says both on its cover and audited statements that the fiscal year ended 2022-04-02. Its XBRL also contains three duplicate revenue/gross-profit contexts ending 2022-04-30."
+   }
+  ]
+ },
+ "liability_statement_components": {
+  "about": "These are not a generic invitation to add arbitrary liability details. Each tuple is the complete set of rows printed on one issuer's current balance sheet, checked against Assets = Liabilities + Equity + mezzanine equity.",
+  "shape": "map",
+  "entries": [
+   {
+    "key": "0001109354",
+    "value": [
+     "LiabilitiesCurrent",
+     "LongTermDebtNoncurrent",
+     "OtherLiabilitiesNoncurrent"
+    ]
+   },
+   {
+    "key": "0000728535",
+    "value": [
+     "LiabilitiesCurrent",
+     "LongTermDebtNoncurrent",
+     "SelfInsuranceReserveNoncurrent",
+     "OtherLiabilitiesNoncurrent",
+     "DeferredIncomeTaxLiabilitiesNet"
+    ],
+    "note": "J.B. Hunt's 2026 Q2 statement prints no Liabilities or LiabilitiesNoncurrent rollup. These five rows are exhaustive and reconcile exactly: $7,944.778m assets - $3,657.115m equity = $4,287.663m."
+   }
+  ]
+ },
+ "finite_only_intangible_total_ciks": {
+  "about": "Exact issuer exceptions must be backed by the rendered filing. EML's balance sheet separately prints trademarks and \"Patents and other intangibles, net\", while it misuses the nominal ex-goodwill rollup tag for only the latter.",
+  "shape": "set",
+  "entries": [
+   {
+    "key": "0000031107"
+   }
+  ]
+ },
+ "intangible_total_override_tags": {
+  "about": "OPK prints amortising intangibles and IPR&D on separate balance-sheet rows. Its nominal ex-goodwill total contains only the first row, while the filer uses the nominal indefinite-lived element for the (rounded) complete ex-goodwill total in the note. This is an exact issuer exception, not a semantic fallback: AVD uses the same element for gross cost, where choosing it would be wrong.",
+  "shape": "map",
+  "entries": [
+   {
+    "key": "0000944809",
+    "value": "IndefiniteLivedIntangibleAssetsExcludingGoodwill"
+   },
+   {
+    "key": "0001109354",
+    "value": "FiniteLivedIntangibleAssetsNet",
+    "note": "BRKR stopped updating the nominal ex-goodwill total after FY2025. Its June 2026 intangible note prints the newer finite-lived net balance, and no indefinite-lived asset exists to add to it."
+   }
+  ]
+ },
+ "working_capital_component_contexts": {
+  "about": "Company Facts omits issuer extensions, so even this apparently complete standard family can hide another statement row. Ennis FY2026 is the adverse control: its five standard rows omit the separately printed $72k prepaid/tax row. Component reconstruction is therefore filing-specific, not a general heuristic. These exact contexts were read against the rendered SEC statements.",
+  "shape": "map",
+  "entries": [
+   {
+    "key": "0000200406",
+    "value": {
+     "map": [
+      [
+       "0000200406-26-000016",
+       [
+        {
+         "set": [
+          2023,
+          2024,
+          2025
+         ]
+        },
+        [
+         [
+          "IncreaseDecreaseInAccountsReceivable",
+          {
+           "decimal": "-1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInInventories",
+          {
+           "decimal": "-1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInOtherOperatingAssets",
+          {
+           "decimal": "-1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInAccountsPayableAndAccruedLiabilities",
+          {
+           "decimal": "1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInOtherOperatingLiabilities",
+          {
+           "decimal": "1"
+          }
+         ]
+        ],
+        {
+         "set": []
+        }
+       ]
+      ]
+     ]
+    },
+    "note": "JNJ"
+   },
+   {
+    "key": "0000885725",
+    "value": {
+     "map": [
+      [
+       "0000885725-21-000008",
+       [
+        {
+         "set": [
+          2018
+         ]
+        },
+        [
+         [
+          "IncreaseDecreaseInAccountsReceivable",
+          {
+           "decimal": "-1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInInventories",
+          {
+           "decimal": "-1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInOtherOperatingAssets",
+          {
+           "decimal": "-1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInAccountsPayableAndAccruedLiabilities",
+          {
+           "decimal": "1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInOtherOperatingLiabilities",
+          {
+           "decimal": "1"
+          }
+         ]
+        ],
+        {
+         "set": []
+        }
+       ]
+      ]
+     ]
+    },
+    "note": "Boston Scientific"
+   },
+   {
+    "key": "0000006951",
+    "value": {
+     "map": [
+      [
+       "0001628280-25-056742",
+       [
+        {
+         "set": [
+          2023,
+          2024,
+          2025
+         ]
+        },
+        [
+         [
+          "IncreaseDecreaseInAccountsReceivable",
+          {
+           "decimal": "-1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInInventories",
+          {
+           "decimal": "-1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInOtherOperatingAssets",
+          {
+           "decimal": "-1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInAccountsPayableAndAccruedLiabilities",
+          {
+           "decimal": "1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInContractWithCustomerLiability",
+          {
+           "decimal": "1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInAccruedIncomeTaxesPayable",
+          {
+           "decimal": "1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInOtherOperatingLiabilities",
+          {
+           "decimal": "1"
+          }
+         ]
+        ],
+        {
+         "set": [
+          "IncreaseDecreaseInDeferredIncomeTaxes"
+         ]
+        }
+       ]
+      ]
+     ]
+    },
+    "note": "Keep the statement row order stable in serialized provenance. This separately printed non-cash tax adjustment shares the same IncreaseDecreaseIn prefix but is outside the statement's working- capital section. Applied Materials"
+   },
+   {
+    "key": "0001874178",
+    "value": {
+     "map": [
+      [
+       "0001874178-26-000008",
+       [
+        {
+         "set": [
+          2023,
+          2024,
+          2025
+         ]
+        },
+        [
+         [
+          "IncreaseDecreaseInAccountsReceivable",
+          {
+           "decimal": "-1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInInventories",
+          {
+           "decimal": "-1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInOtherOperatingAssets",
+          {
+           "decimal": "-1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInAccountsPayableAndAccruedLiabilities",
+          {
+           "decimal": "1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInOtherOperatingLiabilities",
+          {
+           "decimal": "1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInContractWithCustomerLiability",
+          {
+           "decimal": "1"
+          }
+         ]
+        ],
+        {
+         "set": []
+        }
+       ]
+      ]
+     ]
+    },
+    "note": "Rivian"
+   },
+   {
+    "key": "0000082020",
+    "value": {
+     "map": [
+      [
+       "0001104659-26-020480",
+       [
+        {
+         "set": [
+          2023,
+          2024,
+          2025
+         ]
+        },
+        [
+         [
+          "IncreaseDecreaseInAccountsReceivable",
+          {
+           "decimal": "-1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInInventories",
+          {
+           "decimal": "-1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInOtherOperatingAssets",
+          {
+           "decimal": "-1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInAccountsPayableAndAccruedLiabilities",
+          {
+           "decimal": "1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInOtherOperatingLiabilities",
+          {
+           "decimal": "1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInPrepaidDeferredExpenseAndOtherAssets",
+          {
+           "decimal": "-1"
+          }
+         ]
+        ],
+        {
+         "set": []
+        }
+       ]
+      ]
+     ]
+    },
+    "note": "United States Lime & Minerals"
+   },
+   {
+    "key": "0001314727",
+    "value": {
+     "map": [
+      [
+       "0001314727-25-000090",
+       [
+        {
+         "set": [
+          2023,
+          2024,
+          2025
+         ]
+        },
+        [
+         [
+          "IncreaseDecreaseInAccountsReceivable",
+          {
+           "decimal": "-1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInInventories",
+          {
+           "decimal": "-1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInOtherOperatingAssets",
+          {
+           "decimal": "-1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInAccountsPayableAndAccruedLiabilities",
+          {
+           "decimal": "1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInOtherOperatingLiabilities",
+          {
+           "decimal": "1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInEmployeeRelatedLiabilities",
+          {
+           "decimal": "1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInContractWithCustomerLiability",
+          {
+           "decimal": "1"
+          }
+         ]
+        ],
+        {
+         "set": []
+        }
+       ]
+      ]
+     ]
+    },
+    "note": "Sonos"
+   },
+   {
+    "key": "0001944048",
+    "value": {
+     "map": [
+      [
+       "0001944048-26-000030",
+       [
+        {
+         "set": [
+          2023,
+          2024,
+          2025
+         ]
+        },
+        [
+         [
+          "IncreaseDecreaseInAccountsReceivable",
+          {
+           "decimal": "-1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInInventories",
+          {
+           "decimal": "-1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInOtherOperatingAssets",
+          {
+           "decimal": "-1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInAccountsPayableAndAccruedLiabilities",
+          {
+           "decimal": "1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInOtherOperatingLiabilities",
+          {
+           "decimal": "1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInEmployeeRelatedLiabilities",
+          {
+           "decimal": "1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInAccruedTaxesPayable",
+          {
+           "decimal": "1"
+          }
+         ]
+        ],
+        {
+         "set": []
+        }
+       ]
+      ]
+     ]
+    },
+    "note": "Kenvue"
+   },
+   {
+    "key": "0000015615",
+    "value": {
+     "map": [
+      [
+       "0000015615-26-000020",
+       [
+        {
+         "set": [
+          2023,
+          2024,
+          2025
+         ]
+        },
+        [
+         [
+          "IncreaseDecreaseInAccountsReceivable",
+          {
+           "decimal": "-1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInInventories",
+          {
+           "decimal": "-1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInOtherOperatingAssets",
+          {
+           "decimal": "-1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInAccountsPayableAndAccruedLiabilities",
+          {
+           "decimal": "1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInOtherOperatingLiabilities",
+          {
+           "decimal": "1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInContractWithCustomerAsset",
+          {
+           "decimal": "-1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInContractWithCustomerLiability",
+          {
+           "decimal": "1"
+          }
+         ]
+        ],
+        {
+         "set": []
+        }
+       ]
+      ]
+     ]
+    },
+    "note": "MasTec"
+   },
+   {
+    "key": "0000906553",
+    "value": {
+     "map": [
+      [
+       "0001437749-26-004908",
+       [
+        {
+         "set": [
+          2023,
+          2024,
+          2025
+         ]
+        },
+        [
+         [
+          "IncreaseDecreaseInAccountsReceivable",
+          {
+           "decimal": "-1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInInventories",
+          {
+           "decimal": "-1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInOtherOperatingAssets",
+          {
+           "decimal": "-1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInAccountsPayableAndAccruedLiabilities",
+          {
+           "decimal": "1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInOtherOperatingLiabilities",
+          {
+           "decimal": "1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInPrepaidDeferredExpenseAndOtherAssets",
+          {
+           "decimal": "-1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInIncomeTaxesReceivable",
+          {
+           "decimal": "-1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInOperatingLeaseLiability",
+          {
+           "decimal": "1"
+          }
+         ]
+        ],
+        {
+         "set": [
+          "IncreaseDecreaseInDeferredIncomeTaxes"
+         ]
+        }
+       ]
+      ]
+     ]
+    },
+    "note": "Boyd Gaming"
+   },
+   {
+    "key": "0001035983",
+    "value": {
+     "map": [
+      [
+       "0001104659-26-017530",
+       [
+        {
+         "set": [
+          2023,
+          2024,
+          2025
+         ]
+        },
+        [
+         [
+          "IncreaseDecreaseInAccountsReceivable",
+          {
+           "decimal": "-1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInInventories",
+          {
+           "decimal": "-1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInOtherOperatingAssets",
+          {
+           "decimal": "-1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInAccountsPayableAndAccruedLiabilities",
+          {
+           "decimal": "1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInOtherOperatingLiabilities",
+          {
+           "decimal": "1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInPrepaidDeferredExpenseAndOtherAssets",
+          {
+           "decimal": "-1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInContractWithCustomerAsset",
+          {
+           "decimal": "-1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInContractWithCustomerLiability",
+          {
+           "decimal": "1"
+          }
+         ]
+        ],
+        {
+         "set": []
+        }
+       ]
+      ]
+     ]
+    },
+    "note": "Comfort Systems USA"
+   },
+   {
+    "key": "0001534675",
+    "value": {
+     "map": [
+      [
+       "0001493152-26-008465",
+       [
+        {
+         "set": [
+          2023,
+          2024,
+          2025
+         ]
+        },
+        [
+         [
+          "IncreaseDecreaseInAccountsReceivable",
+          {
+           "decimal": "-1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInInventories",
+          {
+           "decimal": "-1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInOtherOperatingAssets",
+          {
+           "decimal": "-1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInAccountsPayableAndAccruedLiabilities",
+          {
+           "decimal": "1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInOtherOperatingLiabilities",
+          {
+           "decimal": "1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInPrepaidExpense",
+          {
+           "decimal": "-1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInCommodityContractAssetsAndLiabilities",
+          {
+           "decimal": "-1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInAccruedIncomeTaxesPayable",
+          {
+           "decimal": "1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInEmployeeRelatedLiabilities",
+          {
+           "decimal": "1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInDueToRelatedParties",
+          {
+           "decimal": "1"
+          }
+         ]
+        ],
+        {
+         "set": []
+        }
+       ]
+      ]
+     ]
+    },
+    "note": "Tecnoglass"
+   },
+   {
+    "key": "0001639825",
+    "value": {
+     "map": [
+      [
+       "0001639825-26-000038",
+       [
+        {
+         "set": [
+          2024,
+          2025,
+          2026
+         ]
+        },
+        [
+         [
+          "IncreaseDecreaseInAccountsReceivable",
+          {
+           "decimal": "-1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInInventories",
+          {
+           "decimal": "-1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInOtherOperatingAssets",
+          {
+           "decimal": "-1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInAccountsPayableAndAccruedLiabilities",
+          {
+           "decimal": "1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInOtherOperatingLiabilities",
+          {
+           "decimal": "1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInPrepaidDeferredExpenseAndOtherAssets",
+          {
+           "decimal": "-1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInContractWithCustomerLiability",
+          {
+           "decimal": "1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInOperatingLeaseLiability",
+          {
+           "decimal": "1"
+          }
+         ]
+        ],
+        {
+         "set": []
+        }
+       ]
+      ]
+     ]
+    },
+    "note": "Peloton"
+   },
+   {
+    "key": "0001819574",
+    "value": {
+     "map": [
+      [
+       "0001628280-26-042242",
+       [
+        {
+         "set": [
+          2024,
+          2025,
+          2026
+         ]
+        },
+        [
+         [
+          "IncreaseDecreaseInAccountsReceivable",
+          {
+           "decimal": "-1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInInventories",
+          {
+           "decimal": "-1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInOtherOperatingAssets",
+          {
+           "decimal": "-1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInAccountsPayableAndAccruedLiabilities",
+          {
+           "decimal": "1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInOtherOperatingLiabilities",
+          {
+           "decimal": "1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInPrepaidDeferredExpenseAndOtherAssets",
+          {
+           "decimal": "-1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInContractWithCustomerLiability",
+          {
+           "decimal": "1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInOperatingLeaseLiability",
+          {
+           "decimal": "1"
+          }
+         ]
+        ],
+        {
+         "set": []
+        }
+       ]
+      ]
+     ]
+    },
+    "note": "BARK"
+   },
+   {
+    "key": "0000278165",
+    "value": {
+     "map": [
+      [
+       "0001493152-26-016891",
+       [
+        {
+         "set": [
+          2024,
+          2025
+         ]
+        },
+        [
+         [
+          "IncreaseDecreaseInAccountsReceivable",
+          {
+           "decimal": "-1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInInventories",
+          {
+           "decimal": "-1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInOtherOperatingAssets",
+          {
+           "decimal": "-1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInAccountsPayableAndAccruedLiabilities",
+          {
+           "decimal": "1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInOtherOperatingLiabilities",
+          {
+           "decimal": "1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInPrepaidExpense",
+          {
+           "decimal": "-1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInDeferredIncomeTaxes",
+          {
+           "decimal": "-1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInAccruedTaxesPayable",
+          {
+           "decimal": "1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInOperatingLeaseLiability",
+          {
+           "decimal": "1"
+          }
+         ]
+        ],
+        {
+         "set": []
+        }
+       ]
+      ]
+     ]
+    },
+    "note": "OMNIQ"
+   },
+   {
+    "key": "0001590364",
+    "value": {
+     "map": [
+      [
+       "0001628280-26-012940",
+       [
+        {
+         "set": [
+          2023,
+          2024,
+          2025
+         ]
+        },
+        [
+         [
+          "IncreaseDecreaseInAccountsReceivable",
+          {
+           "decimal": "-1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInInventories",
+          {
+           "decimal": "-1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInOtherOperatingAssets",
+          {
+           "decimal": "-1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInAccountsPayableAndAccruedLiabilities",
+          {
+           "decimal": "1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInOtherOperatingLiabilities",
+          {
+           "decimal": "1"
+          }
+         ],
+         [
+          "IncreaseDecreaseInDueToRelatedParties",
+          {
+           "decimal": "1"
+          }
+         ]
+        ],
+        {
+         "set": []
+        }
+       ]
+      ]
+     ]
+    },
+    "note": "FTAI Aviation"
+   }
+  ]
+ },
+ "modern_htm_short_term_investment_contexts": {
+  "about": "These current-generation held-to-maturity elements do not have one safe economic meaning across filers. Vertiv prints the balance as a separate short-term-investment row, while Westlake uses the same family for securities with original maturities of at most three months that are already included in cash equivalents. Admit them only in exact statement contexts independently checked against the rendered annual report; otherwise subtracting them can double-count cash.",
+  "shape": "map",
+  "entries": [
+   {
+    "key": "0001674101",
+    "value": {
+     "map": [
+      [
+       "0001674101-26-000008",
+       {
+        "set": [
+         {
+          "date": "2024-12-31"
+         },
+         {
+          "date": "2025-12-31"
+         }
+        ]
+       }
+      ]
+     ]
+    },
+    "note": "Vertiv: separate Short-term investments balance-sheet row"
+   }
+  ]
+ },
+ "presentation_scale_accessions": {
+  "about": "These accessions were read against their rendered statements. The filed table heading applies a thousands/millions scale that contradicts the visible digits and earlier reports, so latest-filed-wins would corrupt every comparative row. Detection remains generic; mutation is limited to reviewed source documents.",
+  "shape": "set",
+  "entries": [
+   {
+    "key": "0001213900-25-013985",
+    "note": "Golden Sun FY2024 20-F; FY2022/FY2023 comparatives"
+   },
+   {
+    "key": "0001193125-24-122187",
+    "note": "Identiv's FY2023 10-K/A carries FY2021/FY2022 net income one million times above both the original filing and the next two identical annual comparatives.  The amendment contains no replacement income statement."
+   }
+  ]
+ },
+ "annual_eps_presentation_scales": {
+  "about": "Each exact row was read against the primary annual statement or EPS note. The machine fact retained a table's thousands multiplier in the per-share value even though EPS itself is stated in ordinary currency units. The value multiplies the reported EPS.",
+  "shape": "map",
+  "entries": [
+   {
+    "key": [
+     "0001131312",
+     "0001213900-23-023118",
+     2021
+    ],
+    "value": {
+     "decimal": "0.001"
+    },
+    "note": "Zion's primary FY2022 10-K prints FY2021 net loss per share as $(0.04). Its Inline-XBRL fact instead reaches Company Facts as $(40), under a new tag, so same-tag comparative reconciliation cannot recover the prior row."
+   },
+   {
+    "key": [
+     "0000880984",
+     "0000880984-12-000005",
+     2009
+    ],
+    "value": {
+     "decimal": "0.001"
+    },
+    "note": "Each exact row below was read against the primary annual statement or EPS note.  The machine fact retained a table's thousands multiplier in the per-share value even though EPS itself is stated in ordinary currency units. ACFN"
+   },
+   {
+    "key": [
+     "0001232582",
+     "0001232582-18-000011",
+     2015
+    ],
+    "value": {
+     "decimal": "0.001"
+    },
+    "note": "AHT"
+   },
+   {
+    "key": [
+     "0001860657",
+     "0001213900-24-020864",
+     2023
+    ],
+    "value": {
+     "decimal": "0.001"
+    },
+    "note": "ALLR"
+   },
+   {
+    "key": [
+     "0001130166",
+     "0001493152-25-025179",
+     2023
+    ],
+    "value": {
+     "decimal": "0.001"
+    },
+    "note": "BGMS"
+   },
+   {
+    "key": [
+     "0001309082",
+     "0001580695-20-000260",
+     2019
+    ],
+    "value": {
+     "decimal": "0.001"
+    },
+    "note": "CEIN"
+   },
+   {
+    "key": [
+     "0000896493",
+     "0001437749-13-003708",
+     2011
+    ],
+    "value": {
+     "decimal": "0.001"
+    },
+    "note": "GPUS"
+   },
+   {
+    "key": [
+     "0000896493",
+     "0001437749-13-003708",
+     2012
+    ],
+    "value": {
+     "decimal": "0.001"
+    }
+   },
+   {
+    "key": [
+     "0000896493",
+     "0001437749-15-006253",
+     2013
+    ],
+    "value": {
+     "decimal": "0.001"
+    }
+   },
+   {
+    "key": [
+     "0000896493",
+     "0001437749-16-028793",
+     2014
+    ],
+    "value": {
+     "decimal": "0.001"
+    }
+   },
+   {
+    "key": [
+     "0000896493",
+     "0001437749-17-006372",
+     2015
+    ],
+    "value": {
+     "decimal": "0.001"
+    }
+   },
+   {
+    "key": [
+     "0000896493",
+     "0001214659-18-002877",
+     2016
+    ],
+    "value": {
+     "decimal": "0.001"
+    }
+   },
+   {
+    "key": [
+     "0000896493",
+     "0001214659-19-006507",
+     2017
+    ],
+    "value": {
+     "decimal": "0.001"
+    }
+   },
+   {
+    "key": [
+     "0001583771",
+     "0001583771-22-000003",
+     2020
+    ],
+    "value": {
+     "decimal": "0.001"
+    },
+    "note": "HEPA"
+   },
+   {
+    "key": [
+     "0001583771",
+     "0001583771-23-000003",
+     2021
+    ],
+    "value": {
+     "decimal": "0.001"
+    }
+   },
+   {
+    "key": [
+     "0000897078",
+     "0001493152-18-009029",
+     2016
+    ],
+    "value": {
+     "decimal": "0.001"
+    },
+    "note": "KOAN"
+   },
+   {
+    "key": [
+     "0001590560",
+     "0001558370-20-001883",
+     2017
+    ],
+    "value": {
+     "decimal": "0.001"
+    },
+    "note": "QURE"
+   },
+   {
+    "key": [
+     "0001590560",
+     "0001558370-21-002186",
+     2018
+    ],
+    "value": {
+     "decimal": "0.001"
+    }
+   },
+   {
+    "key": [
+     "0001469443",
+     "0001564590-16-014230",
+     2014
+    ],
+    "value": {
+     "decimal": "0.001"
+    },
+    "note": "RKDA"
+   },
+   {
+    "key": [
+     "0001469443",
+     "0001564590-17-003724",
+     2015
+    ],
+    "value": {
+     "decimal": "0.001"
+    }
+   },
+   {
+    "key": [
+     "0001390478",
+     "0001390478-14-000016",
+     2011
+    ],
+    "value": {
+     "decimal": "0.001"
+    },
+    "note": "SLS"
+   },
+   {
+    "key": [
+     "0001390478",
+     "0001390478-15-000012",
+     2012
+    ],
+    "value": {
+     "decimal": "0.001"
+    }
+   },
+   {
+    "key": [
+     "0001390478",
+     "0001390478-16-000095",
+     2013
+    ],
+    "value": {
+     "decimal": "0.001"
+    }
+   },
+   {
+    "key": [
+     "0001905956",
+     "0001575872-22-001246",
+     2021
+    ],
+    "value": {
+     "decimal": "0.001"
+    },
+    "note": "TGL"
+   },
+   {
+    "key": [
+     "0001905956",
+     "0001213900-23-080469",
+     2022
+    ],
+    "value": {
+     "decimal": "0.001"
+    }
+   },
+   {
+    "key": [
+     "0001905956",
+     "0001213900-24-083395",
+     2023
+    ],
+    "value": {
+     "decimal": "0.001"
+    }
+   },
+   {
+    "key": [
+     "0001411685",
+     "0001415889-14-001957",
+     2013
+    ],
+    "value": {
+     "decimal": "0.001"
+    },
+    "note": "VTGN"
+   },
+   {
+    "key": [
+     "0001576789",
+     "0001576789-23-000025",
+     2020
+    ],
+    "value": {
+     "decimal": "0.001"
+    },
+    "note": "WIX"
+   },
+   {
+    "key": [
+     "0001879248",
+     "0001213900-23-038592",
+     2020
+    ],
+    "value": {
+     "decimal": "0.001"
+    },
+    "note": "ADS-TEC's audited table reports FY2020 basic/diluted loss per share of EUR 0.32 beside a EUR 10.280m loss and 32.039m weighted shares. ADSE"
+   }
+  ]
+ },
+ "annual_revenue_withhold": {
+  "about": "Exact filing years whose only revenue-like fact is not a top line in the primary statement. Revenue is withheld for that year rather than shown or set to zero.",
+  "shape": "set",
+  "entries": [
+   {
+    "key": [
+     "0000875729",
+     "0001079973-25-001516",
+     2025
+    ],
+    "note": "Bion Environmental Technologies' FY2025 statement has no revenue row or revenue activity.  Company Facts nevertheless exposes its $62 of non-operating interest income under InterestIncomeOperating; that is not a top line and cannot be shown as revenue.  Withhold rather than manufacture a zero fact that carries no XBRL provenance. BNET"
+   }
+  ]
+ },
+ "annual_eps_sign_flips": {
+  "about": "Inline-XBRL sign metadata is not a trustworthy general rule for EPS. Some filings expose a positive machine value for a parenthesised loss (NEON/SOBR), while others expose a common-income fact whose own XBRL sign is wrong even though the EPS fact is right (CPWR/ECIA). Only the exact primary statements read below may override the selected numeric sign.",
+  "shape": "set",
+  "entries": [
+   {
+    "key": [
+     "0000087050",
+     "0001213900-22-011462",
+     2020
+    ],
+    "note": "NEON: $(0.56)"
+   },
+   {
+    "key": [
+     "0001425627",
+     "0001477932-26-002117",
+     2024
+    ],
+    "note": "SOBR: $(172.19)"
+   },
+   {
+    "key": [
+     "0001425627",
+     "0001477932-26-002117",
+     2025
+    ],
+    "note": "SOBR: $(6.12)"
+   },
+   {
+    "key": [
+     "0001643953",
+     "0001213900-25-023815",
+     2022
+    ],
+    "note": "PRPL: +$1.13"
+   },
+   {
+    "key": [
+     "0001643953",
+     "0001213900-26-036974",
+     2023
+    ],
+    "note": "PRPL: $(1.17)"
+   },
+   {
+    "key": [
+     "0001643953",
+     "0001213900-26-036974",
+     2024
+    ],
+    "note": "PRPL: $(0.91)"
+   },
+   {
+    "key": [
+     "0001643953",
+     "0001213900-26-036974",
+     2025
+    ],
+    "note": "PRPL: $(0.48)"
+   },
+   {
+    "key": [
+     "0001869601",
+     "0001193125-23-062939",
+     2022
+    ],
+    "note": "EMCGF: +$0.08"
+   },
+   {
+    "key": [
+     "0002064764",
+     "0001493152-26-013485",
+     2025
+    ],
+    "note": "Pulsenmore labels the positive displayed 0.77 as a loss per share; the normalized numeric convention carries losses as negative values. PLSM: loss NIS 0.77"
+   }
+  ]
+ },
+ "annual_eps_withhold": {
+  "about": "Exact filing years whose tagged EPS contradicts the primary statement itself, so no EPS figure is published for that year.",
+  "shape": "set",
+  "entries": [
+   {
+    "key": [
+     "0000924515",
+     "0001654954-19-005469",
+     2017
+    ],
+    "note": "Guided Therapeutics' FY2017 statement reports a nonzero common loss, +$997.64 basic loss-per-share and $0 diluted loss-per-share beside 11 basic and 0 diluted weighted shares.  The signs and diluted denominator contradict the statement itself, so no one tagged EPS is publishable."
+   }
+  ]
+ },
+ "common_income_scale_conflicts": {
+  "about": "Exact filing years whose income-available-to-common facts carry a spurious thousands multiplier while net income is right. Those common-income facts are not used.",
+  "shape": "set",
+  "entries": [
+   {
+    "key": [
+     "0001297341",
+     "0001213900-21-050183",
+     2020
+    ],
+    "note": "KFFB's primary statements print the same ordinary net-income amount as NetIncomeLoss.  The sibling income-available-to-common facts alone carry a spurious thousands multiplier and must not drive Owner Earnings."
+   },
+   {
+    "key": [
+     "0001297341",
+     "0001213900-22-059709",
+     2021
+    ]
+   },
+   {
+    "key": [
+     "0001297341",
+     "0001213900-23-080514",
+     2022
+    ]
+   },
+   {
+    "key": [
+     "0001297341",
+     "0001213900-24-085121",
+     2023
+    ]
+   },
+   {
+    "key": [
+     "0001297341",
+     "0001213900-25-093967",
+     2024
+    ]
+   },
+   {
+    "key": [
+     "0001297341",
+     "0001213900-25-093967",
+     2025
+    ]
+   }
+  ]
+ },
+ "annual_duration_fact_scales": {
+  "about": "Exact monetary cells whose primary statements explicitly supply a table scale that the selected Company Facts observation lost.  A negative factor is reserved for the separately verified case where an amendment also inverted the sign.",
+  "shape": "map",
+  "entries": [
+   {
+    "key": [
+     "0000733590",
+     "0001010549-13-000233",
+     2010,
+     "NetIncomeLoss"
+    ],
+    "value": {
+     "decimal": "1000"
+    },
+    "note": "Transcontinental Realty Investors' statements are in thousands; the two selected old comparative facts retain only their displayed digits."
+   },
+   {
+    "key": [
+     "0000733590",
+     "0001010549-13-000233",
+     2010,
+     "OperatingIncomeLoss"
+    ],
+    "value": {
+     "decimal": "1000"
+    }
+   },
+   {
+    "key": [
+     "0000733590",
+     "0001010549-14-000144",
+     2011,
+     "NetIncomeLoss"
+    ],
+    "value": {
+     "decimal": "1000"
+    }
+   },
+   {
+    "key": [
+     "0000733590",
+     "0001010549-14-000144",
+     2011,
+     "OperatingIncomeLoss"
+    ],
+    "value": {
+     "decimal": "1000"
+    }
+   },
+   {
+    "key": [
+     "0000949961",
+     "0001010549-12-000347",
+     2009,
+     "NetIncomeLoss"
+    ],
+    "value": {
+     "decimal": "1000"
+    },
+    "note": "Income Opportunity Realty's 2009/2011 statements likewise present these rows in thousands, while the plain USD observations contain 920/669 and -1,325/-1,388 rather than the corresponding dollar totals."
+   },
+   {
+    "key": [
+     "0000949961",
+     "0001010549-12-000347",
+     2009,
+     "OperatingIncomeLoss"
+    ],
+    "value": {
+     "decimal": "1000"
+    }
+   },
+   {
+    "key": [
+     "0000949961",
+     "0001010549-14-000146",
+     2011,
+     "NetIncomeLoss"
+    ],
+    "value": {
+     "decimal": "1000"
+    }
+   },
+   {
+    "key": [
+     "0000949961",
+     "0001010549-14-000146",
+     2011,
+     "OperatingIncomeLoss"
+    ],
+    "value": {
+     "decimal": "1000"
+    }
+   },
+   {
+    "key": [
+     "0001498710",
+     "0001193125-25-107562",
+     2020,
+     "NetIncomeLoss"
+    ],
+    "value": {
+     "decimal": "-1000"
+    },
+    "note": "Spirit's original audited EPS note labels every numerator \"in thousands\". Later 10-K/A facts lost that multiplier; the FY2020 amendment also inverted the loss sign.  Exact accession scoping prevents either amendment from changing unrelated periods or tags."
+   },
+   {
+    "key": [
+     "0001498710",
+     "0001193125-26-197767",
+     2021,
+     "NetIncomeLoss"
+    ],
+    "value": {
+     "decimal": "1000"
+    }
+   },
+   {
+    "key": [
+     "0001498710",
+     "0001193125-26-197767",
+     2022,
+     "NetIncomeLoss"
+    ],
+    "value": {
+     "decimal": "1000"
+    }
+   },
+   {
+    "key": [
+     "0001498710",
+     "0001193125-26-197767",
+     2023,
+     "NetIncomeLoss"
+    ],
+    "value": {
+     "decimal": "1000"
+    }
+   },
+   {
+    "key": [
+     "0001498710",
+     "0001193125-26-197767",
+     2024,
+     "NetIncomeLoss"
+    ],
+    "value": {
+     "decimal": "1000"
+    }
+   },
+   {
+    "key": [
+     "0001498710",
+     "0001193125-26-197767",
+     2025,
+     "NetIncomeLoss"
+    ],
+    "value": {
+     "decimal": "1000"
+    }
+   },
+   {
+    "key": [
+     "0001070050",
+     "0001903596-23-000201",
+     2021,
+     "GrossProfit"
+    ],
+    "value": {
+     "decimal": "1000"
+    },
+    "note": "AppTech's FY2022 10-K comparative labels the whole statement in thousands; gross profit is 204 thousand and loss from operations is 77.320 million."
+   },
+   {
+    "key": [
+     "0001070050",
+     "0001903596-23-000201",
+     2021,
+     "OperatingIncomeLoss"
+    ],
+    "value": {
+     "decimal": "-1000"
+    }
+   }
+  ]
+ },
+ "already_split_adjusted_accessions": {
+  "about": "A split detector observes when a restatement first appears in Company Facts, not the corporate action's legal effective date.  Zoomcar's FY2025 10-K was filed after its 1-for-20 split and explicitly says every comparative share and per-share amount already reflects that split.  A later quarterly filing made the restatement observable to the detector, which otherwise applies it twice.",
+  "shape": "set",
+  "entries": [
+   {
+    "key": [
+     "0001854275",
+     "0001213900-25-059675"
+    ]
+   }
+  ]
+ },
+ "non_split_restatements": {
+  "about": "Some exact-looking EPS changes are a recapitalisation or conversion, not a stock split.  Marathon Bancorp's April 2025 conversion used a 1.3728 exchange ratio; rounding changed a comparative quarter from $0.09 to $0.06, which alone resembles 1.5:1.  The primary 10-Q expressly identifies the conversion ratio.",
+  "shape": "set",
+  "entries": [
+   {
+    "key": [
+     "0001835385",
+     "2025-11-12"
+    ],
+    "note": "MBBC"
+   }
+  ]
+ },
+ "newer_basic_eps_comparatives": {
+  "about": "Current annual reports that supply a newer basic-only comparative after the diluted chain stopped.  These are statement-verified exceptions to the usual semantic preference for diluted EPS over basic EPS.",
+  "shape": "set",
+  "entries": [
+   {
+    "key": [
+     "0001706524",
+     "0001213900-26-046211",
+     2024
+    ],
+    "note": "FLZH: $(73.12)"
+   }
+  ]
+ },
+ "annual_share_presentation_scales": {
+  "about": "Some rendered statements explicitly present weighted shares in thousands while their Company Facts observation retains the plain ``shares`` unit; a few later comparatives apply that scale in the opposite direction.  EPS is often rounded to $0.00/$0.01, so income / EPS cannot always prove which side is wrong.  Those cases are admitted only after the primary 10-K/20-F table was read, and only for the exact selected CIK/accession/fiscal-year context.",
+  "shape": "map",
+  "entries": [
+   {
+    "key": [
+     "0000720762",
+     "0001144204-14-063035",
+     2013
+    ],
+    "value": {
+     "decimal": "1000"
+    },
+    "note": "Non-Invasive Monitoring Systems: the statements print 72,052 through 154,811 beside tens/hundreds of millions of issued common shares."
+   },
+   {
+    "key": [
+     "0000720762",
+     "0001493152-17-012147",
+     2016
+    ],
+    "value": {
+     "decimal": "1000"
+    }
+   },
+   {
+    "key": [
+     "0000720762",
+     "0001493152-20-020128",
+     2019
+    ],
+    "value": {
+     "decimal": "1000"
+    }
+   },
+   {
+    "key": [
+     "0000720762",
+     "0001493152-21-026767",
+     2020
+    ],
+    "value": {
+     "decimal": "1000"
+    }
+   },
+   {
+    "key": [
+     "0000909037",
+     "0001144204-19-020107",
+     2016
+    ],
+    "value": {
+     "decimal": "0.001"
+    },
+    "note": "Sociedad Quimica y Minera: four later comparative facts apply a thousands scale to an already absolute 263,196,524-share count."
+   },
+   {
+    "key": [
+     "0000909037",
+     "0001104659-20-049813",
+     2017
+    ],
+    "value": {
+     "decimal": "0.001"
+    }
+   },
+   {
+    "key": [
+     "0000909037",
+     "0001104659-20-049813",
+     2018
+    ],
+    "value": {
+     "decimal": "0.001"
+    }
+   },
+   {
+    "key": [
+     "0000909037",
+     "0001104659-20-049813",
+     2019
+    ],
+    "value": {
+     "decimal": "0.001"
+    }
+   },
+   {
+    "key": [
+     "0000949961",
+     "0001387131-22-003959",
+     2019
+    ],
+    "value": {
+     "decimal": "0.001"
+    },
+    "note": "IOR"
+   },
+   {
+    "key": [
+     "0001102238",
+     "0001010549-15-000092",
+     2012
+    ],
+    "value": {
+     "decimal": "0.001"
+    },
+    "note": "ARL"
+   },
+   {
+    "key": [
+     "0001131312",
+     "0001213900-22-013250",
+     2020
+    ],
+    "value": {
+     "decimal": "1000"
+    },
+    "note": "Zion: each cited primary statement labels the displayed count \"in thousands\"; its small rounded loss per share cannot prove the factor."
+   },
+   {
+    "key": [
+     "0001131312",
+     "0001437749-26-009073",
+     2024
+    ],
+    "value": {
+     "decimal": "1000"
+    }
+   },
+   {
+    "key": [
+     "0001131312",
+     "0001437749-26-009073",
+     2025
+    ],
+    "value": {
+     "decimal": "1000"
+    }
+   },
+   {
+    "key": [
+     "0001673358",
+     "0001564590-17-003681",
+     2014
+    ],
+    "value": {
+     "decimal": "0.001"
+    },
+    "note": "Yum China"
+   },
+   {
+    "key": [
+     "0001713930",
+     "0001292814-22-001004",
+     2019
+    ],
+    "value": {
+     "decimal": "1000"
+    },
+    "note": "Nexa"
+   },
+   {
+    "key": [
+     "0001713930",
+     "0001292814-23-004334",
+     2020
+    ],
+    "value": {
+     "decimal": "1000"
+    }
+   },
+   {
+    "key": [
+     "0000718937",
+     "0001144204-13-014619",
+     2010
+    ],
+    "value": {
+     "decimal": "1000"
+    },
+    "note": "Primary statements print these weighted counts in thousands.  Rounded or zero-cent EPS prevents a strict income/EPS identity from recovering them. STAA"
+   },
+   {
+    "key": [
+     "0000047111",
+     "0001193125-12-067143",
+     2009
+    ],
+    "value": {
+     "decimal": "1000"
+    },
+    "note": "Hershey"
+   },
+   {
+    "key": [
+     "0000839087",
+     "0001654954-21-005117",
+     2019
+    ],
+    "value": {
+     "decimal": "1000"
+    },
+    "note": "VASO"
+   },
+   {
+    "key": [
+     "0000839087",
+     "0001654954-22-004333",
+     2020
+    ],
+    "value": {
+     "decimal": "1000"
+    }
+   },
+   {
+    "key": [
+     "0000917225",
+     "0000917225-13-000011",
+     2011
+    ],
+    "value": {
+     "decimal": "1000"
+    },
+    "note": "XPL"
+   },
+   {
+    "key": [
+     "0000917225",
+     "0000917225-19-000003",
+     2017
+    ],
+    "value": {
+     "decimal": "1000"
+    }
+   },
+   {
+    "key": [
+     "0000917225",
+     "0001654954-23-003530",
+     2021
+    ],
+    "value": {
+     "decimal": "1000"
+    }
+   },
+   {
+    "key": [
+     "0000917225",
+     "0001654954-23-003530",
+     2022
+    ],
+    "value": {
+     "decimal": "1000"
+    }
+   },
+   {
+    "key": [
+     "0000924515",
+     "0001654954-17-002258",
+     2015
+    ],
+    "value": {
+     "decimal": "1000"
+    },
+    "note": "GTHP"
+   },
+   {
+    "key": [
+     "0000924515",
+     "0001654954-19-005469",
+     2017
+    ],
+    "value": {
+     "decimal": "1000"
+    }
+   },
+   {
+    "key": [
+     "0001013706",
+     "0001171843-15-001702",
+     2013
+    ],
+    "value": {
+     "decimal": "1000"
+    },
+    "note": "WHLM"
+   },
+   {
+    "key": [
+     "0001299709",
+     "0001299709-14-000121",
+     2012
+    ],
+    "value": {
+     "decimal": "0.001"
+    },
+    "note": "Axos' FY2014 filing exposes the FY2012 weighted counts 1,000x above both the printed statement basis and the neighbouring filed history."
+   },
+   {
+    "key": [
+     "0001067983",
+     "0001193125-11-048914",
+     2008
+    ],
+    "value": {
+     "decimal": "0.000001"
+    },
+    "note": "Berkshire's old rendered statements show equivalent Class A counts, but two comparative XBRL facts carry an extra million multiplier. The FY2011 report displays 1,551,174 for FY2009; the raw fact is 1,551,174,000,000."
+   },
+   {
+    "key": [
+     "0001067983",
+     "0001193125-12-079022",
+     2009
+    ],
+    "value": {
+     "decimal": "0.000001"
+    }
+   },
+   {
+    "key": [
+     "0002023658",
+     "0002023658-25-000012",
+     2023
+    ],
+    "value": {
+     "decimal": "0.001"
+    },
+    "note": "Bicara's FY2024 10-K prints 580,109 FY2023 weighted shares, $(89.61) EPS and a $51.985M loss. Company Facts alone adds a thousands multiplier."
+   },
+   {
+    "key": [
+     "0001534254",
+     "0001534254-23-000004",
+     2020
+    ],
+    "value": {
+     "decimal": "0.001"
+    },
+    "note": "CION's old investment-company EPS tables state the denominator as roughly 56.6M shares. Three later comparative facts multiply those absolute counts by 1,000 even though their own per-share arithmetic remains unscaled."
+   },
+   {
+    "key": [
+     "0001534254",
+     "0001534254-24-000008",
+     2021
+    ],
+    "value": {
+     "decimal": "0.001"
+    }
+   },
+   {
+    "key": [
+     "0001534254",
+     "0001534254-25-000004",
+     2022
+    ],
+    "value": {
+     "decimal": "0.001"
+    }
+   },
+   {
+    "key": [
+     "0001649096",
+     "0001437749-20-004934",
+     2017
+    ],
+    "value": {
+     "decimal": "1000"
+    },
+    "note": "Clipper's statements label their money and weighted-share columns in thousands. These selected Company Facts retained the displayed share cell without the table multiplier; the surrounding absolute history confirms it."
+   },
+   {
+    "key": [
+     "0001649096",
+     "0001437749-21-006192",
+     2018
+    ],
+    "value": {
+     "decimal": "1000"
+    }
+   },
+   {
+    "key": [
+     "0001649096",
+     "0001437749-22-006301",
+     2019
+    ],
+    "value": {
+     "decimal": "1000"
+    }
+   },
+   {
+    "key": [
+     "0001649096",
+     "0001437749-22-006301",
+     2020
+    ],
+    "value": {
+     "decimal": "1000"
+    }
+   },
+   {
+    "key": [
+     "0001649096",
+     "0001437749-23-006886",
+     2021
+    ],
+    "value": {
+     "decimal": "1000"
+    }
+   },
+   {
+    "key": [
+     "0001163165",
+     "0001193125-19-043841",
+     2016
+    ],
+    "value": {
+     "decimal": "1000"
+    },
+    "note": "ConocoPhillips prints diluted weighted shares in millions. Three old comparative facts retain the displayed 1,245,440-style thousands value."
+   },
+   {
+    "key": [
+     "0001163165",
+     "0001193125-20-039954",
+     2017
+    ],
+    "value": {
+     "decimal": "1000"
+    }
+   },
+   {
+    "key": [
+     "0001163165",
+     "0001562762-21-000027",
+     2018
+    ],
+    "value": {
+     "decimal": "1000"
+    }
+   },
+   {
+    "key": [
+     "0001095073",
+     "0001095073-17-000011",
+     2014
+    ],
+    "value": {
+     "decimal": "1000"
+    },
+    "note": "Everest's EPS note explicitly describes dollar amounts and denominators in thousands (40,420, 40,586, etc.); these six observations need that factor."
+   },
+   {
+    "key": [
+     "0001095073",
+     "0001095073-18-000008",
+     2015
+    ],
+    "value": {
+     "decimal": "1000"
+    }
+   },
+   {
+    "key": [
+     "0001095073",
+     "0001095073-19-000011",
+     2016
+    ],
+    "value": {
+     "decimal": "1000"
+    }
+   },
+   {
+    "key": [
+     "0001095073",
+     "0001095073-20-000006",
+     2017
+    ],
+    "value": {
+     "decimal": "1000"
+    }
+   },
+   {
+    "key": [
+     "0001095073",
+     "0001095073-21-000006",
+     2018
+    ],
+    "value": {
+     "decimal": "1000"
+    }
+   },
+   {
+    "key": [
+     "0001095073",
+     "0001095073-22-000005",
+     2019
+    ],
+    "value": {
+     "decimal": "1000"
+    }
+   },
+   {
+    "key": [
+     "0001759783",
+     "0001193125-22-125165",
+     2019
+    ],
+    "value": {
+     "decimal": "1000"
+    },
+    "note": "EHang's IFRS tables present ordinary-share denominators in thousands. The receipt conversion is applied later, after restoring the table multiplier."
+   },
+   {
+    "key": [
+     "0001759783",
+     "0001193125-23-122090",
+     2020
+    ],
+    "value": {
+     "decimal": "1000"
+    }
+   },
+   {
+    "key": [
+     "0001759783",
+     "0001193125-24-095477",
+     2021
+    ],
+    "value": {
+     "decimal": "1000"
+    }
+   },
+   {
+    "key": [
+     "0001759783",
+     "0001193125-25-080649",
+     2022
+    ],
+    "value": {
+     "decimal": "1000"
+    }
+   },
+   {
+    "key": [
+     "0001759783",
+     "0001193125-26-226608",
+     2023
+    ],
+    "value": {
+     "decimal": "1000"
+    }
+   },
+   {
+    "key": [
+     "0001759783",
+     "0001193125-26-226608",
+     2024
+    ],
+    "value": {
+     "decimal": "1000"
+    }
+   },
+   {
+    "key": [
+     "0000891482",
+     "0001188112-13-000562",
+     2011
+    ],
+    "value": {
+     "decimal": "0.001"
+    },
+    "note": "Full House Resorts' FY2012 statement contains absolute 18.4M/18.7M share counts; the two Company Facts comparatives alone carry an extra 1,000x."
+   },
+   {
+    "key": [
+     "0000891482",
+     "0001188112-13-000562",
+     2012
+    ],
+    "value": {
+     "decimal": "0.001"
+    }
+   },
+   {
+    "key": [
+     "0001537054",
+     "0000950170-24-022040",
+     2021
+    ],
+    "value": {
+     "decimal": "1000"
+    },
+    "note": "Gogo's primary statement labels the weighted-share table in thousands and prints 127,205 diluted shares for FY2021 beside $1.28 diluted EPS."
+   },
+   {
+    "key": [
+     "0001324759",
+     "0001193125-12-164541",
+     2010
+    ],
+    "value": {
+     "decimal": "0.001"
+    },
+    "note": "Cereplast's statement-level EPS identities put both old denominators near 11.8M/16.0M; their comparative XBRL cells add a thousands multiplier."
+   },
+   {
+    "key": [
+     "0001324759",
+     "0001193125-12-164541",
+     2011
+    ],
+    "value": {
+     "decimal": "0.001"
+    }
+   },
+   {
+    "key": [
+     "0001737924",
+     "0001628280-24-007039",
+     2021
+    ],
+    "value": {
+     "decimal": "0.001"
+    },
+    "note": "Nuveen Churchill's FY2021 denominator is 12.849M; a later comparative alone exposes it as 12.849B under the ordinary shares unit."
+   },
+   {
+    "key": [
+     "0001756064",
+     "0001493152-26-014133",
+     2025
+    ],
+    "value": {
+     "decimal": "1000"
+    },
+    "note": "OmniAb's FY2025 statement prints 4,969 in a thousands share column, matching its $10.549M loss and $(2.23) diluted EPS."
+   },
+   {
+    "key": [
+     "0001627272",
+     "0001062993-19-001469",
+     2017
+    ],
+    "value": {
+     "decimal": "1000"
+    },
+    "note": "Osisko Gold Royalties prints 127,939 in a thousands share column between absolute 104.824M and 156.617M denominators."
+   },
+   {
+    "key": [
+     "0001712807",
+     "0001193125-18-152723",
+     2015
+    ],
+    "value": {
+     "decimal": "0.001"
+    },
+    "note": "PagSeguro's reports print absolute share quantities (for example, 332,174,824 diluted shares in FY2021). These seven selected comparative facts add a spurious thousands multiplier."
+   },
+   {
+    "key": [
+     "0001712807",
+     "0001193125-19-106992",
+     2016
+    ],
+    "value": {
+     "decimal": "0.001"
+    }
+   },
+   {
+    "key": [
+     "0001712807",
+     "0001193125-20-115076",
+     2017
+    ],
+    "value": {
+     "decimal": "0.001"
+    }
+   },
+   {
+    "key": [
+     "0001712807",
+     "0001628280-21-007622",
+     2018
+    ],
+    "value": {
+     "decimal": "0.001"
+    }
+   },
+   {
+    "key": [
+     "0001712807",
+     "0001628280-22-011586",
+     2019
+    ],
+    "value": {
+     "decimal": "0.001"
+    }
+   },
+   {
+    "key": [
+     "0001712807",
+     "0001628280-23-014131",
+     2020
+    ],
+    "value": {
+     "decimal": "0.001"
+    }
+   },
+   {
+    "key": [
+     "0001712807",
+     "0001628280-24-018744",
+     2021
+    ],
+    "value": {
+     "decimal": "0.001"
+    }
+   },
+   {
+    "key": [
+     "0001720592",
+     "0000950170-24-023102",
+     2021
+    ],
+    "value": {
+     "decimal": "0.001"
+    },
+    "note": "Repay's statements put the 2021-2025 diluted denominators near 83M-111M; the selected comparative observations alone are 1,000x too large."
+   },
+   {
+    "key": [
+     "0001720592",
+     "0000950170-25-030855",
+     2022
+    ],
+    "value": {
+     "decimal": "0.001"
+    }
+   },
+   {
+    "key": [
+     "0001720592",
+     "0001193125-26-098518",
+     2023
+    ],
+    "value": {
+     "decimal": "0.001"
+    }
+   },
+   {
+    "key": [
+     "0001720592",
+     "0001193125-26-098518",
+     2024
+    ],
+    "value": {
+     "decimal": "0.001"
+    }
+   },
+   {
+    "key": [
+     "0001720592",
+     "0001193125-26-098518",
+     2025
+    ],
+    "value": {
+     "decimal": "0.001"
+    }
+   },
+   {
+    "key": [
+     "0001516899",
+     "0001493152-22-007713",
+     2019
+    ],
+    "value": {
+     "decimal": "0.001"
+    },
+    "note": "Yatra's report prints 44,286,393 and 46,477,249, not billions."
+   },
+   {
+    "key": [
+     "0001516899",
+     "0001493152-22-007713",
+     2020
+    ],
+    "value": {
+     "decimal": "0.001"
+    }
+   },
+   {
+    "key": [
+     "0001041061",
+     "0001041061-11-000009",
+     2008
+    ],
+    "value": {
+     "decimal": "1000000"
+    },
+    "note": "Yum!'s old income statement presents the FY2008 diluted denominator as 491 million; Company Facts retains only the displayed 491."
+   },
+   {
+    "key": [
+     "0001581280",
+     "0001193125-19-313115",
+     2017
+    ],
+    "value": {
+     "decimal": "0.001"
+    },
+    "note": "Twist's FY2017 table reports 2,422,243 weighted shares, $(24.49) EPS and a $59.31m loss; the selected comparative count alone is 1,000x too large."
+   }
+  ]
+ },
+ "equivalent_class_history": {
+  "about": "The cited Berkshire statement also says, in words, that its reported count is on an equivalent Class A basis and each Class B share is 1/1,500 of Class A. Applying the reciprocal to EPS and the factor to counts puts the old derived history on the BRK-B security that today's quote and recent classed facts use.",
+  "shape": "map",
+  "entries": [
+   {
+    "key": [
+     "0001067983",
+     "BRK-B"
+    ],
+    "value": {
+     "decimal": "1500"
+    }
+   }
+  ]
+ },
+ "security_dimensions": {
+  "about": "A company-specific filing-backed bridge for an issuer whose standard facts do not identify the priced security.  U-Haul's FY2023-FY2026 reports allocate EPS and dividends between UHAL Voting Common and UHAL.B Series N Non-Voting Common. DERA preserves the voting class as these two issuer-defined members, while the Company Facts API flattens the non-voting sibling into UHAL.  ``EquityComponents`` is also widely used for equity roll-forwards and is not a safe global class axis; keep this exception exact to the verified CIK+ticker instead.",
+  "shape": "map",
+  "entries": [
+   {
+    "key": [
+     "0000004457",
+     "UHAL"
+    ],
+    "value": {
+     "set": [
+      [
+       "ClassOfStock",
+       "AmercoCommonStock"
+      ],
+      [
+       "ClassOfStock",
+       "CommonClassA"
+      ],
+      [
+       "EquityComponents",
+       "CommonStock"
+      ]
+     ]
+    },
+    "note": "The FY2026 filing moved the same voting security to the standard CommonClassA member; the report table still labels it Voting Stock."
+   }
+  ]
+ },
+ "security_sibling_dimensions": {
+  "about": "The other share class that shares EPS and dividends with a security listed in security_dimensions, read from the same filings (U-Haul: Series N non-voting common).",
+  "shape": "map",
+  "entries": [
+   {
+    "key": [
+     "0000004457",
+     "UHAL"
+    ],
+    "value": {
+     "set": [
+      [
+       "ClassOfStock",
+       "NonvotingCommonStock"
+      ]
+     ]
+    }
+   }
+  ]
+ }
+}

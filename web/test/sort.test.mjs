@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { compareRows, normalizeSort, updateSort } from "../src/sort.js";
+import { compareRows, normalizeSort, tableSort, updateSort } from "../src/sort.js";
 
 test("old single-column saved sorts remain valid", () => {
   assert.deepEqual(normalizeSort({ key: "pe", dir: -1 }), [{ key: "pe", dir: -1 }]);
@@ -40,4 +40,13 @@ test("missing secondary values stay last within equal primary scores", () => {
 
   rows.sort((a, b) => compareRows(a, b, sorts, valueOf));
   assert.deepEqual(rows.map((row) => row.ticker), ["KNOWN", "MISSING"]);
+});
+
+test("the default table sort is a real sort, and retired keys map onto it", () => {
+  const allowed = new Set(["ticker", "pe", "mcap"]);
+  assert.deepEqual(tableSort({ key: "fit", dir: 1 }, allowed), [{ key: "mcap", dir: 1 }]);
+  assert.deepEqual(tableSort(undefined, allowed), [{ key: "mcap", dir: 1 }]);
+  assert.deepEqual(tableSort([{ key: "gone", dir: 1 }], allowed), [{ key: "mcap", dir: 1 }]);
+  assert.deepEqual(tableSort([{ key: "pe", dir: -1 }, { key: "grade", dir: 1 }], allowed),
+    [{ key: "pe", dir: -1 }, { key: "mcap", dir: 1 }]);
 });
