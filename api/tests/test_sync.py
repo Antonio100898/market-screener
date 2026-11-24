@@ -1,19 +1,65 @@
 """Store and price-application tests — no network."""
 from dataclasses import replace
+import copy
 import json
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from screener import store, sync
-from screener.models import PriceHistory, Quote
+from screener.models import Fact, PriceHistory, Provenance, Quote
+from screener.sources import cover, inline_xbrl
 from screener.sources.prices import YahooPriceProvider
 from screener.sync import (apply_price, _restate_historical_ratios,
                            _statement_source_namespace, _validated_price_history)
 
 from tests.helpers import build
+
+
+def _provenance_leaf(tag: str, annual: bool) -> Provenance:
+    return Provenance(
+        concept=tag,
+        tag=f"us-gaap:{tag}",
+        fiscal_year=2025,
+        form="6-K",
+        accession="0000000123-26-000009",
+        filed=date(2026, 2, 28),
+        period_end=date(2025, 12, 31),
+        annual_accession="0000000123-26-000010" if annual else None,
+        annual_form="40-F" if annual else None,
+        annual_filed=date(2026, 3, 1) if annual else None,
+    )
+
+
+def test_uniform_derived_provenance_serializes_the_shared_annual_relationship():
+    left = _provenance_leaf("Assets", True)
+    right = _provenance_leaf("Equity", True)
+    fact = Fact(Decimal("1"), replace(
+        left, tag="us-gaap:Assets - us-gaap:Equity", components=(left, right),
+    ))
+
+    source = sync._source(fact)
+
+    assert source["annual_accn"] == "0000000123-26-000010"
+    assert all(component["annual_accn"] == "0000000123-26-000010"
+               for component in source["components"])
+
+
+def test_mixed_derived_provenance_does_not_claim_one_annual_relationship():
+    bound = _provenance_leaf("Assets", True)
+    unbound = _provenance_leaf("Equity", False)
+    fact = Fact(Decimal("1"), replace(
+        bound, tag="us-gaap:Assets - us-gaap:Equity", components=(bound, unbound),
+    ))
+
+    source = sync._source(fact)
+
+    assert "annual_accn" not in source
+    assert source["components"][0]["annual_accn"] == "0000000123-26-000010"
+    assert "annual_accn" not in source["components"][1]
 
 
 def row(ttm=5.0, tbvps=10.0):
@@ -169,9 +215,9 @@ def test_production_derivation_keeps_strict_row_and_attaches_assumed_quality(mon
 
     def fake_derive(*args, assume_absent_zero=False, **kwargs):
         calls.append(assume_absent_zero)
-        return "ok", assumed if assume_absent_zero else strict
+        return sync.DeriveResult("ok", assumed if assume_absent_zero else strict)
 
-    monkeypatch.setattr(sync, "_derive", fake_derive)
+    monkeypatch.setattr(sync, "_derive_result", fake_derive)
     bundle = SimpleNamespace(
         cik="0000000001", ticker="TEST", facts={}, dimensioned=None, receipt=None)
 
@@ -463,7 +509,8 @@ def test_historical_multiples_use_the_exchange_rate_at_each_fiscal_end():
     sync._price_the_ratio_history(
         priced,
         [(date(2025, 12, 20), 20.0)],
-        [(date(2025, 12, 19), 150.0)],
+        {"base": "USD", "counter": "JPY",
+         "closes": [(date(2025, 12, 19), 150.0)]},
     )
 
     cell = priced["annual_ratios"][2025]
@@ -1182,6 +1229,508 @@ def test_pending_foreign_annual_owns_the_cover_accession():
     assert sync._cover_accession(row) == "old20f"
 
 
+def _cover_sync_company(tmp_path, *, stored=False):
+    cik = "0000001800"
+    accession = "0001104659-26-043468"
+    conn = store.connect(tmp_path / "cover.db")
+    store.upsert_company(conn, cik, "ABT", "Abbott Laboratories")
+    store.put_snapshot(conn, cik, "ok", {
+        "cik": cik,
+        "ticker": "ABT",
+        "sources": {"assets": {"filed": "2026-02-20", "accn": accession}},
+    })
+    if stored:
+        store.set_cover(conn, cik, [{
+            "symbol": "ABT",
+            "title": "Old parsed cover",
+            "ratio": None,
+        }], accession)
+    conn.commit()
+    return conn, cik, accession
+
+
+class _CoverEdgar:
+    def __init__(self, cache_dir, raw, *, fail=False):
+        self.cache_dir = Path(cache_dir)
+        self.raw = raw
+        self.fail = fail
+        self.requests = []
+        self.submission_requests = []
+
+    def _request(self, url):
+        self.requests.append(url)
+        if self.fail:
+            raise RuntimeError("source unavailable")
+        return SimpleNamespace(content=self.raw)
+
+    def submissions(self, cik):
+        self.submission_requests.append(cik)
+        raise RuntimeError("submissions should not be needed")
+
+
+class _ContinuityEdgar(_CoverEdgar):
+    accession = "0001213900-26-103505"
+    document = "issuer-f3.htm"
+
+    def submissions(self, cik):
+        self.submission_requests.append(cik)
+        return {"filings": {"recent": {
+            "filingDate": ["2026-09-25"],
+            "form": ["F-3"],
+            "accessionNumber": [self.accession],
+            "primaryDocument": [self.document],
+        }}}
+
+
+def test_later_ticker_filing_is_retained_before_identity_parse(tmp_path, monkeypatch):
+    cik = "0001901215"
+    raw = (
+        b"Ordinary Shares, no par value per share. Our Ordinary Shares are "
+        b"listed on the Nasdaq Capital Market under the symbol BRNX."
+    )
+    edgar = _ContinuityEdgar(tmp_path / "cache", raw)
+    path = cover.primary_document_cache_path(
+        edgar.cache_dir, edgar.accession, edgar.document
+    )
+    resolve = sync.evidence.continuity_security
+
+    def resolve_after_retention(*args):
+        assert path.read_bytes() == raw
+        return resolve(*args)
+
+    monkeypatch.setattr(sync.evidence, "continuity_security", resolve_after_retention)
+    proved = sync._later_ticker_continuity(
+        edgar,
+        cik,
+        "BRNX",
+        "Nasdaq",
+        "2026-04-01",
+        [{
+            "symbol": "BNRG",
+            "title": "Ordinary Shares, no par value per share",
+            "ratio": None,
+            "accn": "annual-1",
+        }],
+    )
+
+    assert proved[:3] == (
+        {
+            "symbol": "BRNX",
+            "previous_symbol": "BNRG",
+            "title": "Ordinary Shares, no par value per share",
+            "ratio": None,
+            "accn": "annual-1",
+            "exchange": "Nasdaq",
+            "basis_accn": "annual-1",
+        },
+        edgar.accession,
+        "2026-09-25",
+    )
+    assert proved[3] == path
+
+
+def test_missing_later_filing_bytes_fail_closed(tmp_path):
+    edgar = _ContinuityEdgar(tmp_path / "cache", b"", fail=True)
+
+    assert sync._later_ticker_continuity(
+        edgar,
+        "0001901215",
+        "BRNX",
+        "Nasdaq",
+        "2026-04-01",
+        [{
+            "symbol": "BNRG",
+            "title": "Ordinary Shares, no par value per share",
+            "ratio": None,
+            "accn": "annual-1",
+        }],
+    ) is None
+    assert not cover.primary_document_cache_path(
+        edgar.cache_dir, edgar.accession, edgar.document
+    ).exists()
+
+
+@pytest.mark.parametrize("prior", [
+    [],
+    [{
+        "symbol": "NOTE",
+        "title": "5.000% Senior Notes due 2030",
+        "ratio": None,
+        "accn": "annual-1",
+    }],
+])
+def test_later_filing_is_not_fetched_without_supported_annual_security(tmp_path, prior):
+    edgar = _ContinuityEdgar(tmp_path / "cache", b"unused")
+
+    assert sync._later_ticker_continuity(
+        edgar,
+        "0001901215",
+        "BRNX",
+        "Nasdaq",
+        "2026-04-01",
+        prior,
+    ) is None
+    assert edgar.submission_requests == []
+    assert edgar.requests == []
+
+
+def test_annual_reread_reselects_retained_continuity_without_sec_access(
+    tmp_path, monkeypatch
+):
+    cik = "0001901215"
+    annual_a = "0001213900-26-034046"
+    annual_a2 = "0001213900-27-034046"
+    later_l = "0001213900-26-103505"
+    conn = store.connect(tmp_path / "continuity.db")
+    store.upsert_company(conn, cik, "NEW", "Issuer")
+    store.set_metadata(conn, cik, None, None, "Nasdaq", None)
+    conn.execute("UPDATE company SET listed = 'y' WHERE cik = ?", (cik,))
+    annual_security = {
+        "symbol": "OLD",
+        "title": "Common Shares, no par value",
+        "ratio": None,
+    }
+    store.set_cover(conn, cik, [annual_security], annual_a, "2026-04-01")
+    store.set_cover_continuity(conn, cik, {
+        **annual_security,
+        "previous_symbol": "OLD",
+        "symbol": "NEW",
+        "exchange": "Nasdaq",
+        "basis_accn": annual_a,
+    }, later_l, "2026-09-25")
+    store.put_snapshot(conn, cik, "foreign", None)
+    conn.commit()
+
+    raw_a = (
+        b"Title of 12(b) Security Common Shares, no par value "
+        b"Trading Symbol OLD Security Exchange Name Nasdaq"
+    )
+    edgar = _CoverEdgar(tmp_path / "cache", b"", fail=True)
+    facts = edgar.cache_dir / f"companyfacts_{cik}.json"
+    facts.parent.mkdir(parents=True)
+    facts.write_text("{}")
+    path_a = cover.report_cache_path(edgar.cache_dir, annual_a, 1)
+    path_a.parent.mkdir(parents=True)
+    path_a.write_bytes(raw_a)
+    monkeypatch.setattr(sync, "EdgarClient", lambda: edgar)
+    current = [annual_a, "2026-04-01"]
+    monkeypatch.setattr(sync, "_current_supported_annual", lambda _facts: tuple(current))
+    observations_before = [tuple(row) for row in conn.execute(
+        """SELECT accn, symbol, title, exchange, ratio, filed, basis_accn, observed_at
+           FROM security_cover_observation WHERE cik = ? ORDER BY accn, symbol""",
+        (cik,),
+    )]
+
+    sync.cover_pages(
+        conn, progress=lambda *_args: None, foreign_only=True,
+        ciks={cik}, reparse=True,
+    )
+
+    assert edgar.requests == []
+    assert edgar.submission_requests == []
+    assert store.cover_for(conn, cik, "OLD") is None
+    assert store.cover_for(conn, cik, "NEW")["accn"] == later_l
+    assert [tuple(row) for row in conn.execute(
+        """SELECT accn, symbol, title, exchange, ratio, filed, basis_accn, observed_at
+           FROM security_cover_observation WHERE cik = ? ORDER BY accn, symbol""",
+        (cik,),
+    )] == observations_before
+    assert store.needs_recompute(conn) == []
+
+    raw_a2 = raw_a.replace(b"OLD", b"OLD2")
+    path_a2 = cover.report_cache_path(edgar.cache_dir, annual_a2, 1)
+    path_a2.parent.mkdir(parents=True)
+    path_a2.write_bytes(raw_a2)
+    current[:] = [annual_a2, "2027-04-01"]
+    sync.cover_pages(
+        conn, progress=lambda *_args: None, foreign_only=True,
+        ciks={cik}, reparse=True,
+    )
+
+    assert edgar.requests == []
+    assert edgar.submission_requests == [cik]
+    assert store.cover_for(conn, cik, "NEW") is None
+    assert store.cover_for(conn, cik, "OLD2")["accn"] == annual_a2
+    assert store.needs_recompute(conn) == [cik]
+
+
+def test_cover_reparse_requires_an_explicit_cik_set(tmp_path):
+    conn, _, _ = _cover_sync_company(tmp_path)
+
+    with pytest.raises(ValueError, match="explicit CIK set"):
+        sync.cover_pages(conn, reparse=True)
+
+
+def test_default_cover_sync_skips_a_covered_immutable_accession(
+    tmp_path, monkeypatch
+):
+    conn, _, _ = _cover_sync_company(tmp_path, stored=True)
+    conn.execute("UPDATE security_cover SET symbol = 'ABT/ALT'")
+    conn.commit()
+    edgar = _CoverEdgar(tmp_path / "cache", b"unused")
+    monkeypatch.setattr(sync, "EdgarClient", lambda: edgar)
+
+    sync.cover_pages(conn, progress=lambda *_args: None)
+
+    assert edgar.requests == []
+
+
+def test_cover_reparse_atomically_caches_exact_bytes_and_reuses_them(
+    tmp_path, monkeypatch
+):
+    conn, cik, accession = _cover_sync_company(tmp_path, stored=True)
+    raw = (
+        b"Title of 12(b) Security Common Shares, Without Par Value "
+        b"Trading Symbol ABT Security Exchange Name NYSE"
+    )
+    edgar = _CoverEdgar(tmp_path / "cache", raw)
+    monkeypatch.setattr(sync, "EdgarClient", lambda: edgar)
+    path = cover.report_cache_path(edgar.cache_dir, accession, 1)
+    parse = cover.securities
+
+    def parse_after_retention(document):
+        assert path.read_bytes() == raw
+        return parse(document)
+
+    monkeypatch.setattr(cover, "securities", parse_after_retention)
+
+    sync.cover_pages(
+        conn, progress=lambda *_args: None, ciks={cik}, reparse=True
+    )
+
+    assert len(edgar.requests) == 1
+    assert store.cover_for(conn, cik, "ABT")["title"] == (
+        "Common Shares, Without Par Value"
+    )
+
+    edgar.fail = True
+    store.set_cover(conn, cik, [{
+        "symbol": "ABT",
+        "title": "Stale parsed cover",
+        "ratio": None,
+    }], accession)
+    sync.cover_pages(
+        conn, progress=lambda *_args: None, ciks={cik}, reparse=True
+    )
+
+    assert len(edgar.requests) == 1
+    assert store.cover_for(conn, cik, "ABT")["title"] == (
+        "Common Shares, Without Par Value"
+    )
+
+
+def test_failed_cover_fetch_keeps_existing_parse_and_creates_no_cache(
+    tmp_path, monkeypatch
+):
+    conn, cik, accession = _cover_sync_company(tmp_path, stored=True)
+    edgar = _CoverEdgar(tmp_path / "cache", b"", fail=True)
+    monkeypatch.setattr(sync, "EdgarClient", lambda: edgar)
+
+    sync.cover_pages(
+        conn, progress=lambda *_args: None, ciks={cik}, reparse=True
+    )
+
+    assert len(edgar.requests) == len(cover.COVER_REPORTS)
+    assert store.cover_for(conn, cik, "ABT")["title"] == "Old parsed cover"
+    assert not any(
+        cover.report_cache_path(edgar.cache_dir, accession, report).exists()
+        for report in cover.COVER_REPORTS
+    )
+
+
+def test_cached_foreign_reparse_makes_no_request_and_keeps_stored_ratio(
+    tmp_path, monkeypatch
+):
+    cik = "0001110646"
+    accession = "0001104659-26-043468"
+    conn = store.connect(tmp_path / "foreign-cover.db")
+    store.upsert_company(conn, cik, "NTES", "NetEase")
+    conn.execute("UPDATE company SET listed = 'y' WHERE cik = ?", (cik,))
+    store.put_snapshot(conn, cik, "foreign", None)
+    store.set_cover(conn, cik, [{
+        "symbol": "NTES",
+        "title": "American Depositary Shares",
+        "ratio": Decimal("5"),
+    }], accession)
+    conn.commit()
+
+    raw = (
+        b"Title of 12(b) Security American Depositary Shares "
+        b"Trading Symbol NTES Security Exchange Name NASDAQ"
+    )
+    edgar = _CoverEdgar(tmp_path / "cache", raw)
+    facts = edgar.cache_dir / f"companyfacts_{cik}.json"
+    facts.parent.mkdir(parents=True)
+    facts.write_text("{}")
+    path = cover.report_cache_path(edgar.cache_dir, accession, 2)
+    path.parent.mkdir(parents=True)
+    path.write_bytes(raw)
+    monkeypatch.setattr(sync, "EdgarClient", lambda: edgar)
+    monkeypatch.setattr(
+        sync,
+        "_current_supported_annual",
+        lambda _facts: (accession, "2026-02-20"),
+    )
+
+    sync.cover_pages(
+        conn,
+        progress=lambda *_args: None,
+        foreign_only=True,
+        ciks={cik},
+        reparse=True,
+    )
+
+    assert edgar.requests == []
+    assert edgar.submission_requests == []
+    assert store.cover_for(conn, cik, "NTES")["ratio"] == "5"
+
+
+def _foreign_cover_reparse(tmp_path, monkeypatch, raw_report, raw_primary=b""):
+    cik = "0001333141"
+    ticker = "FMS"
+    accession = "0001104659-26-019005"
+    primary_document = "fms-20251231x20f.htm"
+    conn = store.connect(tmp_path / "foreign-ratio.db")
+    store.upsert_company(conn, cik, ticker, "Fresenius Medical Care")
+    conn.execute("UPDATE company SET listed = 'y' WHERE cik = ?", (cik,))
+    store.put_snapshot(conn, cik, "foreign", None)
+    conn.commit()
+
+    class Edgar(_CoverEdgar):
+        def submissions(self, requested_cik):
+            self.submission_requests.append(requested_cik)
+            return {
+                "filings": {
+                    "recent": {
+                        "accessionNumber": [accession],
+                        "primaryDocument": [primary_document],
+                        "filingDate": ["2026-02-24"],
+                    }
+                }
+            }
+
+    edgar = Edgar(tmp_path / "cache", raw_primary)
+    facts = edgar.cache_dir / f"companyfacts_{cik}.json"
+    facts.parent.mkdir(parents=True)
+    facts.write_text("{}")
+    report_path = cover.report_cache_path(edgar.cache_dir, accession, 1)
+    report_path.parent.mkdir(parents=True)
+    report_path.write_bytes(raw_report)
+    monkeypatch.setattr(sync, "EdgarClient", lambda: edgar)
+    monkeypatch.setattr(
+        sync,
+        "_current_supported_annual",
+        lambda _facts: (accession, "2026-02-24"),
+    )
+    return conn, edgar, cik, ticker, accession, primary_document
+
+
+def test_retained_r_report_can_supply_one_exact_unresolved_class(
+    tmp_path, monkeypatch
+):
+    raw = (
+        b"<table><tr><td>Title of 12(b) Security</td><td>American Depositary "
+        b"Shares</td></tr><tr><td>Trading Symbol</td><td>FMS</td></tr></table>"
+        b" Where ADSs are held, two ADSs represent one ordinary share."
+    )
+    conn, edgar, cik, ticker, _, _ = _foreign_cover_reparse(
+        tmp_path, monkeypatch, raw
+    )
+
+    sync.cover_pages(
+        conn,
+        progress=lambda *_args: None,
+        foreign_only=True,
+        ciks={cik},
+        reparse=True,
+    )
+
+    assert edgar.requests == []
+    assert edgar.submission_requests == []
+    assert store.cover_for(conn, cik, ticker)["ratio"] == "0.5"
+
+
+def test_primary_document_is_retained_before_ratio_parse_and_reused(
+    tmp_path, monkeypatch
+):
+    raw_report = (
+        b"<table><tr><td>Title of 12(b) Security</td><td>American Depositary "
+        b"Shares</td></tr><tr><td>Trading Symbol</td><td>FMS</td></tr></table>"
+    )
+    raw_primary = b"Where ADSs are held, two ADSs represent one ordinary share."
+    conn, edgar, cik, ticker, accession, primary_document = _foreign_cover_reparse(
+        tmp_path, monkeypatch, raw_report, raw_primary
+    )
+    primary_path = cover.primary_document_cache_path(
+        edgar.cache_dir, accession, primary_document
+    )
+    parse = cover.depositary_ratio
+
+    def parse_after_retention(text):
+        if "two ADSs represent" in text:
+            assert primary_path.read_bytes() == raw_primary
+        return parse(text)
+
+    monkeypatch.setattr(cover, "depositary_ratio", parse_after_retention)
+
+    sync.cover_pages(
+        conn,
+        progress=lambda *_args: None,
+        foreign_only=True,
+        ciks={cik},
+        reparse=True,
+    )
+
+    assert len(edgar.requests) == 1
+    assert store.cover_for(conn, cik, ticker)["ratio"] == "0.5"
+
+    conn.execute(
+        "UPDATE security_cover SET ratio = NULL WHERE cik = ? AND symbol = ?",
+        (cik, ticker),
+    )
+    conn.commit()
+    edgar.fail = True
+    edgar.requests.clear()
+    edgar.submission_requests.clear()
+    sync.cover_pages(
+        conn,
+        progress=lambda *_args: None,
+        foreign_only=True,
+        ciks={cik},
+        reparse=True,
+    )
+
+    assert edgar.requests == []
+    assert edgar.submission_requests == []
+    assert store.cover_for(conn, cik, ticker)["ratio"] == "0.5"
+
+
+def test_conflicting_primary_document_relations_remain_unresolved(
+    tmp_path, monkeypatch
+):
+    raw_report = (
+        b"<table><tr><td>Title of 12(b) Security</td><td>American Depositary "
+        b"Shares</td></tr><tr><td>Trading Symbol</td><td>FMS</td></tr></table>"
+    )
+    raw_primary = (
+        b"Each ADS represents eight common shares. Historical ADSs each "
+        b"represented one common share."
+    )
+    conn, _, cik, ticker, _, _ = _foreign_cover_reparse(
+        tmp_path, monkeypatch, raw_report, raw_primary
+    )
+
+    sync.cover_pages(
+        conn,
+        progress=lambda *_args: None,
+        foreign_only=True,
+        ciks={cik},
+        reparse=True,
+    )
+
+    assert store.cover_for(conn, cik, ticker)["ratio"] is None
+
+
 def test_an_award_total_says_which_kinds_it_contains():
     """A company that tags only options has said nothing about its restricted stock,
     so the total names its own basis rather than implying the other half is zero."""
@@ -1629,16 +2178,17 @@ def test_cached_fx_is_used_only_while_current_and_is_disclosed():
     assert sync._usable_cached_fx(cached, date(2026, 12, 1)) is None
     usable = sync._usable_cached_fx(cached, date(2026, 11, 23))
 
+    pair = ("USD", "JPY")
     priced = {"reporting_currency": "JPY", "fx_warning": {"kind": "FX_UNAVAILABLE"}}
-    sync._attach_fx(priced, usable)
+    sync._set_fx_records(priced, {pair: usable})
     assert priced["fx"]["rate"] == 150.0
     assert priced["fx_warning"]["kind"] == "FX_CACHED"
 
     fresh = {k: v for k, v in cached.items()}
-    sync._attach_fx(priced, fresh)
+    sync._set_fx_records(priced, {pair: fresh})
     assert "fx_warning" not in priced
 
-    sync._attach_fx(priced, None)
+    sync._set_fx_records(priced, {pair: None})
     assert "fx" not in priced and priced["fx_warning"]["kind"] == "FX_UNAVAILABLE"
 
 
@@ -1723,6 +2273,49 @@ def test_shipped_row_keeps_displayed_and_audited_fields_only():
     assert shipped["management_holdings"] == {"total_shares": 5, "people": [{"name": "A"}]}
 
 
+def test_shipped_row_says_each_source_once_and_keeps_it_recoverable():
+    full = {"tag": "us-gaap:NetIncomeLoss", "form": "10-K", "accn": "a1", "end": "2025-12-31",
+            "filed": "2026-02-01", "start": "2025-01-01", "unit": "USD",
+            "concept": "NetIncomeLoss"}
+    capex = {**full, "tag": "us-gaap:PaymentsToAcquirePropertyPlantAndEquipment",
+             "concept": "Capital expenditure (cash outflow magnitude; source signed negative)"}
+    witness = [{"outcome": "ORDINARY_ONLY"}]
+    part = {"tag": "jppfs_cor:ShareholdersEquity", "equity_class_evidence": witness}
+    equity = lambda: {"value": 1.0, "source": {"tag": "x", "equity_class_evidence": witness,
+                                               "components": [dict(part), dict(part)]}}
+    row = sync.ship_row({"cik": "1", "owner_earnings": {
+        "caveats": ["c"], "capital_including_cash_evidence": {}, "annual_per_share": {"2025": {
+            "maintenance_estimate": 5.0, "reported_earnings_assumption": 5.0,
+            "all_capex_floor": 4.0, "earnings_after_total_capex": 4.0,
+            "maintenance_estimate_per_share": .5, "reported_earnings_assumption_per_share": .5,
+            "all_capex_floor_per_share": .4, "earnings_after_total_capex_per_share": .4,
+            "cash_flow_bridge": {
+                "net_income": [9.0, full["tag"], "10-K", "a1", "2025-12-31", "USD", None, dict(full)],
+                "total_capital_expenditure": [2.0, capex["tag"], "10-K", "a1", "2025-12-31",
+                                              "USD", None, dict(capex)],
+                "free_cash_flow": 7.0}}}},
+        "equity_evidence": {"current": equity(), "parent": equity(), "annual": {"2025": equity()}}})
+
+    oe = row["owner_earnings"]
+    assert "caveats" not in oe and "capital_including_cash_evidence" not in oe
+    cell = oe["annual_per_share"]["2025"]
+    assert set(cell) == {"maintenance_estimate", "all_capex_floor", "maintenance_estimate_per_share",
+                         "all_capex_floor_per_share", "cash_flow_bridge"}
+    bridge = cell["cash_flow_bridge"]
+    assert bridge["net_income"][7] == {"filed": "2026-02-01", "start": "2025-01-01"}
+    assert sync.bridge_point_source(bridge["net_income"]) == full
+    assert sync.bridge_point_source(bridge["total_capital_expenditure"]) == capex
+    for name in ("current", "annual"):
+        source = (row["equity_evidence"][name] if name == "current"
+                  else row["equity_evidence"]["annual"]["2025"])["source"]
+        assert source["equity_class_evidence"] == witness
+        assert all("equity_class_evidence" not in p for p in source["components"])
+    parent = row["equity_evidence"]["parent"]["source"]
+    assert "equity_class_evidence" not in parent
+    assert all("equity_class_evidence" not in p for p in parent["components"])
+    assert sync.ship_row(copy.deepcopy(row)) == row  # already-shipped rows are unchanged
+
+
 def test_insider_share_class_flag_is_stored_and_reaches_the_payload(tmp_path):
     conn = store.connect(tmp_path / "insiders.db")
     person = {"cik": "1", "source": "SEC", "person": "9", "name": "A. Director",
@@ -1774,3 +2367,389 @@ def test_insiders_count_the_class_the_ticker_prices(tmp_path, monkeypatch):
                         lambda latest, class_titles=None: seen.update(class_titles) or [])
     sync.insiders(conn, progress=lambda *_: None)
     assert seen == {"0000000001": "Class A Common Stock"}
+
+class _InlineEdgar:
+    def __init__(
+        self, cache_dir, *, include_instance=True, unsafe=False, fail=None,
+        annual_html=None,
+    ):
+        self.cache_dir = cache_dir
+        self.calls = []
+        self.fail = fail
+        self.annual_html = annual_html
+        names = [
+            "annual.htm", "FilingSummary.xml", "issuer.xsd", "issuer_pre.xml",
+        ]
+        if include_instance:
+            names.append("annual_htm.xml")
+        if unsafe:
+            names.append("../escape.xml")
+        self.index = json.dumps({
+            "directory": {"item": [{"name": name} for name in names]},
+        }).encode()
+
+    def submissions(self, cik):
+        return {
+            "name": "Example PLC",
+            "filings": {"recent": {
+                "accessionNumber": ["0000000001-26-000001"],
+                "form": ["20-F"],
+                "filingDate": ["2026-03-01"],
+                "reportDate": ["2025-12-31"],
+                "primaryDocument": ["annual.htm"],
+            }},
+        }
+
+    def _request(self, url):
+        self.calls.append(url)
+        if self.fail and url.endswith(self.fail):
+            raise RuntimeError("fetch failed")
+        if self.annual_html is not None and url.endswith("annual.htm"):
+            return SimpleNamespace(content=self.annual_html)
+        return SimpleNamespace(
+            content=(self.index if url.endswith("index.json") else url.encode()),
+        )
+
+
+class _IncorporatedInlineEdgar:
+    annual_accession = "0000000001-26-000010"
+    source_accession = "0000000001-26-000009"
+
+    def __init__(
+        self, cache_dir, *, linked_cik="1", linked_accession=None,
+        linked_document="statements.htm", source_document="statements.htm",
+        source_form="6-K", source_filed="2026-03-01", second_link=False,
+        list_linked_document=True, fail=None,
+    ):
+        self.cache_dir = cache_dir
+        self.fail = fail
+        self.linked_accession = linked_accession or self.source_accession
+        linked_digits = self.linked_accession.replace("-", "")
+        other = (
+            '<a href="https://www.sec.gov/Archives/edgar/data/1/'
+            '000000000126000008/other.htm">Audited annual financial statements</a>'
+            if second_link else ""
+        )
+        self.annual_html = (
+            '<html><a href="https://www.sec.gov/Archives/edgar/data/'
+            f'{linked_cik}/{linked_digits}/{linked_document}">'
+            'Audited annual consolidated financial statements</a>'
+            f'{other}<p>Incorporated by reference from the registrant\'s Form 6-K.</p>'
+            '</html>'
+        ).encode()
+        self.annual_index = json.dumps({
+            "directory": {"item": [{"name": "annual.htm"}]},
+        }).encode()
+        source_names = {
+            source_document, "statements_htm.xml", "FilingSummary.xml",
+            "issuer.xsd", "issuer_pre.xml",
+        }
+        if list_linked_document:
+            source_names.add(linked_document)
+        self.source_index = json.dumps({
+            "directory": {"item": [{"name": name} for name in sorted(source_names)]},
+        }).encode()
+        self.source_document = source_document
+        self.source_form = source_form
+        self.source_filed = source_filed
+
+    def submissions(self, cik):
+        return {
+            "name": "Example PLC",
+            "filings": {"recent": {
+                "accessionNumber": [self.annual_accession, self.source_accession],
+                "form": ["40-F", self.source_form],
+                "filingDate": ["2026-03-01", self.source_filed],
+                "reportDate": ["2025-12-31", "2025-12-31"],
+                "primaryDocument": ["annual.htm", self.source_document],
+            }},
+        }
+
+    def _request(self, url):
+        if self.fail and url.endswith(self.fail):
+            raise RuntimeError("fetch failed")
+        if url.endswith("index.json"):
+            raw = (self.source_index if self.source_accession.replace("-", "") in url
+                   else self.annual_index)
+        elif url.endswith("annual.htm"):
+            raw = self.annual_html
+        else:
+            raw = url.encode()
+        return SimpleNamespace(content=raw)
+
+
+def test_inline_acquisition_requires_explicit_bounded_ciks(tmp_path):
+    conn = store.connect(tmp_path / "store.db")
+
+    with pytest.raises(ValueError, match="explicit CIK set"):
+        sync.retain_inline_statements(conn, set(), edgar=_InlineEdgar(tmp_path))
+
+
+def test_inline_acquisition_publishes_after_all_bytes_and_is_idempotent(
+    tmp_path, monkeypatch,
+):
+    conn = store.connect(tmp_path / "store.db")
+    edgar = _InlineEdgar(tmp_path)
+    verified = []
+
+    def verify(manifest, cache_dir, cik, **kwargs):
+        if not verified:
+            assert not inline_xbrl.current_manifest_path(cache_dir, cik).exists()
+        directory = inline_xbrl.accession_directory(
+            cache_dir, manifest["annual"]["accession"]
+        )
+        assert all((directory / record["document"]).exists()
+                   for record in manifest["files"].values())
+        verified.append(cik)
+        return {}
+
+    monkeypatch.setattr(sync, "_verified_inline_manifest", verify)
+    first = sync.retain_inline_statements(
+        conn, {"1"}, progress=lambda *args: None, edgar=edgar,
+    )
+
+    assert first["0000000001"]["state"] == "activated"
+    assert verified == ["0000000001"]
+    assert conn.execute("SELECT reason FROM snapshot_dirty").fetchone()["reason"].endswith(
+        "0000000001-26-000001"
+    )
+    assert all(url.startswith("https://www.sec.gov/Archives/edgar/data/1/")
+               for url in edgar.calls)
+
+    conn.execute("DELETE FROM snapshot_dirty")
+    conn.commit()
+    second = sync.retain_inline_statements(
+        conn, {"0000000001"}, progress=lambda *args: None, edgar=edgar,
+    )
+    assert second["0000000001"]["state"] == "reused"
+    assert conn.execute("SELECT * FROM snapshot_dirty").fetchone() is None
+
+
+def test_direct_annual_instance_wins_over_unrelated_incorporation_text(
+    tmp_path, monkeypatch,
+):
+    conn = store.connect(tmp_path / "store.db")
+    edgar = _InlineEdgar(
+        tmp_path,
+        annual_html=(
+            b"<html><p>Some exhibits are incorporated by reference from Form 6-K."
+            b"</p></html>"
+        ),
+    )
+    seen = []
+    monkeypatch.setattr(
+        sync, "_verified_inline_manifest",
+        lambda manifest, *_: seen.append(manifest) or {"facts": {}},
+    )
+
+    result = sync.retain_inline_statements(
+        conn, {"1"}, progress=lambda *args: None, edgar=edgar,
+    )
+
+    assert result["0000000001"]["state"] == "activated"
+    assert seen[0]["relationship"] == "direct_annual"
+    assert seen[0]["source"]["accession"] == "0000000001-26-000001"
+
+
+def test_incoherent_direct_wrapper_falls_back_to_incorporated_statements(
+    tmp_path, monkeypatch,
+):
+    conn = store.connect(tmp_path / "store.db")
+    edgar = _IncorporatedInlineEdgar(tmp_path)
+    edgar.annual_index = json.dumps({
+        "directory": {"item": [{"name": name} for name in [
+            "annual.htm", "annual_htm.xml", "FilingSummary.xml",
+            "issuer.xsd", "issuer_pre.xml",
+        ]]},
+    }).encode()
+    seen = []
+
+    def verify(manifest, *_):
+        seen.append(manifest["relationship"])
+        if manifest["relationship"] == "direct_annual":
+            raise ValueError(
+                "retained Inline-XBRL statement has no coherent annual balance"
+            )
+        return {"facts": {}}
+
+    monkeypatch.setattr(sync, "_verified_inline_manifest", verify)
+
+    result = sync.retain_inline_statements(
+        conn, {"1"}, progress=lambda *args: None, edgar=edgar,
+    )
+
+    assert result["0000000001"]["state"] == "activated"
+    assert seen == ["direct_annual", "incorporated_annual_exhibit"]
+    manifest = inline_xbrl.read_current_manifest(tmp_path, "1")
+    assert manifest["relationship"] == "incorporated_annual_exhibit"
+
+
+def test_inline_acquisition_publishes_one_verified_incorporated_sec_exhibit(
+    tmp_path, monkeypatch,
+):
+    conn = store.connect(tmp_path / "store.db")
+    edgar = _IncorporatedInlineEdgar(tmp_path)
+    seen = []
+
+    def verify(manifest, cache_dir, cik):
+        seen.append(manifest)
+        assert manifest["relationship"] == "incorporated_annual_exhibit"
+        assert manifest["annual"]["accession"] == edgar.annual_accession
+        assert manifest["source"]["accession"] == edgar.source_accession
+        assert set(manifest["files"]) == {
+            "annual_index", "annual_primary_document", "source_index",
+            "instance", "filing_summary", "presentation", "schema",
+            "primary_document",
+        }
+        for role, record in manifest["files"].items():
+            accession = (edgar.annual_accession if role.startswith("annual_")
+                         else edgar.source_accession)
+            directory = inline_xbrl.accession_directory(cache_dir, accession)
+            assert (directory / record["document"]).exists()
+        return {"facts": {}}
+
+    monkeypatch.setattr(sync, "_verified_inline_manifest", verify)
+
+    result = sync.retain_inline_statements(
+        conn, {"1"}, progress=lambda *args: None, edgar=edgar,
+    )
+
+    assert result["0000000001"] == {
+        "state": "activated", "accession": edgar.annual_accession,
+    }
+    assert len(seen) == 1
+    persisted = inline_xbrl.read_current_manifest(tmp_path, "1")
+    assert persisted["relationship_evidence"]["document"] == "statements.htm"
+
+
+def test_incorporated_statement_document_may_differ_from_source_filing_primary(
+    tmp_path, monkeypatch,
+):
+    conn = store.connect(tmp_path / "store.db")
+    edgar = _IncorporatedInlineEdgar(
+        tmp_path,
+        linked_document="statements.htm",
+        source_document="filing-wrapper.htm",
+    )
+    seen = []
+    monkeypatch.setattr(
+        sync, "_verified_inline_manifest",
+        lambda manifest, *_: seen.append(manifest) or {"facts": {}},
+    )
+
+    result = sync.retain_inline_statements(
+        conn, {"1"}, progress=lambda *args: None, edgar=edgar,
+    )
+
+    assert result["0000000001"]["state"] == "activated"
+    assert seen[0]["source"]["document"] == "statements.htm"
+    assert seen[0]["source"]["filing_document"] == "filing-wrapper.htm"
+
+
+@pytest.mark.parametrize(("kwargs", "message"), [
+    ({"linked_cik": "2"}, "ambiguous_incorporated_statement_links:0"),
+    ({"linked_accession": "0000000001-26-000099"}, "absent or ambiguous"),
+    ({"linked_document": "other.htm", "list_linked_document": False},
+     "absent from its index"),
+    ({"source_form": "8-K"}, "does not match Form 6-K"),
+    ({"source_filed": "2026-03-02"}, "later than annual wrapper"),
+    ({"second_link": True}, "ambiguous_incorporated_statement_links:2"),
+])
+def test_incorporated_acquisition_rejects_identity_and_relationship_mismatch(
+    tmp_path, kwargs, message,
+):
+    conn = store.connect(tmp_path / "store.db")
+    result = sync.retain_inline_statements(
+        conn, {"1"}, progress=lambda *args: None,
+        edgar=_IncorporatedInlineEdgar(tmp_path, **kwargs),
+    )
+
+    row = result["0000000001"]
+    assert message in (row.get("error") or row.get("relationship") or "")
+    assert not inline_xbrl.current_manifest_path(tmp_path, "1").exists()
+
+
+def test_partial_incorporated_fetch_never_publishes_a_manifest(tmp_path):
+    conn = store.connect(tmp_path / "store.db")
+    result = sync.retain_inline_statements(
+        conn, {"1"}, progress=lambda *args: None,
+        edgar=_IncorporatedInlineEdgar(tmp_path, fail="issuer.xsd"),
+    )
+
+    assert result["0000000001"]["state"] == "error"
+    assert not inline_xbrl.current_manifest_path(tmp_path, "1").exists()
+
+
+def test_partial_inline_fetch_never_publishes_a_manifest(tmp_path, monkeypatch):
+    conn = store.connect(tmp_path / "store.db")
+    edgar = _InlineEdgar(tmp_path, fail="issuer.xsd")
+    monkeypatch.setattr(
+        inline_xbrl, "verify_manifest",
+        lambda *args, **kwargs: pytest.fail("partial source must not parse"),
+    )
+
+    result = sync.retain_inline_statements(
+        conn, {"0000000001"}, progress=lambda *args: None, edgar=edgar,
+    )
+
+    assert result["0000000001"]["state"] == "error"
+    assert not inline_xbrl.current_manifest_path(tmp_path, "0000000001").exists()
+    assert conn.execute("SELECT * FROM snapshot_dirty").fetchone() is None
+
+
+def test_inline_job_rejects_missing_incorporation_evidence(
+    tmp_path, monkeypatch,
+):
+    conn = store.connect(tmp_path / "store.db")
+    edgar = _InlineEdgar(tmp_path, include_instance=False)
+    monkeypatch.setattr(
+        inline_xbrl, "verify_manifest",
+        lambda *args, **kwargs: pytest.fail("unsupported source must not parse"),
+    )
+
+    result = sync.retain_inline_statements(
+        conn, {"0000000001"}, progress=lambda *args: None, edgar=edgar,
+    )
+
+    assert result["0000000001"] == {
+        "state": "unsupported_relationship",
+        "relationship": "incorporated_filing_relationship",
+    }
+    assert not inline_xbrl.current_manifest_path(tmp_path, "0000000001").exists()
+
+
+def test_inline_index_rejects_unsafe_archive_paths(tmp_path, monkeypatch):
+    conn = store.connect(tmp_path / "store.db")
+    edgar = _InlineEdgar(tmp_path, unsafe=True)
+    monkeypatch.setattr(
+        inline_xbrl, "verify_manifest",
+        lambda *args, **kwargs: pytest.fail("unsafe source must not parse"),
+    )
+
+    result = sync.retain_inline_statements(
+        conn, {"0000000001"}, progress=lambda *args: None, edgar=edgar,
+    )
+
+    assert result["0000000001"]["state"] == "error"
+    assert "unsafe SEC filing document name" in result["0000000001"]["error"]
+    assert not (tmp_path / "escape.xml").exists()
+
+
+def test_process_worker_uses_the_same_retained_supplement_loader(tmp_path, monkeypatch):
+    cik = "0000000001"
+    (tmp_path / f"companyfacts_{cik}.json").write_text(json.dumps({"facts": {}}))
+    monkeypatch.setattr(
+        inline_xbrl, "load_retained_supplement",
+        lambda cache, requested, facts: ({"facts": {}, "supplement": requested}, "applied"),
+    )
+    monkeypatch.setattr(
+        sync, "_derive_evidence",
+        lambda bundle, assume_absent_zero=False: (
+            "ok", {"supplement": bundle.facts["supplement"],
+                   "state": bundle.supplement_state},
+        ),
+    )
+
+    assert sync._derive_cached_worker((cik, "TEST", None, str(tmp_path))) == (
+        cik, ("ok", {"supplement": cik, "state": "applied"}),
+    )

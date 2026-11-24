@@ -1,4 +1,5 @@
 import { cashFlowEvidence, fcfRevenueHistory, capexOcfHistory } from "./ownerEarnings.js";
+import { latestEpsLabel } from "./earningsEvidence.js";
 
 // Ratios shared by the table and the detail panel. P/E and P/TBV are settled
 // once, at export; nothing here recomputes them from a price.
@@ -11,10 +12,30 @@ export function currentRatio(row) {
     : null;
 }
 
+export function valuationFx(row) {
+  const reporting = row.reporting_currency ?? row.currency ?? "USD";
+  const quote = row.quote_currency ?? row.currency ?? "USD";
+  if (reporting === quote) return null;
+  const fx = Object.hasOwn(row, "valuation_fx") ? row.valuation_fx : row.fx;
+  return fx?.base === quote && fx?.counter === reporting
+    && Number.isFinite(fx.rate) && fx.rate > 0 ? fx : null;
+}
+
 export function valuationPrice(row) {
   const reporting = row.reporting_currency ?? row.currency ?? "USD";
   const quote = row.quote_currency ?? row.currency ?? "USD";
   return reporting === quote ? row.price : row.price_reporting_currency;
+}
+
+// Quote-currency amounts in USD, so one range or sort compares US and Japanese
+// companies alike. The row's explicit USD rate converts a non-USD quote; without
+// one the amount stays unknown.
+export function toUsd(row, amount) {
+  if (amount == null) return null;
+  const quote = row.quote_currency ?? row.currency ?? "USD";
+  if (quote === "USD") return amount;
+  return row.fx?.base === "USD" && row.fx.counter === quote && row.fx.rate > 0
+    ? amount / row.fx.rate : null;
 }
 
 export function priceToBook(row) {
@@ -192,6 +213,7 @@ export function pe3(row) {
   if (!eps || !price) return null;
   const years = Object.keys(eps).map(Number).sort((a, b) => b - a).slice(0, 3);
   if (years.length < 3) return null;
+  if (latestEpsLabel(eps, row.latest_fy) > years[0]) return null;
   const priceYear = Number((row.price_asof ?? "").slice(0, 4));
   if (priceYear && years[0] < priceYear - 2) return null;
   const avg = (eps[years[0]] + eps[years[1]] + eps[years[2]]) / 3;

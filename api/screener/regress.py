@@ -32,7 +32,7 @@ from .sources.edgar import EdgarClient
 from . import profiles
 from .sync import (
     DASHBOARD_JSON, PRICEABLE_LISTINGS, _QUOTE_FIELDS, _derive_cached_worker, _index_tickers,
-    _price_the_ratio_history, _reporting_currency, apply_price, ship_row,
+    _price_the_ratio_history, _valuation_fx_history, apply_price, ship_row,
 )
 
 # Fields whose value is a live quote or a clock reading rather than a product of
@@ -99,13 +99,9 @@ def _price_history_for_row(conn, cik: str, row: dict) -> list:
     return store.price_history(conn, cik)
 
 
-def _fx_history_for_row(conn, row: dict) -> list:
-    """Mirror export's stored FX history for foreign statement currencies."""
-    reporting = _reporting_currency(row)
-    if reporting == "USD":
-        return []
-    record = store.fx_history(conn, "USD", reporting)
-    return (record or {}).get("closes") or []
+def _fx_history_for_row(conn, row: dict) -> dict | None:
+    """Mirror export's exact quote-to-reporting historical evidence."""
+    return _valuation_fx_history(conn, row)
 
 
 def _merged_row(shipped: dict, fresh: dict) -> dict:

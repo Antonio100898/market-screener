@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import asyncio
 import sqlite3
 import time
 from contextlib import asynccontextmanager
@@ -17,22 +18,68 @@ from fastapi.responses import FileResponse
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+from sqlalchemy.exc import SQLAlchemyError
 
 from . import auth, evidence, jobs, portfolio, profiles, store, sync
+from .automatic_ingestion import start_automatic_ingestion, stop_automatic_ingestion
+from .company_query_api import router as company_query_router
+from .captured_metadata import latest_quarterly_from_submissions
+from .postgres import create_postgres_engine
+from .research_api import router as research_router
+from .research_run_api import router as research_run_router
+from .shared_companies import (
+    AmbiguousCurrentTicker,
+    SelectedCompany,
+    SharedCompanyRepository,
+)
 from .sources.edgar import EdgarClient
 from .sources.crypto import CoinbaseCryptoProvider
 
 
+async def _owned_thread_call(function, *args):
+    task = asyncio.create_task(asyncio.to_thread(function, *args))
+    cancellation = None
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError as error:
+            cancellation = error
+    return task.result(), cancellation
+
+
 @asynccontextmanager
 async def _lifespan(_app: FastAPI):
-    jobs.start_hourly_quotes()
+    automatic, cancellation = await _owned_thread_call(start_automatic_ingestion)
+    if cancellation is not None:
+        await _owned_thread_call(stop_automatic_ingestion, automatic)
+        raise cancellation
+    legacy_started = False
     try:
+        legacy_started = True
+        jobs.start_hourly_quotes()
         yield
     finally:
-        jobs.stop_hourly_quotes()
+        cleanups = [(stop_automatic_ingestion, (automatic,))]
+        if legacy_started:
+            cleanups.append((jobs.stop_hourly_quotes, ()))
+        failure = None
+        cancellation = None
+        for function, args in cleanups:
+            try:
+                _, cancelled = await _owned_thread_call(function, *args)
+                cancellation = cancelled or cancellation
+            except BaseException as error:
+                failure = failure or error
+        if failure is not None:
+            raise failure
+        if cancellation is not None:
+            raise cancellation
 
 
 app = FastAPI(title="Market Screener", version="1.0", lifespan=_lifespan)
+app.include_router(research_router)
+app.include_router(research_run_router)
+app.include_router(company_query_router)
 # no-op unless SCREENER_TOKEN is set, which is how a tunnelled instance is run
 app.middleware("http")(auth.require_token)
 # The dashboard payload is one 35MB JSON document of mostly repeated keys; it
@@ -41,9 +88,6 @@ app.middleware("http")(auth.require_token)
 app.add_middleware(GZipMiddleware, minimum_size=1024)
 _edgar = EdgarClient()
 _crypto = CoinbaseCryptoProvider()
-
-
-_QUARTERLY_FORMS = frozenset({"10-Q", "10-Q/A", "6-K", "6-K/A"})
 
 
 _QUARTERLY_TTL_SECONDS = 6 * 3600
@@ -65,7 +109,7 @@ def _latest_quarterly_filing(cik: str):
     except Exception:
         _quarterly_cache[cik] = (now + _QUARTERLY_RETRY_SECONDS, UNAVAILABLE)
         return UNAVAILABLE
-    latest = _newest_quarterly(cik, submissions)
+    latest = latest_quarterly_from_submissions(cik, submissions)
     _quarterly_cache[cik] = (now + _QUARTERLY_TTL_SECONDS, latest)
     return latest
 
@@ -75,28 +119,22 @@ def _with_quarterly_filing(row: dict, filing) -> dict:
     return row if filing is UNAVAILABLE else {**row, "latest_quarterly_filing": filing}
 
 
-def _newest_quarterly(cik: str, submissions: dict) -> dict | None:
-    recent = (submissions.get("filings") or {}).get("recent") or {}
-    fields = (recent.get("form") or [], recent.get("filingDate") or [],
-              recent.get("reportDate") or [], recent.get("accessionNumber") or [],
-              recent.get("primaryDocument") or [])
-    candidates = []
-    for form, filed, period, accession, document in zip(*fields):
-        if form not in _QUARTERLY_FORMS or not accession or not filed:
-            continue
-        candidates.append({
-            "form": form, "filed": filed, "period": period or None,
-            "accession": accession, "document": document or None,
-        })
-    if not candidates:
-        return None
-    latest = max(candidates, key=lambda item: (item["filed"], item["accession"]))
-    if str(cik).isdigit():
-        latest["url"] = (
-            f"https://www.sec.gov/Archives/edgar/data/{int(cik)}/"
-            f"{latest['accession'].replace('-', '')}/{latest['accession']}-index.htm"
-        )
-    return latest
+@lru_cache(maxsize=1)
+def _shared_company_repository() -> SharedCompanyRepository:
+    return SharedCompanyRepository(create_postgres_engine())
+
+
+@app.get("/companies/{ticker}")
+def shared_company(ticker: str):
+    try:
+        company = _shared_company_repository().current_by_ticker(ticker)
+    except AmbiguousCurrentTicker as exc:
+        raise HTTPException(500, str(exc)) from exc
+    except SQLAlchemyError as exc:
+        raise HTTPException(503, "PostgreSQL company store unavailable") from exc
+    if company is None:
+        raise HTTPException(404, f"current company {ticker.upper()} not found")
+    return _selected_company_dict(company)
 
 
 STATIC = Path(__file__).parent / "static"
@@ -371,18 +409,17 @@ def company_dashboard(ticker: str):
             # the strict shipped row is the panel's fallback
             return _with_quarterly_filing(base, latest_quarterly_filing)
         closes = store.price_history(conn, base["cik"])
-        reporting_currency = (
-            derived.get("reporting_currency") or derived.get("currency") or "USD")
-        fx_record = (store.fx_history(conn, "USD", reporting_currency)
-                     if reporting_currency != "USD" else None)
+        fx_row = {**base, **derived}
+        fx_records = {pair: store.fx_history(conn, *pair)
+                      for pair in sync._fx_pairs(fx_row)}
     finally:
         conn.close()
 
     row = {**base, **derived}
-    sync._set_fx(row, fx_record)
+    sync._set_fx_records(row, fx_records)
     sync.apply_price(row, row.get("price"))
     sync._price_the_ratio_history(
-        row, closes, (fx_record or {}).get("closes") or [])
+        row, closes, fx_records.get((sync._quote_currency(row), sync._reporting_currency(row))))
     for key in _STRICT_KEYS:
         row[key] = base.get(key)
     filled = _fill_assumed_ratio_gaps(row)
@@ -758,6 +795,45 @@ def health():
     except httpx.HTTPError:
         edgar_ok = False
     return {"status": "ok" if edgar_ok else "degraded", "edgar_reachable": edgar_ok}
+
+
+def _selected_company_dict(company: SelectedCompany) -> dict:
+    snapshot = company.snapshot
+    return {
+        "canonical_payload": snapshot.canonical_payload,
+        "revision": {
+            "snapshot_id": snapshot.snapshot_id,
+            "engine_revision": snapshot.engine_revision,
+            "payload_sha256": snapshot.payload_sha256,
+            "snapshot_sha256": snapshot.snapshot_sha256,
+            "created_at": snapshot.created_at.isoformat(),
+        },
+        "issuer": {
+            "source_system": company.issuer_source,
+            "source_identifier": company.issuer_identifier,
+        },
+        "security": {
+            "security_identifier": company.security_identifier,
+            "ticker": snapshot.ticker,
+            "exchange_code": snapshot.exchange_code,
+            "quote_currency": snapshot.quote_currency,
+            "security_title": snapshot.security_title,
+            "source_accession": snapshot.source_accession,
+            "security_basis": snapshot.security_basis,
+            "receipt_ratio": (
+                format(snapshot.receipt_ratio.normalize(), "f")
+                if snapshot.receipt_ratio is not None
+                else None
+            ),
+        },
+        "artifacts": [
+            {
+                "role": artifact.role,
+                "content_sha256": artifact.content_sha256,
+            }
+            for artifact in company.artifacts
+        ],
+    }
 
 
 # Mounted last so it never shadows the API routes above.

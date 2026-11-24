@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from dataclasses import asdict
 from datetime import date
-from .edinet import reported_period_end, xbrl_facts
+import hashlib
+import re
+from .edinet import issuer_class_evidence, reported_period_end, xbrl_facts
 
 
 ADAPTER_KIND = "edinet_xbrl"
@@ -58,10 +61,13 @@ _CONCEPTS = {
         "Assets": ("AssetsIFRS",),
     },
     "jppfs_cor": {
+        "ShareholdersCapitalExcludingAccumulatedOtherComprehensiveIncome": ("ShareholdersEquity",),
+        "ParentAccumulatedOtherComprehensiveIncome": ("ValuationAndTranslationAdjustments",),
         "Revenues": ("NetSales",),
         "AssetsCurrent": ("CurrentAssets",),
         "LiabilitiesCurrent": ("CurrentLiabilities",),
         "Liabilities": ("Liabilities",),
+        "CashAndCashEquivalentsAtCarryingValue": ("CashAndCashEquivalents",),
         "InventoryNet": ("Inventories",),
         "Goodwill": ("Goodwill",),
         # The Japanese GAAP intangible-assets subtotal includes goodwill.
@@ -301,8 +307,44 @@ def build_edinet_companyfacts(
     if len(anchors) != 1:
         raise ValueError("EDINET annual filing lacks one reported balance currency")
     statement_basis, reporting_currency = anchors.pop()
+    equity_tags = {"ShareholdersCapitalExcludingAccumulatedOtherComprehensiveIncome",
+                   "ParentAccumulatedOtherComprehensiveIncome"}
+    class_evidence = (issuer_class_evidence(archive, document_id, entity_id)
+                      if statement_basis == "jppfs_cor"
+                      and any(fact.get("element_ordinal") is not None for fact in raw) else [])
+    artifact_digest = hashlib.sha256(archive).hexdigest()
+    from ..normalize import debt_evidence_roles
+    native_presence: dict = defaultdict(lambda: {"units": defaultdict(list)})
+    for fact in raw:
+        if (_taxonomy(fact["namespace"]) != statement_basis or fact["dimensions"]
+                or fact.get("entity") != f"{entity_id}-000"
+                or fact.get("entity_scheme") != "http://disclosure.edinet-fsa.go.jp"
+                or fact["start"] is not None or not fact["end"]
+                or fact["end"] > period_end or fact["end"] > filed
+                or fact["unit"] != reporting_currency or not debt_evidence_roles(fact["tag"])
+                or fact.get("native_context") is None
+                or fact["native_context"].instant is None
+                or fact.get("unit_measures") != ("{http://www.xbrl.org/2003/iso4217}" + reporting_currency,)):
+            continue
+        entry = {
+            "val": str(fact["value"]) if fact["value"] is not None else None,
+            "accn": document_id, "fy": int(period_end[:4]), "fp": "FY",
+            "form": f"{FORM}/A" if record["docTypeCode"] == "130" else FORM,
+            "filed": filed, "end": fact["end"],
+            "_source_namespace": statement_basis, "_source_tag": fact["tag"],
+            "_source_unit": fact["unit"], "_source_document": document_id,
+            "_source_file": fact["source_file"], "_source_entity": fact["entity"],
+            "_source_entity_scheme": fact["entity_scheme"],
+            "_source_artifact_sha256": artifact_digest,
+            "_source_lexical": fact.get("source_lexical", str(fact["value"])),
+            "_source_nil": fact.get("nil", False),
+            "_source_native_xml": {key: fact.get(key) for key in
+                                   ("element_ordinal", "fact_qname", "context_ref", "unit_ref")},
+        }
+        native_presence[fact["tag"]]["units"][fact["unit"]].append(entry)
 
     candidates: dict[tuple, tuple[int, dict, str, str]] = {}
+    conflicting_equity = set()
     for fact in raw:
         namespace = _taxonomy(fact["namespace"])
         company_row = namespace == "jpcrp_cor" and fact["tag"] in _COMPANY_ROWS
@@ -320,7 +362,9 @@ def build_edinet_companyfacts(
         elif namespace != statement_basis:
             continue
         mapped = _SOURCE_TO_CANONICAL.get((namespace, fact["tag"]))
-        if mapped is None:
+        # A printed debt line without a readable value still states that line at
+        # its date: it is carried as unknown so an older value cannot stand in.
+        if mapped is None or (fact["value"] is None and not debt_evidence_roles(fact["tag"])):
             continue
         canonical, rank = mapped
         if fact["tag"].endswith("SummaryOfBusinessResults"):
@@ -339,14 +383,21 @@ def build_edinet_companyfacts(
             continue
         key = (canonical, fact["start"], fact["end"], unit)
         previous = candidates.get(key)
-        if previous is None or rank < previous[0]:
+        if (canonical in equity_tags and previous is not None and rank == previous[0]
+                and (fact["value"] != previous[1]["value"]
+                     or fact["source_file"] != previous[1]["source_file"])):
+            conflicting_equity.add(key)
+        if (previous is None or rank < previous[0]
+                or (rank == previous[0] and previous[1]["value"] is None
+                    and fact["value"] is not None)):
             candidates[key] = (rank, fact, namespace, currency)
 
     canonical_facts: dict = defaultdict(lambda: {"units": defaultdict(list)})
 
-    def add(canonical, value, unit, start, end, namespace, tag, source_file, concept=None):
+    def add(canonical, value, unit, start, end, namespace, tag, source_file, concept=None,
+            extra=None):
         entry = {
-            "val": str(value),
+            "val": str(value) if value is not None else None,
             "accn": document_id,
             "fy": int(period_end[:4]),
             "fp": "FY",
@@ -365,19 +416,39 @@ def build_edinet_companyfacts(
             entry["_source_scope"] = "standalone statements; the company reports no consolidated group"
         if start is not None:
             entry["start"] = start
+        if extra:
+            entry.update(extra)
         if concept:
             entry["_source_concept"] = concept
         canonical_facts[canonical]["units"][unit].append(entry)
 
     for (canonical, start, end, unit), (_, fact, namespace, currency) in candidates.items():
-        if end > period_end:
+        if end > period_end or (canonical, start, end, unit) in conflicting_equity:
+            continue
+        if fact["value"] is None:
+            add(canonical, None, unit, start, end, namespace, fact["tag"], fact["source_file"],
+                extra={"_source_nil": fact.get("nil", False)})
             continue
         value = abs(fact["value"]) if canonical in _CASH_OUTFLOWS else fact["value"]
+        extra = None
+        if canonical in equity_tags:
+            extra = {
+                "_source_entity": fact["entity"],
+                "_source_entity_scheme": fact.get("entity_scheme"),
+                "_source_artifact_sha256": artifact_digest,
+                "_source_native_xml": {key: fact.get(key) for key in
+                                       ("element_ordinal", "fact_qname", "context_ref", "unit_ref")},
+                "_equity_class_evidence": [asdict(evidence) for evidence in class_evidence
+                                           if evidence.as_of == end
+                                           and evidence.location.source_file == fact["source_file"]],
+            }
         add(canonical, value, unit, start, end, namespace, fact["tag"], fact["source_file"],
             f"{canonical} (cash outflow magnitude; source signed negative)"
-            if value != fact["value"] else None)
+            if value != fact["value"] else None, extra)
+    # Rows without a readable value (nil debt disclosures) are not numbers.
     own = [fact for fact in raw
            if (fact.get("entity") or "").partition("-")[0] == entity_id
+           and fact["value"] is not None
            and fact["start"] is None and fact["end"] and fact["end"] <= period_end]
     if statement_basis == "jppfs_cor":
         for end, parts in _parent_equity(own, scope, reporting_currency).items():
@@ -403,7 +474,9 @@ def build_edinet_companyfacts(
         "cik": entity_id,
         "entityName": (record.get("filerNameEnglish") or record.get("filerNameEn")
                        or record.get("filerName") or entity_id),
-        "facts": {"canonical": {
+        "facts": {**({statement_basis: {tag: {"units": dict(data["units"])}
+                                      for tag, data in native_presence.items()}} if native_presence else {}),
+                  "canonical": {
             tag: {"units": dict(data["units"])}
             for tag, data in canonical_facts.items()
         }},
@@ -411,11 +484,12 @@ def build_edinet_companyfacts(
             "kind": ADAPTER_KIND,
             "statement_basis": "canonical",
             "reporting_currency": reporting_currency,
-            "quote_currency": reporting_currency,
+            "quote_currency": "JPY",
             "ticker": ticker,
             "security_code": security_code,
             "security_basis": "PRIMARY_ORDINARY_SHARE",
             "statement_scope": scope,
+            "accounting_standard": "JGAAP" if statement_basis == "jppfs_cor" else "IFRS",
             "reports": [{
                 "fiscal_year": int(period_end[:4]),
                 "published": filed,
@@ -425,6 +499,7 @@ def build_edinet_companyfacts(
                 "scope": scope,
                 "corrects": (record.get("parentDocID")
                              if record["docTypeCode"] == "130" else None),
+                "mapping_record": dict(record),
                 "mapped_facts": sum(
                     len(entries)
                     for data in canonical_facts.values()
@@ -433,3 +508,128 @@ def build_edinet_companyfacts(
             }],
         },
     }
+
+
+def _original(report: dict) -> str:
+    return report.get("corrects") or report["document"]
+
+
+def merge_companyfacts(previous: dict | None, incoming: dict) -> dict:
+    """Keep earlier filings while later annual reports can restate their years.
+
+    A remapped report replaces its own old concepts. A correction replaces
+    every fact of the report it corrects, and of any earlier correction of that
+    report; the latest filed version stands. History keeps only reports on the
+    latest fiscal year's statement scope, so parent-only years never mix into
+    group history (or the reverse).
+    """
+    if not previous or (previous.get("_adapter") or {}).get("kind") != ADAPTER_KIND:
+        return incoming
+    if previous.get("cik") != incoming.get("cik"):
+        raise ValueError("EDINET company identity changed during import")
+    out = previous
+    prior_reports = (out.get("_adapter") or {}).get("reports") or []
+    new_report = incoming["_adapter"]["reports"][0]
+    original = _original(new_report)
+    versions = [report for report in prior_reports
+                if _original(report) == original
+                and report["document"] != new_report["document"]]
+    if any(report["published"] > new_report["published"]
+           or (report.get("corrects") and not new_report.get("corrects"))
+           for report in versions):
+        return out
+    replaced = {new_report["document"], *(report["document"] for report in versions)}
+    prior_reports = [report for report in prior_reports
+                     if report["document"] not in replaced]
+
+    def drop(documents):
+        for taxonomy in out.get("facts", {}).values():
+            for tagdata in taxonomy.values():
+                for unit, entries in tagdata.get("units", {}).items():
+                    tagdata["units"][unit] = [entry for entry in entries
+                                              if entry.get("accn") not in documents]
+
+    drop(replaced)
+    for namespace, taxonomy in incoming["facts"].items():
+        for tag, tagdata in taxonomy.items():
+            target = (out.setdefault("facts", {}).setdefault(namespace, {})
+                      .setdefault(tag, {"units": {}})["units"])
+            for unit, entries in tagdata["units"].items():
+                target.setdefault(unit, []).extend(entries)
+    reports = [*prior_reports, new_report]
+    scope = max(reports, key=lambda report: (report.get("period_end") or "", report["published"])
+                ).get("scope")
+    # a report retained before scopes were recorded has an unknown scope, which
+    # proves no mismatch: nothing is dropped until the latest scope is known
+    other_scope = {report["document"] for report in reports
+                   if scope and report.get("scope") not in (None, scope)}
+    drop(other_scope)
+    out["_adapter"]["reports"] = sorted(
+        [report for report in reports if report["document"] not in other_scope],
+        key=lambda report: report["published"])
+    if scope:
+        out["_adapter"]["statement_scope"] = scope
+    if new_report["published"] >= out["_adapter"]["reports"][-1]["published"]:
+        out["_adapter"]["reporting_currency"] = incoming["_adapter"]["reporting_currency"]
+        out["_adapter"]["quote_currency"] = incoming["_adapter"]["quote_currency"]
+        out["_adapter"]["ticker"] = incoming["_adapter"]["ticker"]
+        if "accounting_standard" in incoming["_adapter"]:
+            out["_adapter"]["accounting_standard"] = incoming["_adapter"]["accounting_standard"]
+        out["entityName"] = incoming["entityName"]
+    return out
+
+
+def rebuild_companyfacts(cached: dict, load_archive) -> dict:
+    """Remap retained annual archives without fetching or changing their bytes."""
+    adapter = cached.get("_adapter") or {}
+    if adapter.get("kind") != ADAPTER_KIND:
+        return cached
+    security = adapter.get("security_code")
+    quote_currency = adapter.get("quote_currency")
+    if (not isinstance(cached.get("cik"), str) or not re.fullmatch(r"E\d{5}", cached["cik"])
+            or not isinstance(security, str) or not re.fullmatch(r"\d{3}[0-9A-Z]0", security)
+            or adapter.get("ticker") != f"{security[:-1]}.T"
+            or adapter.get("security_basis") != "PRIMARY_ORDINARY_SHARE"
+            or not isinstance(quote_currency, str) or not re.fullmatch(r"[A-Z]{3}", quote_currency)):
+        raise ValueError("retained EDINET issuer or primary security is invalid")
+    reports = adapter.get("reports") or []
+    if not reports:
+        raise ValueError("retained EDINET report manifest is empty")
+    documents = [report.get("document") for report in reports]
+    if (any(not isinstance(document, str) or not re.fullmatch(r"[A-Z0-9]+", document)
+            for document in documents) or len(set(documents)) != len(documents)):
+        raise ValueError("invalid or duplicate retained EDINET document")
+    rebuilt = None
+    for report in sorted(reports, key=lambda item: (item.get("published", ""), item.get("document", ""))):
+        document = report.get("document")
+        record = report.get("mapping_record")
+        if record is None:
+            forms = {
+                entry.get("form")
+                for data in cached.get("facts", {}).get("canonical", {}).values()
+                for entries in data.get("units", {}).values()
+                for entry in entries if entry.get("accn") == document
+            }
+            if len(forms) != 1 or not forms <= {FORM, f"{FORM}/A"}:
+                raise ValueError(f"{document}: retained annual-report form is missing or conflicting")
+            record = {
+                "docID": document, "edinetCode": cached.get("cik"),
+                "secCode": adapter.get("security_code"),
+                "docTypeCode": "130" if f"{FORM}/A" in forms else "120",
+                "xbrlFlag": "1", "submitDateTime": report.get("published"),
+                "periodStart": report.get("period_start"), "periodEnd": report.get("period_end"),
+                "filerName": cached.get("entityName"),
+                "parentDocID": report.get("corrects"),
+            }
+        if (not isinstance(record, dict) or record.get("docID") != document
+                or record.get("edinetCode") != cached.get("cik")
+                or record.get("secCode") != adapter.get("security_code")
+                or record.get("periodStart") != report.get("period_start")
+                # a correction's list row has no period end; its archive declares it
+                or (record.get("periodEnd") or report.get("period_end")) != report.get("period_end")
+                or str(record.get("submitDateTime", ""))[:10] != report.get("published")):
+            raise ValueError(f"{document}: retained filing record disagrees with its manifest")
+        mapped = build_edinet_companyfacts(record, load_archive(document), ticker=adapter.get("ticker"))
+        rebuilt = merge_companyfacts(rebuilt, mapped)
+    rebuilt["_adapter"]["quote_currency"] = quote_currency
+    return rebuilt

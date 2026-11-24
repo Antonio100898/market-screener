@@ -6,7 +6,13 @@ from decimal import Decimal
 import httpx
 import pytest
 
-from screener.sources.edinet import EdinetClient, EdinetError, annual_filings, xbrl_facts
+from screener.sources.edinet import (
+    EdinetClient,
+    EdinetError,
+    annual_filings,
+    validate_xbrl_archive,
+    xbrl_facts,
+)
 
 
 def archive(document: str) -> bytes:
@@ -225,3 +231,17 @@ def test_edinet_index_keeps_one_record_per_document_with_its_latest_details():
     # the edit's listing day is not its submission day, so it is not imported again
     assert annual_index(lists, date(2026, 6, 20), date(2026, 6, 20),
                         through=date(2026, 6, 20))[0] == []
+
+
+def test_archive_validation_rejects_a_corrupt_non_xbrl_member():
+    data = io.BytesIO()
+    bad_payload = b"corrupt member payload"
+    with zipfile.ZipFile(data, "w", compression=zipfile.ZIP_STORED) as bundle:
+        bundle.writestr("XBRL/PublicDoc/report.xbrl", PANASONIC_FACTS)
+        bundle.writestr("XBRL/PublicDoc/attachment.pdf", bad_payload)
+    corrupt = bytearray(data.getvalue())
+    position = corrupt.index(bad_payload)
+    corrupt[position] ^= 1
+
+    with pytest.raises(EdinetError, match="corrupt archive member"):
+        validate_xbrl_archive(bytes(corrupt), "S100YETA")

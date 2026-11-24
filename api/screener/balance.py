@@ -35,11 +35,20 @@ def stale_input(s: FinancialSnapshot, facts) -> str | None:
             "balance sheet; a stale fact is a missing fact")
 
 
+def _book_base(s: FinancialSnapshot) -> tuple[Fact | None, ...]:
+    """The equity side of tangible book: the filer's qualified common equity when
+    the filing requires it, otherwise assets and liabilities."""
+    if getattr(s, "common_equity_required", False):
+        return (s.common_equity,)
+    return (s.total_assets, s.total_liabilities)
+
+
 def tangible_book_inputs(s: FinancialSnapshot) -> tuple[Fact, ...]:
     """Every fact tangible book value per share rests on."""
-    return tuple(f for f in (s.total_assets, s.total_liabilities, s.goodwill,
-                             s.intangibles, s.shares_outstanding, s.preferred_stock,
-                             s.noncontrolling_interest, s.temporary_equity)
+    senior = (() if getattr(s, "common_equity_required", False) else
+              (s.preferred_stock, s.noncontrolling_interest, s.temporary_equity))
+    return tuple(f for f in (*_book_base(s), s.goodwill, s.intangibles,
+                             s.shares_outstanding, *senior)
                  if f is not None)
 
 
@@ -47,7 +56,7 @@ def tangible_book_refusal(s: FinancialSnapshot) -> str | None:
     """Why tangible book cannot be priced even with every input present, or None.
 
     Missing inputs are not a refusal: they leave tangible book unknown."""
-    if any(f is None for f in (s.total_assets, s.total_liabilities, s.goodwill,
+    if any(f is None for f in (*_book_base(s), s.goodwill,
                                s.intangibles, s.shares_outstanding)):
         return None
     if s.shares_outstanding.value <= 0:
@@ -62,6 +71,10 @@ def settled_debt(s: FinancialSnapshot) -> tuple[Decimal | None, tuple[Fact, ...]
     what the whole enterprise costs, and divides it by equity for D/E. Returns
     None where the evidence does not settle it, never zero.
     """
+    if unavailable := getattr(s, "debt_unavailable", ()):
+        # a reported debt line that could not be read is unknown, not absent
+        inputs = tuple(f for f in (s.total_debt, s.long_term_debt, s.short_term_debt) if f is not None)
+        return None, inputs, [f"{item.canonical_tag}: {item.reason}" for item in unavailable]
     if s.total_debt is not None:
         # already the company's own total by meaning; see normalize._total_debt
         return s.total_debt.value, (s.total_debt,), []

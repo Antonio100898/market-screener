@@ -4,7 +4,7 @@ from decimal import Decimal
 
 from screener import audit
 from screener.portfolio import valuation_at_price
-from screener.sync import _derive, apply_price
+from screener.sync import _derive, _provenance_source, apply_price
 
 from helpers import GAAP, build, dur, facts_doc, tagdata
 
@@ -40,6 +40,11 @@ def test_dividends_per_share_are_on_todays_split_basis_like_eps():
 
     assert dps[2023].value == 1          # filed before the 2:1 split
     assert dps[2025].value == Decimal("1.2")
+    # the divisor the engine applied travels with the source, so the audit can
+    # compare the filed figure without guessing which splits came after it
+    assert dps[2023].provenance.split_divisor == 2
+    assert dps[2025].provenance.split_divisor is None
+    assert _provenance_source(dps[2023].provenance)["split_divisor"] == 2.0
 
 
 def test_dividends_paid_come_from_the_cash_flow_statement():
@@ -120,3 +125,20 @@ def test_audit_checks_the_yield_and_each_year_against_its_filing(tmp_path):
                           "annual_dividends_paid": {"2025": 8e9}}],
                         tmp_path, quiet=True)["totals"]
     assert wrong["sourced_bad"] == 1 and wrong["derived_bad"] == 1
+
+
+def test_audit_divides_the_filed_dividend_by_the_recorded_split_divisor(tmp_path):
+    """Mueller split 2:1 twice; its 2017 dividend of $8.40 shows as $2.10."""
+    cik = "0000000001"
+    entry = {"start": "2017-01-01", "end": "2017-12-30", "accn": "k20",
+             "form": "10-K", "filed": "2020-02-26"}
+    (tmp_path / f"companyfacts_{cik}.json").write_text(json.dumps({"facts": {"us-gaap": {
+        "CommonStockDividendsPerShareDeclared": {"units": {"USD/shares": [
+            {**entry, "val": 8.4}]}}}}}), encoding="utf-8")
+    source = {**entry, "tag": "us-gaap:CommonStockDividendsPerShareDeclared", "split_divisor": 4.0}
+    row = {"cik": cik, "ticker": "TEST", "annual_dividends_per_share": {"2017": 2.1},
+           "dividend_sources": {"per_share": {"2017": source}}}
+
+    assert audit.audit([row], tmp_path, quiet=True)["totals"]["sourced_ok"] == 1
+    row["annual_dividends_per_share"] = {"2017": 4.2}   # one split short
+    assert audit.audit([row], tmp_path, quiet=True)["totals"]["sourced_bad"] == 1

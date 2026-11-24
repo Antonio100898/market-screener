@@ -144,6 +144,45 @@ def test_a_filed_all_in_total_is_used_as_filed():
                   ShortTermBorrowings=250e6)[0] == 1000e6
 
 
+def _dated(**tags):
+    return _with_fiscal_calendar({tag: tagdata("USD", [inst(end, value, accn=end, filed="2026-11-10")
+                                                       for end, value in points])
+                                  for tag, points in tags.items()})
+
+
+def test_a_whole_lease_line_gives_way_to_a_newer_current_part():
+    """TDW: the 10-K's 24.4M lease was all current; the September 10-Q states that
+    current part as zero, so the old whole is not added to September's total."""
+    total, long, short = _debt_figures(_dated(
+        LongTermDebt=[("2026-09-30", 890e6)],
+        LongTermDebtNoncurrent=[("2026-09-30", 803e6)],
+        LongTermDebtCurrent=[("2026-09-30", 87e6)],
+        FinanceLeaseLiability=[("2025-12-31", 24e6)],
+        FinanceLeaseLiabilityCurrent=[("2025-12-31", 24e6), ("2026-09-30", 0)]), None, None)
+    assert (float(total.value), float(long.value), float(short.value)) == (890e6, 803e6, 87e6)
+    # MNRO files only the noncurrent part quarterly: the whole keeps its current part
+    total, _, _ = _debt_figures(_dated(
+        LongTermDebt=[("2026-09-26", 100e6)], LongTermDebtNoncurrent=[("2026-09-26", 100e6)],
+        FinanceLeaseLiability=[("2026-03-28", 230e6)],
+        FinanceLeaseLiabilityNoncurrent=[("2026-09-26", 176e6)]), None, None)
+    assert float(total.value) == 330e6
+
+
+def test_a_borrowings_line_that_is_the_current_maturities_is_not_added():
+    """AMD: the 10-K tags one 874M as short-term borrowings and as current
+    maturities; the September 10-Q states the maturities repaid."""
+    short = _short_term_debt(_dated(
+        ShortTermBorrowings=[("2025-12-27", 874e6)],
+        LongTermDebtCurrent=[("2025-12-27", 874e6), ("2026-09-26", 0)]), None)
+    assert float(short.value) == 0
+    # Uber: a borrowings line newer than the filed maturities is their newest reading
+    short = _short_term_debt(_dated(
+        ShortTermBorrowings=[("2026-06-30", 1997e6)],
+        LongTermDebt=[("2026-06-30", 12723e6)], LongTermDebtNoncurrent=[("2026-06-30", 10726e6)],
+        LongTermDebtCurrent=[("2025-12-31", 0)]), None)
+    assert float(short.value) == 1997e6
+
+
 
 
 

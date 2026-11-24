@@ -1,3 +1,6 @@
+import { tableSort } from "./sort.js";
+import { initialQueryView } from "./querySession.js";
+
 // Filters, sort and scroll position survive a refresh. Kept in localStorage rather
 // than the URL: this is a working view you return to, not something you link to,
 // and Sets serialise badly as query strings.
@@ -16,6 +19,11 @@ export function unfilteredView() {
     capMax: null,
   };
 }
+
+export const PE_STOPS = Array.from({ length: 51 }, (_, i) => i);   // 0..50; the right end is 50+
+// $B, roughly logarithmic so micro caps and mega caps both get room
+export const CAP_STOPS = [0, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 25, 50, 100, 250, 500, 1000];
+export const fmtCapStop = (b) => (b === 0 ? "$0" : b < 1 ? `$${Math.round(b * 1000)}M` : b >= 1000 ? `$${b / 1000}T` : `$${b}B`);
 
 const selected = (value) => value?.size ?? value?.length ?? 0;
 
@@ -41,6 +49,51 @@ const DEFAULTS = {
   sort: { key: "fit", dir: 1 },
   scroll: 0,
 };
+
+const TABLE_SORT_KEYS = new Set([
+  "ticker", "name", "sector", "eps10", "returns", "mcap", "price", "offhigh",
+  "pe", "pe3", "dividend",
+]);
+
+const SAVED_SORT_KEYS = new Set([...TABLE_SORT_KEYS, "grade", "ptbv", "fit"]);
+const labels = (value) => Array.isArray(value) && value.every((item) => typeof item === "string");
+const bound = (value) => value === null || (Number.isFinite(value) && value >= 0);
+
+/** The Research view saved in this browser, as the shared dashboard's view.
+ * Both use the same filters, so nothing is translated or dropped. */
+export function readSavedBrowserView(storage = localStorage) {
+  let raw;
+  try { raw = storage.getItem(KEY); }
+  catch { throw new Error("This browser's saved view could not be read."); }
+  if (raw === null) throw new Error("No saved browser view was found.");
+  if (typeof raw !== "string" || new TextEncoder().encode(raw).length > 65536)
+    throw new Error("This browser's saved view is too large or unsupported.");
+  let saved;
+  try { saved = JSON.parse(raw); }
+  catch { throw new Error("This browser's saved view is not valid JSON."); }
+  if (saved === null || typeof saved !== "object" || Array.isArray(saved)
+    || Object.keys(saved).some((key) => !Object.hasOwn(DEFAULTS, key)))
+    throw new Error("This browser's saved view has unsupported fields.");
+  if (Object.hasOwn(saved, "scroll") && (!Number.isFinite(saved.scroll) || saved.scroll < 0))
+    throw new Error("This browser's saved scroll position is invalid.");
+  const { scroll, ...view } = { ...DEFAULTS, ...saved };
+  if (typeof view.q !== "string" || !labels(view.sectors) || !labels(view.venues) || !labels(view.indexes)
+    || ![view.peMin, view.peMax, view.capMin, view.capMax].every(bound))
+    throw new Error("This browser's saved view has unsupported fields.");
+  const sorts = Array.isArray(view.sort) ? view.sort : [view.sort];
+  if (!sorts.length || sorts.some((item) => !item || typeof item !== "object" || Array.isArray(item)
+    || Object.keys(item).length !== 2 || !Object.hasOwn(item, "key") || !Object.hasOwn(item, "dir")
+    || !SAVED_SORT_KEYS.has(item.key) || ![1, -1].includes(item.dir)))
+    throw new Error("This browser's saved sort is unsupported.");
+  return {
+    view: {
+      ...initialQueryView(), q: view.q, sectors: view.sectors, venues: view.venues, indexes: view.indexes,
+      peMin: view.peMin, peMax: view.peMax, capMin: view.capMin, capMax: view.capMax,
+      sort: tableSort(view.sort, TABLE_SORT_KEYS),
+    },
+    excludedScroll: Object.hasOwn(saved, "scroll"),
+  };
+}
 
 export function loadView() {
   try {

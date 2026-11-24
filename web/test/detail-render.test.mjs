@@ -4,6 +4,48 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createServer } from "vite";
 
+test("common book evidence uses backend values and names its reported components on hover", async (t) => {
+  const oldWindow = globalThis.window;
+  globalThis.window = { location: { href: "http://localhost/", search: "" }, setTimeout, clearTimeout };
+  t.after(() => { if (oldWindow === undefined) delete globalThis.window; else globalThis.window = oldWindow; });
+  const vite = await createServer({ appType: "custom", server: { middlewareMode: true, hmr: false },
+    optimizeDeps: { noDiscovery: true, entries: [] } });
+  t.after(() => vite.close());
+  const { default: Detail } = await vite.ssrLoadModule("/src/Detail.jsx");
+  const source = { form: "JP-AR", accn: "S100Z2YO", document: "S100Z2YO", end: "2026-06-30", unit: "JPY",
+    tag: "jppfs_cor:ShareholdersEquity + jppfs_cor:ValuationAndTranslationAdjustments",
+    components: [
+      { form: "JP-AR", accn: "S100Z2YO", document: "S100Z2YO", end: "2026-06-30", tag: "jppfs_cor:ShareholdersEquity" },
+      { form: "JP-AR", accn: "S100Z2YO", document: "S100Z2YO", end: "2026-06-30", tag: "jppfs_cor:ValuationAndTranslationAdjustments" },
+    ] };
+  const row = { cik: "E03475", ticker: "3028.T", name: "Alpen", reporting_currency: "JPY",
+    equity_evidence: { current: { value: 126359000000, source }, parent: { value: 126359000000, source },
+      annual: {}, unavailable: null },
+    publication_inputs: { capture_mode: "regression_import", limitations: [
+      "Uses saved filing data.", "Newer filings have not been fully checked.",
+    ] } };
+  const markup = renderToStaticMarkup(React.createElement(Detail, { row, onClose() {} }));
+  assert.match(markup, /Common equity \(derived\)/);
+  assert.match(markup, /Parent equity \(derived\)/);
+  assert.match(markup, /Common equity \(derived\)<\/span><b[^>]*>¥126\.36B<\/b>/);
+  assert.match(markup, /other comprehensive income/);
+  assert.match(markup, /ordinary shareholders/);
+  assert.match(markup, /2026-06-30/);
+  assert.match(markup, /jppfs_cor:ShareholdersEquity/);
+  assert.match(markup, /jppfs_cor:ValuationAndTranslationAdjustments/);
+  assert.match(markup, /S100Z2YO/);
+  assert.match(markup, /Saved-data preview/);
+  assert.match(markup, /Newer filings have not been fully checked\./);
+  const withheld = { ...row, equity_evidence: { current: null, parent: { value: 126359000000, source },
+    annual: {}, unavailable: "The issued class table does not establish the common-shareholder basis." } };
+  const missing = renderToStaticMarkup(React.createElement(Detail, { row: withheld, onClose() {} }));
+  assert.match(missing, /Common equity is unavailable\./);
+  assert.match(missing, /The issued class table does not establish/);
+  assert.match(missing, /Parent equity is shown separately/);
+  assert.match(missing, /Common equity \(derived\)<\/span><b[^>]*>—<\/b>/);
+  assert.doesNotMatch(missing, /belongs to ordinary shareholders/);
+});
+
 test("the company detail panel keeps figures and explains them on hover", async (t) => {
   const previousWindow = globalThis.window;
   const previousLocalStorage = globalThis.localStorage;
@@ -162,6 +204,46 @@ test("Japanese filing evidence links to the official EDINET document", async (t)
   const markup = renderToStaticMarkup(React.createElement(Detail, { row, onClose() {} }));
   assert.match(markup, /disclosure2dl\.edinet-fsa\.go\.jp\/searchdocument\/pdf\/S100YETA\.pdf/);
   assert.doesNotMatch(markup, /sec\.gov\/Archives\/edgar\/data\/NaN/);
+});
+
+test("cash bridge titles come from the positional source of each point", async (t) => {
+  const previousWindow = globalThis.window;
+  globalThis.window = { location: { href: "http://localhost/", search: "" } };
+  t.after(() => {
+    if (previousWindow === undefined) delete globalThis.window;
+    else globalThis.window = previousWindow;
+  });
+  const vite = await createServer({ appType: "custom", server: { middlewareMode: true } });
+  t.after(() => vite.close());
+  const { default: Detail } = await vite.ssrLoadModule("/src/Detail.jsx");
+  const context = {
+    start: "2025-07-01", filed: "2026-09-24", canonical_tag: "PaymentsToAcquirePropertyPlantAndEquipment",
+    concept: "PaymentsToAcquirePropertyPlantAndEquipment (cash outflow magnitude; source signed negative)",
+  };
+  const row = {
+    ticker: "1381.T", name: "Cash bridge source fixture", cik: "E00009", currency: "JPY",
+    owner_earnings: {
+      fiscal_year: 2026,
+      annual_per_share: {
+        2026: {
+          reported_earnings_assumption: 2925000000,
+          cash_flow_bridge: {
+            total_capital_expenditure: [1521000000, "jppfs_cor:PurchaseOfPropertyPlantAndEquipmentInvCF",
+              "JP-AR", "S100Z3O7", "2026-06-30", "JPY", "S100Z3O7", context],
+            operating_cash_flow: [4885000000, "legacy-five-tag", "JP-AR", "legacy-five-accession", "2026-06-30"],
+            depreciation_and_amortisation: [1815000000, "legacy-seven-tag", "JP-AR",
+              "legacy-seven-accession", "2026-06-30", "JPY", "legacy-seven-document"],
+          },
+        },
+      },
+    },
+  };
+  const markup = renderToStaticMarkup(React.createElement(Detail, { row, onClose() {} }));
+  assert.match(markup, /title="jppfs_cor:PurchaseOfPropertyPlantAndEquipmentInvCF · JP-AR · 2026-06-30"/);
+  assert.match(markup, /title="legacy-five-tag · JP-AR · 2026-06-30"/);
+  assert.match(markup, /title="legacy-seven-tag · JP-AR · 2026-06-30"/);
+  assert.match(markup, /−¥1\.52B/);
+  assert.match(markup, /¥4\.88B/);
 });
 
 test("the ratios history displays lease-neutral RONTA and explains it on hover", async (t) => {

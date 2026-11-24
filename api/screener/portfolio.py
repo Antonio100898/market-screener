@@ -61,16 +61,8 @@ def _float(value: Decimal | None) -> float | None:
 
 
 def _price_on_reporting_basis(row: dict, price: Decimal) -> Decimal | None:
-    reporting = row.get("reporting_currency") or row.get("currency") or "USD"
-    quote = row.get("quote_currency") or row.get("currency") or "USD"
-    if reporting == quote:
-        return price
-    fx = row.get("fx") or {}
-    rate = _number(fx.get("rate"))
-    if (fx.get("base") != quote or fx.get("counter") != reporting
-            or rate is None or rate <= 0):
-        return None
-    return price * rate
+    from .sync import _valuation_price
+    return _valuation_price(row, price)
 
 
 def trade_order(trade: dict) -> tuple[datetime, int]:

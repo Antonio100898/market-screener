@@ -3,23 +3,27 @@ import { fetchJson } from "./api.js";
 import { currencySymbol } from "./format.js";
 import { awardOverhang, totalCapitalisation, workingCapitalToDebt } from "./capital.js";
 import { currentRatio as currentRatioOf, pe3, priceToBook as priceToBookOf, priceToSales,
-  reportedRate, valuationPrice } from "./screen.js";
+  reportedRate, valuationPrice, valuationFx } from "./screen.js";
 import { profileMeta } from "./profile.js";
+import FigureHistory from "./FigureHistory.jsx";
+import PriorAccountingHistory from "./PriorAccountingHistory.jsx";
 import EpsCurve from "./EpsCurve.jsx";
 import { ownerEarningsTrend, ownerMetricTrend } from "./ownerEarnings.js";
 import { payloadWarnings } from "./warnings.js";
 import { quoteStatus, quoteTitle } from "./quote.js";
 import { companyIntrinsicValuePrefill, openIntrinsicValueCalculator } from "./intrinsicValue.js";
 import { ASSUMED_ZERO_TITLE, assumedInYear, assumedNow } from "./assumedZero.js";
+import { filingUrl as edgarUrl } from "./sourceLink.js";
 
 /** A compact investment snapshot: current market and financial facts, the ratio
  * history and the cash bridge. Explanations sit in hover text, not on the page. */
-export default function Detail({ row: baseRow, onClose, tracked = false, onToggleTracked, onRecordTrade }) {
+export default function Detail({ row: baseRow, onClose, tracked = false, onToggleTracked, onRecordTrade,
+                                 loadAssumedRow, historyContext }) {
   const [assumedRow, setAssumedRow] = useState(null);
   const [companyRequest, setCompanyRequest] = useState("loading");
 
   useEffect(() => {
-    const esc = (event) => event.key === "Escape" && onClose();
+    const esc = (event) => event.key === "Escape" && !event.defaultPrevented && onClose();
     window.addEventListener("keydown", esc);
     return () => window.removeEventListener("keydown", esc);
   }, [onClose]);
@@ -28,23 +32,26 @@ export default function Detail({ row: baseRow, onClose, tracked = false, onToggl
   // filing values remain the fallback when that view cannot be loaded.
   useEffect(() => {
     let cancelled = false;
+    const controller = new AbortController();
     setAssumedRow(null);
     setCompanyRequest("loading");
-    fetchJson(
+    const pending = loadAssumedRow ? loadAssumedRow(baseRow, controller.signal) : fetchJson(
       `/company/${encodeURIComponent(baseRow.ticker)}/dashboard?assume_absent_zero=true`,
       { timeoutMs: 30_000 },
-    ).then((next) => {
+    );
+    pending.then((next) => {
       if (!cancelled) { setAssumedRow(next); setCompanyRequest("loaded"); }
     }).catch(() => {
       if (!cancelled) setCompanyRequest("failed");
     });
-    return () => { cancelled = true; };
-  }, [baseRow.cik, baseRow.ticker]);
+    return () => { cancelled = true; controller.abort(); };
+  }, [baseRow.cik, baseRow.ticker, loadAssumedRow]);
 
   const row = assumedRow ?? baseRow;
-  const currency = row.currency ?? "USD";
-  const quoteCurrency = row.quote_currency ?? currency;
+  const currency = row.reporting_currency ?? row.currency ?? "USD";
+  const quoteCurrency = row.quote_currency ?? row.currency ?? "USD";
   const financialPrice = valuationPrice(row);
+  const currencyBridge = valuationFx(row);
 
   const profile = profileMeta(row);
   const ca = row.current_assets;
@@ -60,8 +67,8 @@ export default function Detail({ row: baseRow, onClose, tracked = false, onToggl
   const awards = awardOverhang(row);
   const wcToDebt = workingCapitalToDebt(row);
   const intrinsicPrefill = companyIntrinsicValuePrefill(row);
-  const fxNote = quoteCurrency !== currency && row.fx
-    ? `1 ${row.fx.base} = ${number(row.fx.rate)} ${row.fx.counter} as of ${String(row.fx.asof).slice(0, 10)}${row.fx.source ? ` (${row.fx.source})` : ""}`
+  const fxNote = currencyBridge
+    ? `1 ${currencyBridge.base} = ${number(currencyBridge.rate)} ${currencyBridge.counter} as of ${String(currencyBridge.asof).slice(0, 10)}${currencyBridge.source ? ` (${currencyBridge.source})` : ""}`
     : undefined;
 
   return (
@@ -116,6 +123,14 @@ export default function Detail({ row: baseRow, onClose, tracked = false, onToggl
                     value={moneyPrice(financialPrice, currency)} />}
             <Metric label="Working capital" sub="Current assets − current liabilities"
                     value={money(workingCapital, currency)} />
+            {row.equity_evidence && <>
+              <Metric label="Common equity (derived)" sub={row.equity_evidence.current?.source?.end}
+                      title={equityTitle(row.equity_evidence, "current")}
+                      value={money(row.equity_evidence.current?.value, currency)} />
+              <Metric label="Parent equity (derived)" sub={row.equity_evidence.parent?.source?.end}
+                      title={equityTitle(row.equity_evidence, "parent")}
+                      value={money(row.equity_evidence.parent?.value, currency)} />
+            </>}
             <Metric label="Total capitalisation" sub="Market value of the shares + debt"
                     value={money(capitalisation, currency)}
                     assumed={assumedNow(row, "total_capitalisation")} />
@@ -136,7 +151,7 @@ export default function Detail({ row: baseRow, onClose, tracked = false, onToggl
         <Ratios row={row} currentRatio={currentRatio} priceToBook={priceToBook}
                 pe3Value={pe3Value} prof={prof} wcToDebt={wcToDebt} awards={awards} />
 
-        <EpsCurve annualEps={row.annual_eps} ttmEps={row.ttm_eps} currency={currency} />
+        <EpsCurve annualEps={row.annual_eps} ttmEps={row.ttm_eps} currency={currency} latestFy={row.latest_fy} />
 
         <OwnerEarnings oe={row.owner_earnings}
                        annualEps={row.annual_eps}
@@ -144,6 +159,10 @@ export default function Detail({ row: baseRow, onClose, tracked = false, onToggl
                        annualDividendsPaid={row.annual_dividends_paid}
                        currency={currency} />
         <ManagementHoldings cik={row.cik} holdings={row.management_holdings} />
+        <PriorAccountingHistory history={row.prior_accounting_history}
+                                formatMoney={money} formatEps={moneyPrice}
+                                renderSource={(source) => <SourceCell cik={row.cik} source={source} />} />
+        {historyContext && <FigureHistory key={`${historyContext?.security_id}:${historyContext?.release_id}:${assumedRow?.assumption_mode?.status ?? "STRICT"}`} context={historyContext} servedView={assumedRow == null || assumedRow.assumption_mode?.status === "UNAVAILABLE" ? "STRICT" : assumedRow.assumption_mode?.status === "APPLIED" ? "ASSUMED" : "UNKNOWN"} />}
       </aside>
     </>
   );
@@ -568,13 +587,30 @@ function ManagementHoldings({ cik, holdings }) {
   );
 }
 
-/** The filing's index page, which names its primary document — not the bare
- * archive folder, which leaves the reader to guess which file is the filing. */
-function edgarUrl(cik, accn) {
-  if (/^E\d{5}$/.test(String(cik)) && /^S[0-9A-Z]{7}$/.test(String(accn)))
-    return `https://disclosure2dl.edinet-fsa.go.jp/searchdocument/pdf/${accn}.pdf`;
-  if (!cik || !accn || !/^\d{10}$/.test(String(cik))) return null;
-  return `https://www.sec.gov/Archives/edgar/data/${Number(cik)}/${accn.replaceAll("-", "")}/${accn}-index.htm`;
+/** A filing reference: form and date, linked to the filing when the source names one. */
+function SourceCell({ cik, source }) {
+  const url = edgarUrl(cik, source.accn);
+  const label = `${source.form} · ${source.end ?? "—"}`;
+  return (
+    <>
+      {url ? <a href={url} target="_blank" rel="noreferrer" title={`Open filing ${source.accn}`}>{label}</a>
+           : label}
+      <small className="accn">{source.document ?? source.accn}</small>
+    </>
+  );
+}
+
+/** Hover text for a derived equity figure: its basis and every reported line it adds up. */
+function equityTitle(evidence, key) {
+  const source = evidence[key]?.source;
+  const basis = evidence.current?.value != null
+    ? "Parent equity includes other comprehensive income and belongs to ordinary shareholders."
+    : key === "current"
+      ? `Common equity is unavailable. ${evidence.unavailable ?? "The retained filing does not establish the common-shareholder basis."} Parent equity is shown separately when available.`
+      : null;
+  const lines = source ? (source.components?.length ? source.components : [source])
+    .map((part) => `${part.tag} · ${part.form} ${part.accn ?? ""} · ${part.end ?? "—"}`) : [];
+  return [basis, ...lines].filter(Boolean).join(" · ");
 }
 
 function number(value) {

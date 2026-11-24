@@ -6,6 +6,7 @@
     python -m screener.sync derive                  recompute dashboard-eligible snapshots
     python -m screener.sync derive --all-snapshots  recompute every cached snapshot
     python -m screener.sync cover                   what each filing's cover says the ticker is
+    python -m screener.sync inline --cik CIK        retain direct annual structured statements
     python -m screener.sync export                  write dashboard.json
     python -m screener.sync quotes                  refresh every dashboard quote
     python -m screener.sync dera --from 2021q1      dimensioned + extension facts
@@ -20,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import hashlib
 import io
 import json
 import math
@@ -29,8 +31,10 @@ import tempfile
 import zipfile
 from concurrent.futures import Executor, ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
+from dataclasses import dataclass, asdict
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
+from math import isfinite
 from pathlib import Path
 from statistics import median
 
@@ -40,12 +44,17 @@ from . import evidence, pricestats, profiles, sectors, store
 from . import normalize
 from .balance import (STALE_FOR_PRICING_DAYS, oldest_end, settled_debt,
                       tangible_book_inputs, tangible_book_refusal)
+from .models import FinancialSnapshot
 from .normalize import PendingFilingFactsError, UnsupportedFilerError, build_snapshot
-from .sources import cover, dera, indexes, ifrs_workbook, jpx
+from .sources import cover, dera, indexes, ifrs_workbook, inline_xbrl, jpx
 from .sources import insiders as insider_data
 from .sources import edinet
 from .sources.edinet import EdinetClient, EdinetError, directors as edinet_directors
-from .sources.edinet_mapper import ADAPTER_KIND as EDINET_ADAPTER, build_edinet_companyfacts
+from .sources.edinet_mapper import (
+    ADAPTER_KIND as EDINET_ADAPTER, build_edinet_companyfacts,
+    merge_companyfacts as _merge_edinet_facts,
+    rebuild_companyfacts as rebuild_edinet_companyfacts,
+)
 from .sources.edgar import EdgarClient, EdgarError, NoXbrlDataError
 from .sources.prices import YahooPriceProvider
 
@@ -65,6 +74,8 @@ def _statement_source_namespace(snap) -> str:
         ) if fact is not None),
         None,
     )
+    if statement_anchor is not None and statement_anchor.primary_input is not None:
+        return statement_anchor.primary_input.mapping.target_origin.namespace
     return (statement_anchor.provenance.tag.partition(":")[0]
             if statement_anchor is not None else "us-gaap")
 
@@ -97,42 +108,83 @@ def _derive_cached_worker(task: tuple):
     fp = cache / f"companyfacts_{cik}.json"
     if not fp.exists():
         return cik, None
+    try:
+        cached_facts = rebuild_edinet_companyfacts(
+            json.loads(fp.read_text()),
+            lambda document: (cache / "edinet" / f"{document}.zip").read_bytes(),
+        )
+    except EdinetError as exc:
+        # one unreadable retained archive is that filer's problem, never the run's
+        return cik, ("error", {"error": repr(exc)[:200]})
+    facts, supplement_state = inline_xbrl.load_retained_supplement(
+        cache, cik, cached_facts,
+    )
     bundle = evidence.EvidenceBundle(
         cik=cik,
         ticker=ticker,
-        facts=json.loads(fp.read_text()),
+        facts=facts,
         dimensioned=dera.load_sidecar(cache, cik),
         receipt=receipt,
+        supplement_state=supplement_state,
     )
     return cik, _derive_evidence(
         bundle, assume_absent_zero=assume_absent_zero)
 
 
 def _source(fact) -> dict | None:
+    return _provenance_source(fact.provenance) if fact is not None else None
+
+
+def _provenance_source(p) -> dict:
     """Compact provenance for the payload: enough to open the exact filing.
 
     A summed or derived figure carries each component, because its own filing
     metadata belongs to whichever component was newest and describes none of the
     others."""
-    if fact is None:
-        return None
+    def annual_identity(p):
+        if not p.components:
+            return ((p.annual_accession, p.annual_form, p.annual_filed)
+                    if p.annual_accession else None)
+        identities = [annual_identity(component) for component in p.components]
+        first = identities[0] if identities else None
+        return first if first is not None and all(value == first for value in identities) else None
 
     def one(p) -> dict:
         src = {"tag": p.tag, "form": p.form, "accn": p.accession,
                "end": p.period_end.isoformat() if p.period_end else None,
                "filed": p.filed.isoformat() if p.filed else None}
+        if p.period_start:
+            src["start"] = p.period_start.isoformat()
+        annual = annual_identity(p)
+        if annual is not None:
+            annual_accession, annual_form, annual_filed = annual
+            src.update({
+                "annual_accn": annual_accession,
+                "annual_form": annual_form,
+                "annual_filed": annual_filed.isoformat() if annual_filed else None,
+            })
         if p.unit:
             src["unit"] = p.unit
         if p.document:
             src["document"] = p.document
         if p.canonical_tag and p.document:
             src["canonical_tag"] = p.canonical_tag
+        if p.native_xml_location is not None:
+            src.update(source_file=p.source_file,
+                       native_xml_location=asdict(p.native_xml_location),
+                       source_entity=p.source_entity,
+                       source_entity_scheme=p.source_entity_scheme,
+                       source_artifact_sha256=p.source_artifact_sha256)
+        if p.equity_class_evidence:
+            src["equity_class_evidence"] = [asdict(item) for item in p.equity_class_evidence]
         # A fact read on a share-class axis is not the one that tag holds without a
         # dimension: BCSS files 1,500,000 weighted shares dimension-free and
         # 10,000,000 for the class its ticker names. Provenance that omits the axis
         # points at a filing where the figure is a different number.
         if p.segments:
             src["segments"] = p.segments
+        if p.split_divisor is not None:
+            src["split_divisor"] = float(p.split_divisor)
         # The concept carries the caveat the tag cannot: "Dividends (aggregate —
         # may include preferred and noncontrolling)" was built for 203 rows and
         # then dropped here, so none of them ever showed it.
@@ -150,7 +202,6 @@ def _source(fact) -> dict | None:
             out.extend(leaves(child) or [child])
         return out
 
-    p = fact.provenance
     src = one(p)
     if (parts := leaves(p)):
         src["components"] = [one(c) for c in parts]
@@ -182,7 +233,7 @@ def _without_filing(companyfacts: dict, filing: tuple[str, str]) -> dict:
         for tag, tagdata in taxonomy.items():
             units = {}
             for unit, entries in (tagdata.get("units") or {}).items():
-                kept = [e for e in entries
+                kept = [normalize.primary_entry_without_filing(e, filing) for e in entries
                         if (e.get("filed"), e.get("accn", "")) != (filed, accn)]
                 if kept:
                     units[unit] = kept
@@ -190,14 +241,31 @@ def _without_filing(companyfacts: dict, filing: tuple[str, str]) -> dict:
                 kept_taxonomy[tag] = {**tagdata, "units": units}
         if kept_taxonomy:
             facts[namespace] = kept_taxonomy
-    return {**companyfacts, "facts": facts}
+    return normalize.preserve_primary_input_context(companyfacts, {**companyfacts, "facts": facts})
+
+
+@dataclass(frozen=True)
+class DeriveResult:
+    status: str
+    row: dict | None
+    snapshot: FinancialSnapshot | None = None
+    rq_result: "DeriveResult | None" = None
 
 
 def _derive(cik: str, ticker: str, facts: dict,
+            dimensioned: dict | None = None, receipt: dict | None = None, *,
+            assume_absent_zero: bool = False) -> tuple[str, dict | None]:
+    result = _derive_result(cik, ticker, facts, dimensioned, receipt,
+                            assume_absent_zero=assume_absent_zero)
+    return result.status, result.row
+
+
+def _derive_result(cik: str, ticker: str, facts: dict,
             dimensioned: dict | None = None,
             receipt: dict | None = None, *,
-            assume_absent_zero: bool = False) -> tuple[str, dict | None]:
+            assume_absent_zero: bool = False) -> DeriveResult:
     """Snapshot flattened for the dashboard."""
+    facts = normalize.prepare_primary_inputs(facts)
     pending: dict | None = None
     try:
         snap = build_snapshot(ticker, cik, facts, assume_absent_zero=assume_absent_zero,
@@ -211,29 +279,31 @@ def _derive(cik: str, ticker: str, facts: dict,
             "note": ("A newer annual filing is indexed, but SEC structured statements "
                      "are not complete yet; calculations use the last complete filing."),
         }
+        facts = _without_filing(facts, exc.filing)
         try:
             snap = build_snapshot(
-                ticker, cik, _without_filing(facts, exc.filing),
+                ticker, cik, facts,
                 assume_absent_zero=assume_absent_zero,
                 dimensioned=dimensioned, receipt=receipt,
                 foreign_identity_filing=exc.filing)
         except UnsupportedFilerError:
-            return "pending_facts", {"data_pending": pending}
+            return DeriveResult("pending_facts", {"data_pending": pending})
         except Exception as fallback_exc:
-            return "error", {"error": repr(fallback_exc)[:200], "data_pending": pending}
+            return DeriveResult("error", {"error": repr(fallback_exc)[:200], "data_pending": pending})
     except UnsupportedFilerError:
-        return "foreign", None
+        return DeriveResult("foreign", None)
     except Exception as exc:  # a malformed filing must not stop a 4,000-company run
-        return "error", {"error": repr(exc)[:200]}
+        return DeriveResult("error", {"error": repr(exc)[:200]})
     # A current cross-period balance mismatch can deliberately withhold total
     # assets from the UI. Statement history is independent evidence, so infer its
     # namespace from any surviving core balance fact instead of silently falling
     # back to US-GAAP (which erased BCS's valid IFRS annual ratios).
     source_namespace = _statement_source_namespace(snap)
     if (facts.get("_adapter") or {}).get("statement_basis") == "canonical":
-        statement_taxonomy = normalize._with_fiscal_calendar(
-            facts.get("facts", {}).get("canonical", {}))
+        statement_taxonomy = normalize._with_fiscal_calendar(normalize._with_unreadable_lines(
+            facts.get("facts", {}).get("canonical", {})))
         statement_taxonomy.canonical_adapter = True
+        statement_taxonomy.jgaap_equity_required = (facts.get("_adapter") or {}).get("accounting_standard") == "JGAAP"
     else:
         statement_taxonomy = (
             normalize._ifrs_as_us_gaap(facts.get("facts", {}).get("ifrs-full", {}))
@@ -244,12 +314,15 @@ def _derive(cik: str, ticker: str, facts: dict,
     statement_taxonomy.reporting_currency = snap.reporting_currency
     statement_taxonomy.currency_adapter = snap.reporting_currency != "USD" or bool(
         getattr(statement_taxonomy, "canonical_adapter", False))
-    historical_ratios = normalize.annual_ratios(
+    common_equity_facts = {}
+    computed_ratios = normalize.annual_ratios(
         statement_taxonomy, snap.annual_net_income,
         snap.annual_revenue, snap.annual_operating_income,
         annual_eps=snap.annual_eps,
         annual_share_counts=snap.annual_share_counts,
-        annual_gross_profit=snap.annual_gross_profit)
+        annual_gross_profit=snap.annual_gross_profit,
+        round_for_display=False, common_equity_facts=common_equity_facts)
+    historical_ratios = normalize._present_annual_ratios(computed_ratios)
     operating_return_history = _operating_return_history(snap)
     conservative_return_history = _operating_return_history(
         snap, snap.conservative_operating_returns)
@@ -314,6 +387,9 @@ def _derive(cik: str, ticker: str, facts: dict,
         "ttm_eps_vintage": {d: float(v) for d, v in snap.ttm_eps_vintage.items()},
         "balance_sheet_date": snap.balance_sheet_date.isoformat() if snap.balance_sheet_date else None,
         "annual_eps": {str(y): float(f.value) for y, f in sorted(snap.annual_eps.items())},
+        # the newest fiscal year the EPS series reaches, a withheld year included,
+        # so the table can say that year's EPS is unavailable instead of hiding it
+        "latest_fy": max(normalize._series_years(snap.annual_eps), default=None),
         "annual_net_income": {str(y): float(f.value)
                               for y, f in sorted(snap.annual_net_income.items())},
         # The weighted denominator reported in the filing. The panel formerly
@@ -365,7 +441,7 @@ def _derive(cik: str, ticker: str, facts: dict,
         "ttm_revenue": float(snap.ttm_revenue) if snap.ttm_revenue is not None else None,
         "annual_operating_income": {str(y): float(f.value)
                                     for y, f in sorted(snap.annual_operating_income.items())},
-        "profitability": _profitability(snap, historical_ratios),
+        "profitability": _profitability(snap, computed_ratios),
         "debt_to_equity": _debt_to_equity(snap),
         # the same ratios at each of the last fiscal year ends, each struck on its
         # own year's report. The price multiples are completed at export, where the
@@ -455,7 +531,8 @@ def _derive(cik: str, ticker: str, facts: dict,
             ("weighted_shares", _source(_newest(snap.annual_share_counts))),
             # the newest annual earnings figure: which element stated it, and in
             # which filing — a restatement changes both
-            ("eps", _source(snap.annual_eps[max(snap.annual_eps)]) if snap.annual_eps else None),
+            ("eps", _source(snap.annual_eps.get(
+                max(normalize._series_years(snap.annual_eps), default=None)))),
         ) if src is not None},
     }
     adapter = facts.get("_adapter") or {}
@@ -478,11 +555,68 @@ def _derive(cik: str, ticker: str, facts: dict,
         )
     if pending is not None:
         row["data_pending"] = pending
-    return ("pending_facts" if pending is not None else "ok"), row
+    if snap.common_equity_required:
+        row["equity_evidence"] = {
+            "current": ({"value": float(snap.common_equity.value), "source": _source(snap.common_equity)}
+                        if snap.common_equity is not None else None),
+            "parent": ({"value": float(snap.parent_equity.value), "source": _source(snap.parent_equity)}
+                       if snap.parent_equity is not None else None),
+            "annual": {str(year): {"value": float(fact.value), "source": _source(fact)}
+                       for year, fact in sorted(common_equity_facts.items())},
+            "unavailable": snap.common_equity_unavailable,
+        }
+    if annual_sources := _annual_sources_row(snap, row):
+        row["annual_sources"] = annual_sources
+    if getattr(snap, "prior_accounting_history", ()):
+        row["prior_accounting_history"] = _prior_accounting_history_row(snap)
+    return DeriveResult("pending_facts" if pending is not None else "ok", row, snap)
+
+
+def _annual_sources_row(snap, row) -> dict:
+    """The selected Fact behind each emitted annual value, not the latest filing."""
+    result = {}
+    for field, series in (
+        ("annual_eps", snap.annual_eps),
+        ("annual_net_income", snap.annual_net_income),
+        ("annual_weighted_shares", snap.annual_share_counts),
+        ("annual_revenue", snap.annual_revenue),
+        ("annual_gross_profit", snap.annual_gross_profit),
+        ("annual_operating_income", snap.annual_operating_income),
+    ):
+        sources = {}
+        for year, fact in sorted(series.items()):
+            if str(year) not in row.get(field, {}):
+                continue
+            source = _duration_source(fact)
+            source.setdefault("concept", fact.provenance.concept)
+            if reason := fact.exact_unassessed_reason:
+                source["operation_unassessed_reason"] = reason
+            sources[str(year)] = source
+        if sources:
+            result[field] = sources
+    return result
+
+
+def _prior_accounting_history_row(snap) -> list[dict]:
+    """Supplementary history uses the same compact source contract as current facts."""
+    return [{
+        **{key: group[key] for key in ("basis", "current_basis", "currency", "share_basis")},
+        **({"unavailable_reason": group["unavailable_reason"]} if group.get("unavailable_reason") else {}),
+        "series": {metric: {
+            str(year): {"value": float(fact.value), "source": _source(fact)}
+            for year, fact in sorted(series.items())
+        } for metric, series in group["series"].items()},
+    } for group in snap.prior_accounting_history]
 
 
 def _derive_evidence(bundle: evidence.EvidenceBundle, *,
                      assume_absent_zero: bool = False) -> tuple[str, dict | None]:
+    result = _derive_evidence_result(bundle, assume_absent_zero=assume_absent_zero)
+    return result.status, result.row
+
+
+def _derive_evidence_result(bundle: evidence.EvidenceBundle, *,
+                            assume_absent_zero: bool = False) -> DeriveResult:
     """The sole production entry point from assembled evidence to a snapshot.
 
     Stored dashboard rows remain filing-strict.  They also carry a compact,
@@ -490,20 +624,22 @@ def _derive_evidence(bundle: evidence.EvidenceBundle, *,
     discovery column, matching the detail panel's default assumption mode
     without letting those assumptions into the strict figures.
     """
-    result = _derive(
-        bundle.cik, bundle.ticker, bundle.facts,
+    facts = normalize.prepare_primary_inputs(bundle.facts, getattr(bundle, "primary_inputs", ()))
+    result = _derive_result(
+        bundle.cik, bundle.ticker, facts,
         dimensioned=bundle.dimensioned, receipt=bundle.receipt,
         assume_absent_zero=assume_absent_zero,
     )
-    status, row = result
+    status, row = result.status, result.row
     if assume_absent_zero or row is None or status not in {"ok", "pending_facts"}:
         return result
 
-    assumed_status, assumed_row = _derive(
-        bundle.cik, bundle.ticker, bundle.facts,
+    assumed = _derive_result(
+        bundle.cik, bundle.ticker, facts,
         dimensioned=bundle.dimensioned, receipt=bundle.receipt,
         assume_absent_zero=True,
     )
+    assumed_status, assumed_row = assumed.status, assumed.row
     if assumed_row is not None and assumed_status in {"ok", "pending_facts"}:
         row["return_quality_assumption"] = _return_quality_assumption(assumed_row)
     else:
@@ -512,7 +648,7 @@ def _derive_evidence(bundle: evidence.EvidenceBundle, *,
             "applied": [],
             "note": "The zero-assumption Return Quality calculation was unavailable.",
         }
-    return status, row
+    return DeriveResult(status, row, result.snapshot, assumed)
 
 
 def _return_quality_assumption(row: dict) -> dict:
@@ -631,7 +767,7 @@ def _profitability(snap, historical_ratios: dict | None = None) -> dict | None:
         "on_net_tangible_assets": on_net_tangible_assets,
         "revenue": float(revenue[latest].value),
         "net_income": float(income[latest].value),
-        "book_value": float(equity) if equity else None,
+        "book_value": float(equity) if equity is not None else None,
         "average_common_equity": average_equity,
         "net_tangible_assets": float(tangible) if tangible is not None else None,
         # the direction matters more than the level: Graham's warning is a margin
@@ -643,11 +779,7 @@ def _profitability(snap, historical_ratios: dict | None = None) -> dict | None:
 def _common_equity(snap):
     """What the common shareholders own — the same deductions every per-share figure
     on this page makes: preferred, the minority's share, and mezzanine."""
-    if snap.total_assets is None or snap.total_liabilities is None:
-        return None
-    other = sum(f.value for f in (snap.preferred_stock, snap.noncontrolling_interest,
-                                  snap.temporary_equity) if f)
-    return snap.total_assets.value - snap.total_liabilities.value - other
+    return FinancialSnapshot.common_equity_value(snap)
 
 
 def _net_tangible_assets(snap):
@@ -749,7 +881,10 @@ def _asset_quality(snap, gaap: dict) -> tuple[dict, dict]:
             ("short_term_investments", investments),
         ) if fact is not None
     }
-    return {key: value for key, value in values.items() if value is not None}, sources
+    return {key: value for key, value in values.items()
+            if value is not None or (key == "common_equity"
+                and (getattr(snap, "common_equity_required", False)
+                     or not FinancialSnapshot.current_senior_claims_available(snap)))}, sources
 
 
 def _fcf_reconciliation(snap, oe) -> dict:
@@ -760,10 +895,11 @@ def _fcf_reconciliation(snap, oe) -> dict:
     A mismatch is disclosed; no value is adjusted to make the equations agree.
     """
     year = oe.fiscal_year
-    target = oe.all_capex_floor.provenance
+    anchor = oe.all_capex_floor or oe.free_cash_flow or oe.maintenance_estimate
+    target = anchor.provenance if anchor is not None else None
 
     def aligned(fact):
-        return (fact if fact is not None
+        return (fact if fact is not None and target is not None
                 and fact.provenance.period_start == target.period_start
                 and fact.provenance.period_end == target.period_end else None)
 
@@ -1018,6 +1154,56 @@ def _strip_detail_only_evidence(row: dict) -> None:
         estimate.pop("operating_return_evidence", None)
 
 
+# Bridge points ship as [value, tag, form, accn, end, unit, document, context];
+# context holds the rest of the exact source (filed, start, ...), not these again.
+_BRIDGE_PREFIX = ("tag", "form", "accn", "end", "unit", "document")
+
+
+def _compact_owner_earnings(oe: dict) -> None:
+    """Drop what no reader uses and what the payload already says once."""
+    oe.pop("capital_including_cash_evidence", None)
+    oe.pop("caveats", None)
+    for cell in (oe.get("annual_per_share") or {}).values():
+        if not isinstance(cell, dict):
+            continue
+        # Duplicates of all_capex_floor and maintenance_estimate under other names.
+        for key in ("earnings_after_total_capex", "earnings_after_total_capex_per_share",
+                    "reported_earnings_assumption", "reported_earnings_assumption_per_share"):
+            cell.pop(key, None)
+        for point in (cell.get("cash_flow_bridge") or {}).values():
+            if isinstance(point, list) and len(point) == 8 and isinstance(point[7], dict):
+                context = {key: value for key, value in point[7].items()
+                           if key not in _BRIDGE_PREFIX}
+                # The concept is only news when it is not the tag's own name.
+                if context.get("concept") == str(point[1] or "").rpartition(":")[2]:
+                    del context["concept"]
+                point[7] = context
+
+
+def bridge_point_source(point: list) -> dict:
+    """The full source of a shipped cash-bridge point."""
+    source = {key: value for key, value in zip(_BRIDGE_PREFIX, point[1:7])
+              if value is not None or key in ("tag", "form", "accn", "end")}
+    if len(point) > 7 and isinstance(point[7], dict):
+        source.update(point[7])
+        source.setdefault("concept", str(point[1] or "").rpartition(":")[2])
+    return source
+
+
+def _drop_repeated_class_witnesses(source, *, keep: bool = True) -> None:
+    """A component repeats its parent's issuer-class witness; keep the parent's.
+
+    Only a common-equity figure needs the witness; parent equity drops it."""
+    if not isinstance(source, dict):
+        return
+    if not keep:
+        source.pop("equity_class_evidence", None)
+    for part in source.get("components") or ():
+        if isinstance(part, dict) and (
+                not keep or part.get("equity_class_evidence") == source.get("equity_class_evidence")):
+            part.pop("equity_class_evidence", None)
+
+
 # What dashboard.json carries: the fields the browser reads...
 _DISPLAYED_FIELDS = frozenset({
     "cik", "ticker", "name", "sector", "industry", "exchange", "incorporation",
@@ -1027,7 +1213,7 @@ _DISPLAYED_FIELDS = frozenset({
     "price_history_warning", "data_pending",
     "currency", "quote_currency", "reporting_currency", "price_reporting_currency", "fx",
     "shares", "ttm_eps", "ttm_basis", "ttm_revenue", "bvps", "ncavps", "tbvps",
-    "pe", "ptbv", "annual_eps", "annual_revenue", "annual_weighted_shares",
+    "pe", "ptbv", "annual_eps", "latest_fy", "annual_revenue", "annual_weighted_shares",
     "current_assets", "current_liabilities", "long_term_debt", "short_term_debt",
     "debt", "operating_lease_liability", "lease_adjusted_debt", "debt_to_equity",
     "equity_awards", "awards_basis", "balance_sheet_date",
@@ -1035,7 +1221,8 @@ _DISPLAYED_FIELDS = frozenset({
     "annual_dividends_paid", "price_stats", "prose_gaps",
     "profitability", "operating_returns", "operating_returns_estimate",
     "return_quality_assumption", "owner_earnings", "annual_ratios",
-    "management_holdings",
+    "management_holdings", "valuation_fx", "data_availability",
+    "equity_evidence", "prior_accounting_history",
 })
 # ...and the evidence `make audit` and `make verify-coverage` check those
 # displayed figures against, read from the same shipped payload.
@@ -1063,6 +1250,14 @@ def ship_row(row: dict) -> dict:
     _strip_detail_only_evidence(row)
     for key in [key for key in row if key not in SHIPPED_FIELDS]:
         del row[key]
+    if isinstance(row.get("owner_earnings"), dict):
+        _compact_owner_earnings(row["owner_earnings"])
+    equity = row.get("equity_evidence")
+    if isinstance(equity, dict):
+        for name, item in (("current", equity.get("current")), ("parent", equity.get("parent")),
+                           *(("annual", item) for item in (equity.get("annual") or {}).values())):
+            if isinstance(item, dict):
+                _drop_repeated_class_witnesses(item.get("source"), keep=name != "parent")
     if isinstance(row.get("price_stats"), dict):
         row["price_stats"] = {key: value for key, value in row["price_stats"].items()
                               if key in _SHIPPED_PRICE_STATS}
@@ -1088,21 +1283,6 @@ def _owner_earnings_row(snap) -> dict | None:
     if oe is None:
         return None
 
-    def source_row(provenance) -> dict:
-        source = {
-            "tag": provenance.tag,
-            "form": provenance.form,
-            "accn": provenance.accession,
-            "end": (provenance.period_end.isoformat()
-                    if provenance.period_end else None),
-            "filed": provenance.filed.isoformat() if provenance.filed else None,
-        }
-        if provenance.unit:
-            source["unit"] = provenance.unit
-        if provenance.document:
-            source["document"] = provenance.document
-        return source
-
     def fact_value(fact) -> float | None:
         return float(fact.value) if fact is not None else None
 
@@ -1114,7 +1294,7 @@ def _owner_earnings_row(snap) -> dict | None:
             "end": (fact.provenance.period_end.isoformat()
                     if fact.provenance.period_end else None),
             "formula": fact.provenance.tag,
-            "sources": [source_row(source)
+            "sources": [_provenance_source(source)
                         for source in fact.provenance.components],
         }
     # Keep the latest eleven fiscal-year slots in the payload. The panel displays
@@ -1123,16 +1303,23 @@ def _owner_earnings_row(snap) -> dict | None:
     # farther into the past to fill the quota.
     years = [year for year in sorted(oe.annual)
              if oe.fiscal_year - 10 <= year <= oe.fiscal_year]
-    floor_sources = oe.all_capex_floor.provenance.components
+    floor_sources = (oe.all_capex_floor.provenance.components
+                     if oe.all_capex_floor is not None else ())
     owner_sources = {}
     for name, provenance in zip(
         ("reported_earnings", "depreciation_and_amortisation", "total_capex"),
         floor_sources,
     ):
-        owner_sources[name] = source_row(provenance)
+        owner_sources[name] = _provenance_source(provenance)
+    if not floor_sources and (current := oe.annual.get(oe.fiscal_year)) is not None:
+        for name, fact in (("reported_earnings", current.reported_earnings),
+                           ("depreciation_and_amortisation", current.depreciation_and_amortisation),
+                           ("total_capex", current.total_capital_expenditure)):
+            if fact is not None:
+                owner_sources[name] = _provenance_source(fact.provenance)
     if oe.free_cash_flow is not None and oe.free_cash_flow.provenance.components:
         provenance = oe.free_cash_flow.provenance.components[0]
-        owner_sources["operating_cash_flow"] = source_row(provenance)
+        owner_sources["operating_cash_flow"] = _provenance_source(provenance)
     for name, fact in (
         ("stock_compensation", oe.stock_compensation),
         ("cash_acquisitions", oe.cash_acquisitions),
@@ -1147,7 +1334,7 @@ def _owner_earnings_row(snap) -> dict | None:
             # fallback is a reconciled subtotal, so retain every filed component
             # instead of reducing its provenance to the newest component alone.
             owner_sources[name] = (_source(fact) if name == "operating_income"
-                                   else source_row(fact.provenance))
+                                   else _provenance_source(fact.provenance))
 
     def annual_cell(year: int) -> dict:
         item = oe.annual[year]
@@ -1162,23 +1349,25 @@ def _owner_earnings_row(snap) -> dict | None:
             if fact is None:
                 return None
             value = abs(fact.value) if absolute else fact.value
-            source = source_row(fact.provenance)
-            # This structure occurs hundreds of thousands of times in the UI
-            # payload. Keep the required provenance without repeating JSON keys:
-            # [value, tag, form, accession, period end].
+            source = _provenance_source(fact.provenance)
+            source.setdefault("concept", fact.provenance.concept)
+            # Preserve the compact prefix for older consumers; the complete source
+            # also identifies duration contexts and mapped cash-outflow concepts.
             point = [float(value), source.get("tag"), source.get("form"),
-                     source.get("accn"), source.get("end")]
-            if source.get("unit") or source.get("document"):
-                point.extend([source.get("unit"), source.get("document")])
+                     source.get("accn"), source.get("end"),
+                     source.get("unit"), source.get("document"), source]
             return point
 
+        anchor = (item.maintenance_estimate or item.free_cash_flow
+                  or item.reported_earnings or item.depreciation_and_amortisation
+                  or item.total_capital_expenditure)
         cell = {
             # Compatibility names are retained while the clearer display names
             # keep consumers from treating either proxy as definitive owner earnings.
             "all_capex_floor": fact_value(item.all_capex_floor),
-            "maintenance_estimate": float(item.maintenance_estimate.value),
+            "maintenance_estimate": fact_value(item.maintenance_estimate),
             "earnings_after_total_capex": fact_value(item.all_capex_floor),
-            "reported_earnings_assumption": float(item.maintenance_estimate.value),
+            "reported_earnings_assumption": fact_value(item.maintenance_estimate),
             "free_cash_flow": fact_value(item.free_cash_flow),
             "free_cash_flow_after_stock_compensation": fact_value(
                 item.free_cash_flow_after_stock_compensation),
@@ -1230,8 +1419,8 @@ def _owner_earnings_row(snap) -> dict | None:
                     item.share_repurchases, absolute=True),
             }.items() if value is not None},
             "diluted_shares": float(shares) if shares is not None else None,
-            "end": (item.maintenance_estimate.provenance.period_end.isoformat()
-                    if item.maintenance_estimate.provenance.period_end
+            "end": (anchor.provenance.period_end.isoformat()
+                    if anchor is not None and anchor.provenance.period_end
                     else None),
         }
         # Preserve the original three per-share keys even when FCF is unavailable;
@@ -1257,8 +1446,8 @@ def _owner_earnings_row(snap) -> dict | None:
         "all_capex_label": "Earnings after total capital expenditure",
         "maintenance_estimate_label": (
             "Reported earnings — maintenance capex assumed equal to D&A"),
-        "all_capex_floor": float(oe.all_capex_floor.value),
-        "maintenance_estimate": float(oe.maintenance_estimate.value),
+        "all_capex_floor": fact_value(oe.all_capex_floor),
+        "maintenance_estimate": fact_value(oe.maintenance_estimate),
         "free_cash_flow": fact_value(oe.free_cash_flow),
         "fcf_reconciliation": _fcf_reconciliation(snap, oe),
         "free_cash_flow_after_stock_compensation": fact_value(
@@ -1376,6 +1565,8 @@ def _ncavps(snap) -> float | None:
     current assets less every liability, ignoring fixed assets entirely, divided by
     shares. Distinct from working capital, which subtracts only current
     liabilities."""
+    if not FinancialSnapshot.current_senior_claims_available(snap):
+        return None
     need = (snap.current_assets, snap.total_liabilities, snap.shares_outstanding)
     if any(f is None for f in need) or snap.shares_outstanding.value <= 0:
         return None
@@ -1392,13 +1583,11 @@ def _bvps(snap) -> float | None:
     """Plain book value per share — intangibles included, unlike the tangible
     variant behind P/TBV, because chapter 13's P/B and earnings-on-book use the full
     equity. Preferred and minority interest are deducted the same way _tbvps does."""
-    need = (snap.total_assets, snap.total_liabilities, snap.shares_outstanding)
+    need = (snap.shares_outstanding,)
     if any(f is None for f in need) or snap.shares_outstanding.value <= 0:
         return None
-    optional = sum(f.value for f in (snap.preferred_stock, snap.noncontrolling_interest,
-                                     snap.temporary_equity) if f)
-    book = snap.total_assets.value - snap.total_liabilities.value - optional
-    return float(book / snap.shares_outstanding.value)
+    book = _common_equity(snap)
+    return float(book / snap.shares_outstanding.value) if book is not None else None
 
 
 def _tbvps(snap) -> float | None:
@@ -1755,8 +1944,448 @@ def _submissions_identity(d: dict) -> tuple[str | None, str | None, str | None, 
             min(first) if first else None, max(recent) if recent else None)
 
 
+def _retain_source_bytes(path: Path, raw: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            dir=path.parent, prefix=f".{path.name}.", delete=False
+        ) as temporary:
+            temporary_path = Path(temporary.name)
+            temporary.write(raw)
+        os.replace(temporary_path, path)
+    finally:
+        if temporary_path is not None:
+            temporary_path.unlink(missing_ok=True)
+
+
+_DIRECT_ANNUAL_FORMS = frozenset({"20-F", "20-F/A", "40-F", "40-F/A"})
+
+
+def _latest_direct_annual(submissions: dict) -> dict:
+    recent = (submissions.get("filings") or {}).get("recent") or {}
+    accessions = recent.get("accessionNumber") or []
+
+    def at(field: str, position: int, default=None):
+        values = recent.get(field) or []
+        return values[position] if position < len(values) else default
+
+    candidates = []
+    for position, accession in enumerate(accessions):
+        form = at("form", position, "")
+        if form not in _DIRECT_ANNUAL_FORMS:
+            continue
+        candidates.append({
+            "accession": accession,
+            "form": form,
+            "filed": at("filingDate", position, ""),
+            "report_date": at("reportDate", position, ""),
+            "document": at("primaryDocument", position, ""),
+        })
+    if not candidates:
+        raise ValueError("no current direct 20-F/40-F filing")
+    selected = max(candidates, key=lambda row: (row["filed"], row["accession"]))
+    if not all(selected.values()):
+        raise ValueError("current annual SEC metadata is incomplete")
+    return selected
+
+
+def _one_index_document(names: set[str], suffix: str, label: str) -> str:
+    matches = sorted(name for name in names if name.casefold().endswith(suffix.casefold()))
+    if len(matches) != 1:
+        raise ValueError(f"current annual has {len(matches)} {label} files")
+    return matches[0]
+
+
+def _safe_archive_document(document: str) -> str:
+    # The manifest reader applies the same allowlist. Reject before a path is built.
+    return inline_xbrl.safe_document_name(document)
+
+
+def _inline_documents(index: dict, primary_document: str) -> dict[str, str]:
+    items = ((index.get("directory") or {}).get("item") or [])
+    names = {
+        _safe_archive_document(str(item.get("name") or ""))
+        for item in items if item.get("name")
+    }
+    primary_document = _safe_archive_document(primary_document)
+    if primary_document not in names:
+        raise ValueError("SEC filing primary document is absent from its index")
+    try:
+        instance = _one_index_document(names, "_htm.xml", "extracted instance")
+    except ValueError as exc:
+        raise inline_xbrl.UnsupportedInlineXbrlRelationship(
+            "incorporated_filing_relationship"
+        ) from exc
+    summary = "FilingSummary.xml"
+    if summary not in names:
+        raise ValueError("SEC filing FilingSummary.xml is absent from its index")
+    schema = _one_index_document(names, ".xsd", "issuer schema")
+    presentations = sorted(name for name in names if name.casefold().endswith("_pre.xml"))
+    if len(presentations) > 1:
+        raise ValueError("current annual has ambiguous presentation linkbases")
+    return {
+        "primary_document": primary_document,
+        "instance": instance,
+        "filing_summary": summary,
+        "schema": schema,
+        # Some SEC-generated filings have no separate presentation linkbase. The
+        # parser accepts the verified schema as an empty-role document in that case.
+        "presentation": presentations[0] if presentations else schema,
+    }
+
+
+def _archive_base(cik: str, accession: str) -> str:
+    if not cik.isdigit() or not accession.replace("-", "").isdigit():
+        raise ValueError("invalid SEC filing identity")
+    return (
+        "https://www.sec.gov/Archives/edgar/data/"
+        f"{int(cik)}/{accession.replace('-', '')}/"
+    )
+
+
+def _retained_record(document: str, url: str, raw: bytes) -> dict:
+    return {
+        "document": document,
+        "url": url,
+        "sha256": hashlib.sha256(raw).hexdigest(),
+        "size": len(raw),
+    }
+
+
+def _verified_previous_bytes(path: Path, record: dict | None) -> bytes | None:
+    if not record or not path.exists():
+        return None
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        return None
+    if (record.get("size") == len(raw)
+            and record.get("sha256") == hashlib.sha256(raw).hexdigest()):
+        return raw
+    return None
+
+
+def _filing_metadata(submissions: dict, accession: str) -> dict:
+    recent = (submissions.get("filings") or {}).get("recent") or {}
+    accessions = recent.get("accessionNumber") or []
+    positions = [position for position, value in enumerate(accessions) if value == accession]
+    if len(positions) != 1:
+        raise ValueError("incorporated SEC accession is absent or ambiguous in submissions")
+    position = positions[0]
+
+    def at(field: str, default=""):
+        values = recent.get(field) or []
+        return values[position] if position < len(values) else default
+
+    result = {
+        "accession": accession,
+        "form": at("form"),
+        "filed": at("filingDate"),
+        "report_date": at("reportDate"),
+        "document": at("primaryDocument"),
+    }
+    if not all(result[field] for field in ("accession", "form", "filed", "document")):
+        raise ValueError("incorporated SEC filing metadata is incomplete")
+    return result
+
+
+def _retained_or_fetched(
+    edgar: EdgarClient,
+    directory: Path,
+    base: str,
+    document: str,
+    previous_record: dict | None,
+) -> bytes:
+    path = directory / document
+    raw = _verified_previous_bytes(path, previous_record)
+    if raw is None:
+        raw = edgar._request(base + document).content
+        _retain_source_bytes(path, raw)
+    return raw
+
+
+def _verified_inline_manifest(manifest: dict, cache_dir: Path, cik: str) -> dict:
+    supplement = inline_xbrl.verify_manifest(manifest, cache_dir, cik)
+    annual = manifest["annual"]
+    filing, basis = normalize._current_supported_foreign_annual(
+        supplement.get("facts") or {}
+    )
+    if filing != (annual["filed"], annual["accession"]) or basis is None:
+        raise ValueError("retained Inline-XBRL statement has no coherent annual balance")
+    return supplement
+
+
+def _retain_inline_annual(edgar: EdgarClient, cik: str) -> tuple[str, str]:
+    cik = str(int(cik)).zfill(10) if cik.isdigit() else cik
+    if not (len(cik) == 10 and cik.isdigit()):
+        raise ValueError("SEC issuer identifier must be a numeric CIK")
+    submissions = edgar.submissions(cik)
+    annual = _latest_direct_annual(submissions)
+    accession = annual["accession"]
+    base = _archive_base(cik, accession)
+    try:
+        previous = inline_xbrl.read_current_manifest(edgar.cache_dir, cik)
+    except ValueError:
+        previous = None
+    if (previous and (previous.get("annual") or {}).get("accession") == accession):
+        try:
+            _verified_inline_manifest(previous, edgar.cache_dir, cik)
+        except ValueError:
+            pass
+        else:
+            return "reused", accession
+
+    previous_files = (
+        previous.get("files") or {}
+        if previous and (previous.get("annual") or {}).get("accession") == accession
+        else {}
+    )
+    annual_directory = inline_xbrl.accession_directory(edgar.cache_dir, accession)
+    annual_index_role = (
+        "annual_index" if previous and previous.get("relationship")
+        == "incorporated_annual_exhibit" else "index"
+    )
+    index_raw = _retained_or_fetched(
+        edgar, annual_directory, base, "index.json",
+        previous_files.get(annual_index_role),
+    )
+    try:
+        index = json.loads(index_raw)
+    except ValueError as exc:
+        raise ValueError("invalid SEC filing index") from exc
+    annual_document = _safe_archive_document(annual["document"])
+    annual_primary_raw = _retained_or_fetched(
+        edgar, annual_directory, base, annual_document,
+        previous_files.get("annual_primary_document")
+        or previous_files.get("primary_document"),
+    )
+    common = {
+        "schema": inline_xbrl.MANIFEST_SCHEMA,
+        "parser_contract_revision": inline_xbrl.PARSER_CONTRACT_REVISION,
+        "cik": cik,
+        "entity_name": str(submissions.get("name") or ""),
+        "annual": annual,
+    }
+    direct_error: ValueError | None = None
+    manifest = None
+    try:
+        documents = _inline_documents(index, annual_document)
+    except inline_xbrl.UnsupportedInlineXbrlRelationship as exc:
+        if str(exc) != "incorporated_filing_relationship":
+            raise
+        direct_error = exc
+    else:
+        records = {
+            "index": _retained_record("index.json", base + "index.json", index_raw),
+        }
+        document_payloads = {annual_document: annual_primary_raw}
+        for role, document in documents.items():
+            raw = document_payloads.get(document)
+            if raw is None:
+                raw = _retained_or_fetched(
+                    edgar, annual_directory, base, document,
+                    previous_files.get(role),
+                )
+                document_payloads[document] = raw
+            records[role] = _retained_record(document, base + document, raw)
+        manifest = {
+            **common,
+            "relationship": "direct_annual",
+            "source": {
+                "accession": accession,
+                "form": annual["form"],
+                "filed": annual["filed"],
+                "document": annual_document,
+            },
+            "files": records,
+        }
+        try:
+            _verified_inline_manifest(manifest, edgar.cache_dir, cik)
+        except ValueError as exc:
+            if str(exc) != "retained Inline-XBRL statement has no coherent annual balance":
+                raise
+            direct_error = exc
+
+    relationship = None
+    if direct_error is not None:
+        try:
+            relationship = inline_xbrl.incorporated_annual_source(
+                annual_primary_raw, cik,
+            )
+        except inline_xbrl.UnsupportedInlineXbrlRelationship as exc:
+            if str(exc) != "missing_incorporation_by_reference":
+                raise
+            raise direct_error from exc
+    if relationship is not None:
+        source = _filing_metadata(submissions, relationship["accession"])
+        filing_document = _safe_archive_document(source["document"])
+        if source["form"].split("/", 1)[0] != "6-K":
+            raise ValueError("incorporated SEC source form does not match Form 6-K")
+        if source["filed"] > annual["filed"]:
+            raise ValueError("incorporated SEC source filing is later than annual wrapper")
+        source_base = _archive_base(cik, source["accession"])
+        source_directory = inline_xbrl.accession_directory(
+            edgar.cache_dir, source["accession"]
+        )
+        source_index_raw = _retained_or_fetched(
+            edgar, source_directory, source_base, "index.json",
+            previous_files.get("source_index"),
+        )
+        try:
+            source_index = json.loads(source_index_raw)
+        except ValueError as exc:
+            raise ValueError("invalid incorporated SEC filing index") from exc
+        _inline_documents(source_index, filing_document)
+        source_documents = _inline_documents(source_index, relationship["document"])
+        source = {
+            **source,
+            "document": source_documents["primary_document"],
+            "filing_document": filing_document,
+        }
+        records = {
+            "annual_index": _retained_record(
+                "index.json", base + "index.json", index_raw,
+            ),
+            "annual_primary_document": _retained_record(
+                annual_document, base + annual_document, annual_primary_raw,
+            ),
+            "source_index": _retained_record(
+                "index.json", source_base + "index.json", source_index_raw,
+            ),
+        }
+        source_payloads: dict[str, bytes] = {}
+        for role, document in source_documents.items():
+            raw = source_payloads.get(document)
+            if raw is None:
+                raw = _retained_or_fetched(
+                    edgar, source_directory, source_base, document,
+                    previous_files.get(role),
+                )
+                source_payloads[document] = raw
+            records[role] = _retained_record(document, source_base + document, raw)
+        manifest = {
+            **common,
+            "relationship": "incorporated_annual_exhibit",
+            "source": source,
+            "relationship_evidence": relationship,
+            "files": records,
+        }
+    assert manifest is not None
+    # Parsing all verified retained inputs is the publication gate. A partial or
+    # unsupported filing remains only an inactive accession directory.
+    if relationship is not None:
+        _verified_inline_manifest(manifest, edgar.cache_dir, cik)
+    encoded = inline_xbrl.manifest_bytes(manifest)
+    manifest_path = inline_xbrl.current_manifest_path(edgar.cache_dir, cik)
+    changed = not manifest_path.exists() or manifest_path.read_bytes() != encoded
+    if changed:
+        _retain_source_bytes(manifest_path, encoded)
+    return ("activated" if changed else "reused"), accession
+
+
+def retain_inline_statements(
+    conn,
+    ciks: set[str],
+    progress=_print_progress,
+    *,
+    edgar: EdgarClient | None = None,
+) -> dict[str, dict]:
+    """Retain verified direct annual statements for an explicit bounded CIK set."""
+    if not ciks:
+        raise ValueError("inline statement acquisition requires an explicit CIK set")
+    edgar = edgar or EdgarClient()
+    results = {}
+    for done, requested in enumerate(sorted(ciks), 1):
+        cik = str(int(requested)).zfill(10) if requested.isdigit() else requested
+        try:
+            state, accession = _retain_inline_annual(edgar, cik)
+        except inline_xbrl.UnsupportedInlineXbrlRelationship as exc:
+            results[cik] = {"state": "unsupported_relationship", "relationship": str(exc)}
+        except Exception as exc:
+            results[cik] = {"state": "error", "error": str(exc)}
+        else:
+            results[cik] = {"state": state, "accession": accession}
+            if state == "activated":
+                store.mark_snapshot_dirty(
+                    conn, cik, f"retained Inline-XBRL statement activated: {accession}"
+                )
+        progress(f"retaining Inline-XBRL statements: {results[cik]['state']}", done, len(ciks))
+    conn.commit()
+    return results
+
+
+_TICKER_CONTINUITY_FORMS = frozenset({
+    "6-K", "6-K/A", "8-K", "8-K/A", "8-A12B", "8-A12B/A",
+    "F-3", "F-3/A", "S-3", "S-3/A",
+})
+
+
+def _later_ticker_continuity(
+    edgar: EdgarClient,
+    cik: str,
+    ticker: str,
+    exchange: str | None,
+    annual_filed: str,
+    prior_securities: list[dict],
+) -> tuple[dict, str, str, Path] | None:
+    """Newest retained later SEC filing that explicitly proves one ticker move."""
+    prior_securities = [
+        security for security in prior_securities
+        if security.get("title")
+        and cover.is_common_equity_security(security["title"])
+        and not cover.is_untraded_underlying(security["title"])
+    ]
+    if not prior_securities:
+        return None
+    try:
+        submissions = edgar.submissions(cik)
+    except Exception:
+        return None
+    recent = (submissions.get("filings") or {}).get("recent") or {}
+    rows = zip(
+        recent.get("filingDate") or [],
+        recent.get("form") or [],
+        recent.get("accessionNumber") or [],
+        recent.get("primaryDocument") or [],
+    )
+    for filed, form, accn, document_name in rows:
+        if filed <= annual_filed or form not in _TICKER_CONTINUITY_FORMS:
+            continue
+        try:
+            path = cover.primary_document_cache_path(
+                edgar.cache_dir, accn, document_name
+            )
+        except ValueError:
+            continue
+        if path.exists():
+            try:
+                raw = path.read_bytes()
+            except OSError:
+                continue
+        else:
+            try:
+                url = (
+                    "https://www.sec.gov/Archives/edgar/data/"
+                    f"{int(cik)}/{accn.replace('-', '')}/{document_name}"
+                )
+                _retain_source_bytes(path, edgar._request(url).content)
+                raw = path.read_bytes()
+            except Exception:
+                continue
+        security = evidence.continuity_security(
+            prior_securities,
+            raw.decode("utf-8", errors="replace"),
+            ticker,
+            exchange,
+        )
+        if security is not None:
+            return security, accn, filed, path
+    return None
+
+
 def cover_pages(conn, progress=_print_progress, *, foreign_only: bool = False,
-                ciks: set[str] | None = None) -> None:
+                ciks: set[str] | None = None, reparse: bool = False) -> None:
     """Read the cover of each company's newest annual filing.
 
     Two facts there decide what every per-share figure on this dashboard means,
@@ -1769,6 +2398,9 @@ def cover_pages(conn, progress=_print_progress, *, foreign_only: bool = False,
     filer with one class of common has nothing here that the statements do not
     already say.
     """
+    if reparse and ciks is None:
+        raise ValueError("cover reparse requires an explicit CIK set")
+
     edgar = EdgarClient()
     store.migrate(conn)
     # Every company, not only the ones whose data betrays a question. Onconova is
@@ -1789,7 +2421,7 @@ def cover_pages(conn, progress=_print_progress, *, foreign_only: bool = False,
     # through dashboard_rows(). Read the cached facts just far enough to select
     # current coherent US-GAAP/IFRS 20-F/40-F filers.
     foreign_rows = conn.execute(
-        """SELECT c.cik, c.ticker, c.name
+        """SELECT c.cik, c.ticker, c.name, c.exchange
            FROM snapshot s JOIN company c USING (cik)
              LEFT JOIN pending_filing p USING (cik)
            WHERE (s.status IN ('foreign', 'pending_facts') OR p.cik IS NOT NULL)
@@ -1797,6 +2429,7 @@ def cover_pages(conn, progress=_print_progress, *, foreign_only: bool = False,
              AND NOT (c.ticker GLOB '*-P' OR c.ticker GLOB '*-P[A-Z]')
            ORDER BY c.cik"""
     ).fetchall()
+    annual_filings: dict[str, tuple[str, str]] = {}
     for row in foreign_rows:
         if ciks is not None and row["cik"] not in ciks:
             continue
@@ -1809,6 +2442,7 @@ def cover_pages(conn, progress=_print_progress, *, foreign_only: bool = False,
             continue
         if current:
             accn, filed = current
+            annual_filings[row["cik"]] = (accn, filed)
             store.upsert_company(conn, row["cik"], row["ticker"], row["name"],
                                  last_filing=filed)
             todo.append((row["cik"], row["ticker"], accn, True))
@@ -1816,24 +2450,32 @@ def cover_pages(conn, progress=_print_progress, *, foreign_only: bool = False,
     # An unchanged cover is immutable. Do not make another SEC request merely
     # because the derivation engine changed; parser improvements are applied to
     # the preserved title by EvidenceLoader.
+    stored_covers = store.covers_by_cik(conn)
     covered = {
-        (cik, security["symbol"], security["accn"])
-        for cik, securities in store.covers_by_cik(conn).items()
+        (cik, security["accn"])
+        for cik, securities in stored_covers.items()
         for security in securities
     }
     todo = list({
         (cik, ticker, accn): (cik, ticker, accn, foreign)
         for cik, ticker, accn, foreign in todo if accn
     }.values())
-    todo = [(cik, ticker, accn, foreign) for cik, ticker, accn, foreign in todo
-            if (cik, ticker, accn) not in covered]
+    if not reparse:
+        todo = [(cik, ticker, accn, foreign) for cik, ticker, accn, foreign in todo
+                if (cik, accn) not in covered]
     progress(f"reading cover pages for {len(todo)} companies", 0, len(todo))
 
     def read(item):
         cik, ticker, accn, foreign = item
         identity = (None, None, None, None)
         primary_document = None
-        if foreign:
+        identity_loaded = False
+
+        def load_identity():
+            nonlocal identity, primary_document, identity_loaded
+            if not foreign or identity_loaded:
+                return
+            identity_loaded = True
             try:
                 submissions = edgar.submissions(cik)
                 identity = _submissions_identity(submissions)
@@ -1845,35 +2487,103 @@ def cover_pages(conn, progress=_print_progress, *, foreign_only: bool = False,
                     primary_document = primary[position] if position < len(primary) else None
             except Exception:
                 pass
-        for n in cover.COVER_REPORTS:
+
+        def primary_document_bytes() -> bytes | None:
+            primary_dir = cover.primary_document_cache_dir(edgar.cache_dir, accn)
+            cached = sorted(path for path in primary_dir.glob("*") if path.is_file())
+            if len(cached) == 1:
+                return cached[0].read_bytes()
+            load_identity()
+            if not primary_document:
+                return None
             try:
-                url = cover.R_URL.format(cik=int(cik), accn=accn.replace("-", ""), n=n)
-                found = cover.securities(edgar._get_text(url))
+                path = cover.primary_document_cache_path(
+                    edgar.cache_dir, accn, primary_document
+                )
+            except ValueError:
+                return None
+            if path.exists():
+                return path.read_bytes()
+            try:
+                url = (
+                    "https://www.sec.gov/Archives/edgar/data/"
+                    f"{int(cik)}/{accn.replace('-', '')}/{primary_document}"
+                )
+                raw = edgar._request(url).content
+                _retain_source_bytes(path, raw)
+                return path.read_bytes()
+            except Exception:
+                return None
+
+        def parsed_result(found, report_raw):
+            for security in found:
+                security["ratio"] = cover.depositary_ratio(security["title"])
+                if security["ratio"] is None:
+                    previous = next((
+                        row for row in stored_covers.get(cik, ())
+                        if row["accn"] == accn
+                        and row["symbol"] == security["symbol"]
+                        and row.get("ratio") is not None
+                    ), None)
+                    if previous is not None:
+                        security["ratio"] = Decimal(str(previous["ratio"]))
+            unresolved = [
+                security
+                for security in found
+                if cover.symbol_matches(
+                    str(security.get("symbol") or ""),
+                    str(security.get("title") or ""),
+                    ticker,
+                )
+                and cover.is_depositary_security(security["title"])
+                and not security.get("ratio")
+            ]
+            if foreign and len(unresolved) == 1:
+                report_ratio = cover.depositary_ratio(
+                    cover.text_of(report_raw.decode("utf-8", errors="replace"))
+                )
+                if report_ratio is not None:
+                    unresolved[0]["ratio"] = report_ratio
+            if foreign and len(unresolved) == 1 and not unresolved[0].get("ratio"):
+                primary_raw = primary_document_bytes()
+                if primary_raw is not None:
+                    filing_ratio = cover.depositary_ratio(
+                        cover.text_of(primary_raw.decode("utf-8", errors="replace"))
+                    )
+                    if filing_ratio is not None:
+                        unresolved[0]["ratio"] = filing_ratio
+            return cik, accn, found, identity
+
+        paths = [
+            cover.report_cache_path(edgar.cache_dir, accn, n)
+            for n in cover.COVER_REPORTS
+        ]
+        for path in paths:
+            if not path.exists():
+                continue
+            try:
+                raw = path.read_bytes()
+                found = cover.securities(raw.decode("utf-8", errors="replace"))
             except Exception:
                 continue
             if found:
-                for security in found:
-                    security["ratio"] = cover.depositary_ratio(security["title"])
-                unresolved = [security for security in found
-                              if cover.is_depositary_security(security["title"])
-                              and not security.get("ratio")]
-                if foreign and primary_document and len(unresolved) == 1:
-                    # Toyota puts the 10:1 ratio in a starred cover footnote, not
-                    # inside dei:Security12bTitle. It is still filing-cover
-                    # evidence; read the primary cover only when the rendered
-                    # title proves exactly which one depositary class needs it.
-                    try:
-                        primary_url = (
-                            "https://www.sec.gov/Archives/edgar/data/"
-                            f"{int(cik)}/{accn.replace('-', '')}/{primary_document}"
-                        )
-                        filing_ratio = cover.depositary_ratio(
-                            cover.text_of(edgar._get_text(primary_url)))
-                    except Exception:
-                        filing_ratio = None
-                    if filing_ratio is not None:
-                        unresolved[0]["ratio"] = filing_ratio
-                return cik, accn, found, identity
+                return parsed_result(found, raw)
+
+        for n, path in zip(cover.COVER_REPORTS, paths):
+            if path.exists():
+                continue
+            try:
+                load_identity()
+                url = cover.R_URL.format(
+                    cik=int(cik), accn=accn.replace("-", ""), n=n
+                )
+                raw = edgar._request(url).content
+                _retain_source_bytes(path, raw)
+                found = cover.securities(raw.decode("utf-8", errors="replace"))
+            except Exception:
+                continue
+            if found:
+                return parsed_result(found, raw)
         return cik, accn, [], identity
 
     done = ratios = 0
@@ -1888,11 +2598,34 @@ def cover_pages(conn, progress=_print_progress, *, foreign_only: bool = False,
             if last_filing:
                 store.upsert_company(conn, cik, None, None, last_filing=last_filing)
             if found:
-                store.set_cover(conn, cik, found, accn)
+                annual = annual_filings.get(cik)
+                store.set_cover(conn, cik, found, accn, annual[1] if annual else None)
                 ratios += sum(1 for s in found if s["ratio"])
             if done % 100 == 0:
                 conn.commit()
                 progress(f"reading cover pages — {ratios} depositary ratios", done, len(todo))
+    conn.commit()
+
+    # A later SEC filing may explicitly move the same registered class to a new
+    # ticker. The evidence resolver fails closed unless class, ticker, and
+    # exchange all agree; the annual and later filing bytes remain separate.
+    current_covers = store.covers_by_cik(conn)
+    for row in foreign_rows:
+        annual = annual_filings.get(row["cik"])
+        if annual is None:
+            continue
+        prior = current_covers.get(row["cik"], [])
+        if any(cover.symbol_matches(
+            security.get("symbol") or "", security.get("title") or "", row["ticker"]
+        ) for security in prior):
+            continue
+        proved = _later_ticker_continuity(
+            edgar, row["cik"], row["ticker"], row["exchange"], annual[1], prior
+        )
+        if proved is None:
+            continue
+        security, accn, filed, _ = proved
+        store.set_cover_continuity(conn, row["cik"], security, accn, filed)
     conn.commit()
     progress("done", len(todo), len(todo))
 
@@ -2013,65 +2746,13 @@ def import_ifrs_workbooks(
     return result
 
 
-def _edinet_original(report: dict) -> str:
-    return report.get("corrects") or report["document"]
-
-
-def _merge_edinet_facts(previous: dict | None, incoming: dict) -> dict:
-    """Keep earlier filings while later annual reports can restate their years.
-
-    A correction replaces every fact of the report it corrects, and of any
-    earlier correction of that report; the latest filed version stands.
-    History keeps only reports on the latest fiscal year's statement scope, so
-    parent-only years never mix into group history (or the reverse).
-    """
-    if not previous or (previous.get("_adapter") or {}).get("kind") != EDINET_ADAPTER:
-        return incoming
-    if previous.get("cik") != incoming.get("cik"):
-        raise ValueError("EDINET company identity changed during import")
-    out = previous
-    prior_reports = (out.get("_adapter") or {}).get("reports") or []
-    new_report = incoming["_adapter"]["reports"][0]
-    original = _edinet_original(new_report)
-    versions = [report for report in prior_reports
-                if _edinet_original(report) == original
-                and report["document"] != new_report["document"]]
-    if any(report["published"] > new_report["published"]
-           or (report.get("corrects") and not new_report.get("corrects"))
-           for report in versions):
-        return out
-    replaced = {new_report["document"], *(report["document"] for report in versions)}
-    prior_reports = [report for report in prior_reports
-                     if report["document"] not in replaced]
-    for tagdata in out.get("facts", {}).get("canonical", {}).values():
-        for unit, entries in tagdata.get("units", {}).items():
-            tagdata["units"][unit] = [entry for entry in entries
-                                      if entry.get("accn") not in replaced]
-    for tag, tagdata in incoming["facts"]["canonical"].items():
-        target = out.setdefault("facts", {}).setdefault("canonical", {}) \
-            .setdefault(tag, {"units": {}})["units"]
-        for unit, entries in tagdata["units"].items():
-            target.setdefault(unit, []).extend(entries)
-    reports = [*prior_reports, new_report]
-    scope = max(reports, key=lambda report: (report.get("period_end") or "", report["published"])
-                ).get("scope")
-    other_scope = {report["document"] for report in reports
-                   if report.get("scope") not in (None, scope)}
-    for tagdata in out["facts"]["canonical"].values():
-        for unit, entries in tagdata["units"].items():
-            tagdata["units"][unit] = [entry for entry in entries
-                                      if entry.get("accn") not in other_scope]
-    out["_adapter"]["reports"] = sorted(
-        [report for report in reports if report["document"] not in other_scope],
-        key=lambda report: report["published"])
-    if scope:
-        out["_adapter"]["statement_scope"] = scope
-    if new_report["published"] >= out["_adapter"]["reports"][-1]["published"]:
-        out["_adapter"]["reporting_currency"] = incoming["_adapter"]["reporting_currency"]
-        out["_adapter"]["quote_currency"] = incoming["_adapter"]["quote_currency"]
-        out["_adapter"]["ticker"] = incoming["_adapter"]["ticker"]
-        out["entityName"] = incoming["entityName"]
-    return out
+def _drop_edinet_reports(bundle: dict, documents: set[str]) -> None:
+    """Remove every fact, in every namespace, that one of these reports filed."""
+    for taxonomy in (bundle.get("facts") or {}).values():
+        for tagdata in taxonomy.values():
+            for unit, entries in tagdata.get("units", {}).items():
+                tagdata["units"][unit] = [entry for entry in entries
+                                          if entry.get("accn") not in documents]
 
 
 def _resolve_tse_listings(conn, listings: dict, progress) -> None:
@@ -2123,10 +2804,7 @@ def _purge_withdrawn_edinet(conn, cache: Path, withdrawn: set[str], progress) ->
         gone = {report["document"] for report in dropped}
         adapter["reports"] = [report for report in adapter["reports"]
                               if report["document"] not in gone]
-        for tagdata in (bundle.get("facts") or {}).get("canonical", {}).values():
-            for unit, entries in tagdata.get("units", {}).items():
-                tagdata["units"][unit] = [entry for entry in entries
-                                          if entry.get("accn") not in gone]
+        _drop_edinet_reports(bundle, gone)
         temporary = path.with_suffix(".json.tmp")
         temporary.write_text(json.dumps(bundle, separators=(",", ":")), encoding="utf-8")
         temporary.replace(path)
@@ -2166,6 +2844,8 @@ def import_edinet(conn, start: date, end: date, *, client: EdinetClient | None =
                   limit: int | None = None, only_code: str | None = None,
                   cache_dir: Path | None = None) -> int:
     """Import TSE-listed annual EDINET reports into the shared dashboard store."""
+    if end < start:
+        raise ValueError("EDINET end date precedes start date")
     client = client or EdinetClient()
     listings = listings if listings is not None else jpx.fetch_listed_companies()
     cache = Path(cache_dir) if cache_dir is not None else EdgarClient().cache_dir
@@ -2337,6 +3017,10 @@ def _multiple(price: Decimal, per_share) -> float | None:
 def apply_price(row: dict, price: float | None) -> dict:
     """Price the stored, price-free snapshot: P/E and P/TBV are settled here,
     once, at export. Pure arithmetic over ttm_eps and tbvps, no I/O."""
+    if "data_availability" in row:
+        from .company_availability import validate_unavailable_row
+        if validate_unavailable_row(row) is not None:
+            return row
     # A symbol absent from SEC's current company/ticker mapping has no verified
     # security identity.  Yahoo may still return a stale quote, or may later reuse
     # the symbol for another issuer; neither may be joined to this CIK's filings.
@@ -2626,7 +3310,7 @@ def _equity_awards(snap) -> dict:
     return {"equity_awards": float(total), "awards_basis": basis}
 
 
-def _price_the_ratio_history(row: dict, closes, fx_closes=()) -> None:
+def _price_the_ratio_history(row: dict, closes, fx_record=None) -> None:
     """Turn each past year's book figures into the multiples the panel shows.
 
     The price of that year comes from the stored weekly closes, and the earnings
@@ -2660,10 +3344,13 @@ def _price_the_ratio_history(row: dict, closes, fx_closes=()) -> None:
         (iso, contemporaneous(iso, c))
         for iso, c in ((d.isoformat() if hasattr(d, "isoformat") else str(d), c)
                        for d, c in closes))
-    cross_currency = _quote_currency(row) != _reporting_currency(row)
+    quote, reporting = _quote_currency(row), _reporting_currency(row)
+    cross_currency = quote != reporting
+    qualified = (isinstance(fx_record, dict) and fx_record.get("base") == quote
+                 and fx_record.get("counter") == reporting)
     fx_by_date = sorted(
         (day.isoformat() if hasattr(day, "isoformat") else str(day), rate)
-        for day, rate in fx_closes
+        for day, rate in ((fx_record.get("closes") or ()) if qualified else ())
     )
     for year, values in ratios.items():
         # the fiscal year end this row's figures were struck at; only a December
@@ -2678,9 +3365,11 @@ def _price_the_ratio_history(row: dict, closes, fx_closes=()) -> None:
             prior_fx = [rate for day, rate in fx_by_date if day <= cutoff]
             if not prior_fx:
                 continue
-            rate = float(prior_fx[-1])
-            if not rate > 0:
+            exact_rate = _fx_rate({"base": quote, "counter": reporting,
+                                   "rate": prior_fx[-1]}, quote, reporting)
+            if exact_rate is None:
                 continue
+            rate = float(exact_rate)
             price = quote_price * rate
             values["quote_price"] = round(quote_price, 4)
             values["fx_rate"] = round(rate, 8)
@@ -2774,12 +3463,32 @@ def _quote_currency(row: dict) -> str:
     return (row.get("quote_currency") or row.get("currency") or "USD").upper()
 
 
+def _fx_rate(record: dict | None, base: str, counter: str) -> Decimal | None:
+    if not record or record.get("base") != base or record.get("counter") != counter:
+        return None
+    try:
+        rate = Decimal(str(record.get("rate")))
+    except (InvalidOperation, TypeError, ValueError):
+        return None
+    return rate if rate.is_finite() and rate > 0 and isfinite(float(rate)) and float(rate) > 0 else None
+
+
+def _fx_pairs(row: dict) -> set[tuple[str, str]]:
+    quote, reporting = _quote_currency(row), _reporting_currency(row)
+    return ({("USD", reporting)} if reporting != "USD" else set()) | (
+        {(quote, reporting)} if quote != reporting else set())
+
+
 def _set_fx(row: dict, record: dict | None) -> None:
-    """Attach an explicit USD-to-reporting-currency rate to one payload row."""
-    reporting = _reporting_currency(row)
-    if reporting == "USD" or record is None:
+    """Keep USD size evidence distinct from a nonUSD valuation conversion."""
+    quote, reporting = _quote_currency(row), _reporting_currency(row)
+    if record is None or _fx_rate(record, record.get("base"), reporting) is None:
         return
-    row["fx"] = {
+    field = ("fx" if reporting != "USD" and record["base"] == "USD" else
+             "valuation_fx" if quote != reporting and record["base"] == quote else None)
+    if field is None:
+        return
+    row[field] = {
         "base": record["base"],
         "counter": record["counter"],
         "rate": float(record["rate"]),
@@ -2799,28 +3508,41 @@ def _usable_cached_fx(record: dict | None, today: date | None = None) -> dict | 
     return {**record, "cached": True} if age <= _FX_CACHE_MAX_AGE_DAYS else None
 
 
-def _attach_fx(row: dict, record: dict | None) -> None:
-    """Set the row's rate and the one warning that describes it."""
-    reporting = _reporting_currency(row)
-    row.pop("fx_warning", None)
-    if record is None:
-        # a retained quote may carry an older rate; without a current one the
-        # valuation is withheld, as the warning says
-        row.pop("fx", None)
-        row["fx_warning"] = {
-            "kind": "FX_UNAVAILABLE",
-            "note": (f"No USD to {reporting} exchange rate was available; "
-                     "accounting ratios remain usable, but price-based "
-                     "valuation is withheld"),
-        }
-        return
-    _set_fx(row, record)
-    if record.get("cached"):
-        row["fx_warning"] = {
-            "kind": "FX_CACHED",
-            "note": (f"The provider did not return a USD to {reporting} rate; the "
-                     f"stored rate as of {record['asof'][:10]} is used"),
-        }
+def _set_fx_records(row: dict, records: dict) -> None:
+    """Set the row's rates and the one warning that describes them."""
+    for field in ("fx", "valuation_fx", "fx_warning"):
+        row.pop(field, None)
+    missing, cached = [], []
+    quote, reporting = _quote_currency(row), _reporting_currency(row)
+    for pair in sorted(_fx_pairs(row)):
+        record = records.get(pair)
+        if _fx_rate(record, *pair) is None:
+            # a retained quote may carry an older rate; without a current one the
+            # purposes below are withheld, as the warning says
+            purposes = []
+            if pair == ("USD", reporting) and reporting != "USD":
+                purposes.append("USD size comparison is unavailable")
+            if pair == (quote, reporting) and quote != reporting:
+                purposes.append("price-based valuation is withheld")
+            missing.append(f"No {pair[0]} to {pair[1]} exchange rate was available; " + "; ".join(purposes))
+        else:
+            _set_fx(row, record)
+            if record.get("cached"):
+                cached.append(f"The provider did not return a {pair[0]} to {pair[1]} rate; "
+                              f"the stored rate as of {record['asof'][:10]} is used")
+    if missing:
+        row["fx_warning"] = {"kind": "FX_UNAVAILABLE", "note": ". ".join(missing + cached)}
+    elif cached:
+        row["fx_warning"] = {"kind": "FX_CACHED", "note": ". ".join(cached)}
+
+
+def _valuation_fx_history(conn, row: dict) -> dict | None:
+    quote, reporting = _quote_currency(row), _reporting_currency(row)
+    return store.fx_history(conn, quote, reporting) if quote != reporting else None
+
+
+def _valuation_fx_record(row: dict) -> dict | None:
+    return row.get("valuation_fx") if "valuation_fx" in row else row.get("fx")
 
 
 def _valuation_price(row: dict, price) -> Decimal | None:
@@ -2835,13 +3557,8 @@ def _valuation_price(row: dict, price) -> Decimal | None:
     reporting_currency = _reporting_currency(row)
     if quote_currency == reporting_currency:
         return value
-    fx = row.get("fx") or {}
-    try:
-        rate = Decimal(str(fx.get("rate")))
-    except (InvalidOperation, TypeError, ValueError):
-        return None
-    if (fx.get("base") != quote_currency or fx.get("counter") != reporting_currency
-            or not rate.is_finite() or rate <= 0):
+    rate = _fx_rate(_valuation_fx_record(row), quote_currency, reporting_currency)
+    if rate is None:
         return None
     return value * rate
 
@@ -2852,7 +3569,7 @@ def _retain_previous_quote(row: dict, previous: dict | None) -> bool:
     for field in _QUOTE_FIELDS:
         if field in previous:
             row[field] = previous[field]
-    for field in ("fx", "price_reporting_currency", "fx_warning"):
+    for field in ("fx", "valuation_fx", "price_reporting_currency", "fx_warning"):
         if field in previous:
             row[field] = previous[field]
     return True
@@ -2924,6 +3641,7 @@ def export(conn, with_prices: bool = True, progress=_print_progress,
         derive(conn, progress=progress)
     rows = store.dashboard_rows(conn)
     previous_rows = _previous_dashboard_rows()
+    fx_records = {}
     quote_updated = 0
     quote_failed = 0
     if with_prices:
@@ -2978,37 +3696,35 @@ def export(conn, with_prices: bool = True, progress=_print_progress,
                     if done % 25 == 0 or done == len(futures):
                         progress(f"fetching {label}", done, len(futures))
 
-                reporting_currencies = sorted({
-                    _reporting_currency(row) for row in priceable
-                    if _reporting_currency(row) != "USD"
-                })
+                pairs = sorted({pair for row in priceable for pair in _fx_pairs(row)})
                 fx_futures = {
-                    pool.submit(prices.exchange_rate_history, "USD", currency): currency
-                    for currency in reporting_currencies
+                    pool.submit(prices.exchange_rate_history, *pair): pair
+                    for pair in pairs
                 }
-                fx_records = {}
                 for future in as_completed(fx_futures):
-                    currency = fx_futures[future]
+                    base, counter = pair = fx_futures[future]
                     try:
                         history = future.result()
                     except Exception:
                         history = None
                     if history is not None:
-                        store.set_fx_history(conn, "USD", currency, history)
-                        fx_records[currency] = {
-                            "base": "USD", "counter": currency,
+                        record = {
+                            "base": base, "counter": counter,
                             "rate": float(history.quote.price),
                             "asof": history.quote.asof.isoformat(),
                             "source": history.quote.source,
                             "closes": list(history.closes),
                         }
+                        if _fx_rate(record, base, counter) is not None:
+                            store.set_fx_history(conn, base, counter, history)
+                            fx_records[pair] = record
+                        else:
+                            fx_records[pair] = _usable_cached_fx(
+                                store.fx_history(conn, base, counter))
                     else:
-                        cached = _usable_cached_fx(store.fx_history(conn, "USD", currency))
-                        if cached is not None:
-                            fx_records[currency] = cached
+                        fx_records[pair] = _usable_cached_fx(store.fx_history(conn, base, counter))
                 for row in rows:
-                    if _reporting_currency(row) != "USD":
-                        _attach_fx(row, fx_records.get(_reporting_currency(row)))
+                    _set_fx_records(row, fx_records)
         finally:
             prices.close()
         # the series is written once per company, so a later `derive` can rebuild
@@ -3053,12 +3769,13 @@ def export(conn, with_prices: bool = True, progress=_print_progress,
     for row in rows:
         row.update(profiles.enrich(row))
     for row in rows:
-        reporting = _reporting_currency(row)
-        fx_record = (store.fx_history(conn, "USD", reporting)
-                     if reporting != "USD" else None)
+        quote, reporting = _quote_currency(row), _reporting_currency(row)
+        pair = (quote, reporting)
+        if quote != reporting and pair not in fx_records:
+            fx_records[pair] = _valuation_fx_history(conn, row)
         _price_the_ratio_history(
             row, closes_by_cik.get(row["cik"]) or [],
-            (fx_record or {}).get("closes") or [])
+            fx_records.get(pair))
     for row in rows:
         ship_row(row)
     refreshed_at = store._now()
@@ -3096,7 +3813,8 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("command", choices=["bootstrap", "bulk", "metadata", "daily",
                                         "derive", "export", "quotes", "listing-age", "insiders",
-                                        "cover", "dera", "ifrs-import", "edinet-import", "edinet-rebuild",
+                                        "cover", "inline", "dera", "ifrs-import", "edinet-import",
+                                        "edinet-rebuild",
                                         "status"])
     ap.add_argument("--limit", type=int)
     ap.add_argument("--days", type=int, default=7)
@@ -3111,7 +3829,11 @@ def main(argv=None) -> int:
                     help="with edinet-rebuild, processes deriving companies at once")
     ap.add_argument("--ticker", default=ifrs_workbook.DEFAULT_TICKER)
     ap.add_argument("--entity-id", default=ifrs_workbook.DEFAULT_ENTITY_ID)
+    ap.add_argument("--cik", action="append", dest="ciks",
+                    help="explicit SEC CIK; repeat for multiple issuers")
     args = ap.parse_args(argv)
+    if args.command == "inline" and not args.ciks:
+        ap.error("inline requires at least one --cik")
     conn = store.connect()
     if args.command == "bootstrap":
         bootstrap(conn, args.limit)
@@ -3129,6 +3851,8 @@ def main(argv=None) -> int:
         insiders(conn)
     elif args.command == "cover":
         cover_pages(conn)
+    elif args.command == "inline":
+        retain_inline_statements(conn, set(args.ciks))
     elif args.command == "dera":
         dera_sync(conn, args.start)
     elif args.command == "ifrs-import":

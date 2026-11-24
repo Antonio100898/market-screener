@@ -6,8 +6,9 @@ import RangeSlider from "./RangeSlider.jsx";
 import EarningsEvidence, { epsEvidence } from "./EarningsEvidence.jsx";
 import { fetchJson, send } from "./api.js";
 import { below, currencySymbol } from "./format.js";
-import { hasActiveFilters, inRange, loadView, saveView, takeOverScrollRestoration, unfilteredView } from "./view.js";
-import { indexValuation, pe3, tablePe,
+import { CAP_STOPS, PE_STOPS, fmtCapStop, hasActiveFilters, inRange, loadView, saveView,
+         takeOverScrollRestoration, unfilteredView } from "./view.js";
+import { indexValuation, pe3, tablePe, toUsd,
          returnQualityPercentiles, valuationPrice } from "./screen.js";
 import { compareRows, normalizeSort, tableSort, updateSort } from "./sort.js";
 import { profileMeta } from "./profile.js";
@@ -42,17 +43,6 @@ const DESCENDING_BY_DEFAULT = new Set([
 const PAGES = { "#portfolio": "portfolio", "#tracked": "tracked" };
 const pageFromHash = () => PAGES[window.location.hash] ?? "screener";
 
-// Quote-currency amounts in USD, so one range or sort compares US and Japanese
-// companies alike. The row's explicit USD rate converts a non-USD quote; without
-// one the amount stays unknown.
-function toUsd(row, mcap) {
-  if (mcap == null) return null;
-  const quote = row.quote_currency ?? row.currency ?? "USD";
-  if (quote === "USD") return mcap;
-  return row.fx?.base === "USD" && row.fx.counter === quote && row.fx.rate > 0
-    ? mcap / row.fx.rate : null;
-}
-
 // null means "no value" — never a number. Returning Infinity here would park
 // those rows at the top as soon as the sort flipped to descending.
 function sortValue(r, key) {
@@ -74,11 +64,6 @@ function sortValue(r, key) {
     return r.returnQuality.score == null ? null : -r.returnQuality.score;
   return 0;
 }
-
-const PE_STOPS = Array.from({ length: 51 }, (_, i) => i);   // 0..50; the right end is 50+
-// $B, roughly logarithmic so micro caps and mega caps both get room
-const CAP_STOPS = [0, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 25, 50, 100, 250, 500, 1000];
-const fmtCapStop = (b) => (b === 0 ? "$0" : b < 1 ? `$${Math.round(b * 1000)}M` : b >= 1000 ? `$${b / 1000}T` : `$${b}B`);
 
 function Th({ id, sort, onSort, children, className = "" }) {
   const priority = sort.findIndex((item) => item.key === id);
@@ -273,7 +258,7 @@ export default function App() {
         mcap,
         mcapUsd: toUsd(r, mcap),
         priceUsd: toUsd(r, r.price ?? null),
-        eps10: epsEvidence(r.annual_eps),
+        eps10: epsEvidence(r.annual_eps, r.latest_fy),
         netNet: r.ncavps != null && financialPrice != null
           && r.ncavps > 0 && financialPrice <= r.ncavps,
         idx: r.index_memberships ?? [],
@@ -543,7 +528,7 @@ export default function App() {
                 <span className="sector-name">{r.sector ?? "Unclassified"}</span>
                 {r.exchange === "OTC" && <span className="otc">OTC</span>}
               </td>
-              <td data-label="10Y EPS evidence"><EarningsEvidence annual={r.annual_eps} fcf={annualFcf(r)} /></td>
+              <td data-label="10Y EPS evidence"><EarningsEvidence annual={r.annual_eps} fcf={annualFcf(r)} latestFy={r.latest_fy} /></td>
               <td className="num return-quality" data-label="Return quality"
                   title={`0–100 score from weighted percentiles: ROE, ROIC, RONTA, FCF/revenue, CapEx/OCF and debt/equity are compared with companies that have the same input. FCF/revenue has 22.5% weight; CapEx/OCF has 20%; debt/equity has 10%, or 20% when D/E is at least 1 or unavailable, taking the extra 10% from ROE. Lower CapEx/OCF and debt/equity score higher. Missing inputs earn no credit and keep their weight. Estimated ROIC and RONTA retain their weights but receive 75% of their percentile credit. The final score is divided by 1 + min(D/E, 1), then by 1 + median CapEx/OCF. Unavailable D/E gets the maximum debt divisor of 2. Missing OCF, FCF or CapEx/OCF makes the score 0. ${r.returnQuality.missingInputs.length ? `Missing: ${r.returnQuality.missingInputs.join(", ")}.` : "All six inputs available."} ${r.returnQuality.assumptionMode
                     ? "Measured inputs take priority. Unreported debt components may be assumed zero with disclosure. Returns without positive capital or with assumed operating income earn no ranking credit."
