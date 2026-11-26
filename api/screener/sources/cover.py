@@ -163,6 +163,14 @@ _COMPOUND_RELATION = re.compile(
 _DEPOSITARY_SECURITY = re.compile(
     r"\b(?:american\s+)?deposit(?:ary|ory)\b|\b(?:ADS|ADR)s?\b", re.I,
 )
+# A US registrant's plain "Depositary Shares" are fractional interests in its
+# preferred stock (CMS, JPM PR D, BAC PrE). A depositary class of common equity
+# says so: American/Global depositary shares or receipts, or a common/ordinary
+# underlying share. Truncated cover cells often lose the "preferred" word itself.
+_DEPOSITARY_SHARE = re.compile(r"\bdeposit(?:ary|ory)\s+sh", re.I)
+_COMMON_DEPOSITARY = re.compile(
+    r"\b(?:american|global)\b|\bAD[SR]s?\b|\b(?:common|ordinary)\b", re.I,
+)
 _NONCOMMON_SECURITY = re.compile(
     r"\b(?:preferred|preference|warrants?|rights?|notes?|bonds?|debentures?|debt|ETNs?)\b",
     re.I,
@@ -534,6 +542,8 @@ def is_common_equity_security(title: str) -> bool:
             and not _OTHER_NONCOMMON_SUFFIX.search(attached_rights.group("tail"))):
         primary_class = primary_class[:attached_rights.start()]
     if _NONCOMMON_SECURITY.search(primary_class):
+        return False
+    if _DEPOSITARY_SHARE.search(title) and not _COMMON_DEPOSITARY.search(title):
         return False
     return is_depositary_security(title) or bool(_COMMON_EQUITY.search(title))
 

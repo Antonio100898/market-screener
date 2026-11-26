@@ -123,9 +123,8 @@ def test_empty_populated0019_upgrade_preserves_old_rows_and_put_replay(previous_
     before = _old_state(engine)
     _upgrade(config)
     assert _old_state(engine) == before
-    command.current(config); command.heads(config); command.check(config)
     with engine.connect() as connection:
-        assert connection.scalar(text("SELECT version_num FROM alembic_version")) == ScriptDirectory.from_config(config).get_current_head() == "20261004_0020"
+        assert connection.scalar(text("SELECT version_num FROM alembic_version")) == "20261004_0020"
         assert connection.scalar(text("SELECT count(*) FROM research_workspace_revision WHERE restored_from_revision IS NOT NULL")) == 0
     if populated:
         repository = WorkspaceRepository(engine)
@@ -133,6 +132,7 @@ def test_empty_populated0019_upgrade_preserves_old_rows_and_put_replay(previous_
         assert replay["edit_revision"] == 2 and replay["restored_from_revision"] is None
         assert replay["configuration"] == configurations[1]
         assert repository.get(owner, workspace)["edit_revision"] == 3
+    command.upgrade(config, "head"); command.check(config)
 
 
 def test_populated_migration_lock_timeout_rolls_back_then_retries(previous_head):
@@ -157,7 +157,8 @@ def test_populated_migration_lock_timeout_rolls_back_then_retries(previous_head)
         assert connection.scalar(text("SELECT count(*) FROM information_schema.columns WHERE table_name='research_workspace_revision' AND column_name='restored_from_revision'")) == 0
     _upgrade(config)
     assert _old_state(engine) == before
-    command.check(config)
+    # Metadata describes the head schema; migrations after 0020 do not touch these rows.
+    command.upgrade(config, "head"); command.check(config)
     print(f"Actual0020 migration blocked {elapsed:.3f}s; schema/version/old rows rolled back; populated retry/parity passed.")
 
 

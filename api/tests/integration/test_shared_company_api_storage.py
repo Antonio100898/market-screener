@@ -29,6 +29,8 @@ _EXPORT_ENRICHED_FIELDS = {
     "annual_ratios",
     "asset_quality",
     "context_notes",
+    # sync.ship_row compacts owner_earnings for the payload; the snapshot keeps it whole.
+    "owner_earnings",
 }
 
 

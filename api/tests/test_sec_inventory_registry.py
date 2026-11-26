@@ -57,3 +57,12 @@ def test_finite_plan_duplicate_json_keys_refuse_before_registry(tmp_path):
     path.write_text(raw)
     with pytest.raises(ValueError, match="duplicate"):
         automatic.read_plan(path)
+
+
+def test_ingestion_and_native_schema_gates_accept_the_migration_head():
+    from alembic.config import Config
+    from alembic.script import ScriptDirectory
+    from screener.figure_history import NATIVE_SCHEMA_REVISIONS
+    head = ScriptDirectory.from_config(Config("alembic.ini")).get_current_head()
+    assert head in automatic.SUPPORTED_SCHEMA_REVISIONS
+    assert head in NATIVE_SCHEMA_REVISIONS

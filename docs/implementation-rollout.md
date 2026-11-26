@@ -161,6 +161,9 @@ Owner: frontend; paths: `web/` and frontend checks.
 First preserve current React behavior in Next.js; then switch data reads to the
 new API. Verify each slice independently. Add revision refresh and figure history.
 Keep JSON only as a regression artifact, not a runtime dependency.
+Build the assumed-zero company detail view here (owner decision 2026-11-24):
+the release stores it as each row's assumed payload, produced without request-time
+source fetches; until then the API detail serves the strict view and says so.
 Done: real browser network checks show no dashboard JSON request; list/detail remain
 coherent across a publication; old tabs reload safely when incompatible.
 Add public company and editorial page types with metadata, sitemap and authored

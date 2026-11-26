@@ -97,6 +97,11 @@ def company(security_id: int, release: Annotated[int | None, Query(gt=0)] = None
     return result
 
 
+@router.get("/companies/{security_id}/revisions")
+def company_revisions(security_id: int):
+    return _call(query_repository().revisions, security_id=security_id)
+
+
 @router.get("/facets")
 def facets(release: Annotated[int | None, Query(gt=0)] = None):
     return _call(query_repository().facets, release_id=release)

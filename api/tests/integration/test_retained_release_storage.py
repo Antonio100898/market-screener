@@ -1,0 +1,145 @@
+"""Retained-evidence changes reach a new release only through candidates and the publication checks."""
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from sqlalchemy import select
+
+from screener.artifacts import SqlArtifactRepository, store_evidence
+from screener.company_import import ImportedCompany, RetainedArtifact
+from screener.company_queries import CompanyQueryRepository
+from screener.display_publication import DisplayReleasePreparer
+from screener.durable_jobs import DurableJobRepository
+from screener.object_store import ImmutableObjectStore, create_s3_client
+from screener.postgres import (publication_candidate, release_company, release_company_lineage,
+                               release_company_source, source_item, source_observation)
+from screener.publication import PublicationRepository, PublicationRequired
+from screener.retained_release import RETRIEVAL, RetainedReleaseStep, display_inputs
+from screener.shared_companies import SharedCompanyRepository, SnapshotArtifact
+from screener.source_observations import SourceObservationRepository
+from screener.storage_config import StorageSettings
+
+from test_publication_storage import storage, pytestmark  # noqa: F401  (fixture and skip marker)
+
+
+ACCESSION = "0000001800-26-000001"
+
+
+def _objects():
+    settings = StorageSettings.from_env()
+    return ImmutableObjectStore(create_s3_client(settings), settings.s3_bucket)
+
+
+def _claim(engine):
+    jobs = DurableJobRepository(engine)
+    now = datetime.now(timezone.utc)
+    jobs.enqueue_scheduled(schedule_key="retained", scheduled_for=now, kind="retained", parameters={}, due_at=now)
+    return jobs.claim_next(owner="retained", lease_duration=timedelta(minutes=10), allowed_kinds={"retained"}).lease
+
+
+class FakeImporter:
+    """Stands in for CompanyImporter.stage_ticker: retained inputs plus one derived payload."""
+
+    def __init__(self, engine, objects):
+        self.companies = SharedCompanyRepository(engine)
+        self.artifacts = SqlArtifactRepository(engine)
+        self.objects = objects
+        self.payloads = {}
+        self.inputs = {}
+
+    def retain(self, ticker, roles):
+        self.inputs[ticker] = tuple(RetainedArtifact(role, store_evidence(raw, "application/json", self.objects, self.artifacts), locator)
+                                    for role, raw, locator in roles)
+
+    def values(self, ticker, engine_revision):
+        system, issuer = ("EDINET", "E00001") if ticker.endswith(".T") else ("SEC", "0000001800")
+        return dict(issuer_source=system, issuer_identifier=issuer, security_identifier=f"{system.lower()}:{issuer}:primary",
+                    ticker=ticker, security_title="Common Stock" if system == "SEC" else None,
+                    source_accession=ACCESSION if system == "SEC" else None,
+                    security_basis="PRIMARY_COMMON_SHARE" if system == "SEC" else "PRIMARY_ORDINARY_SHARE",
+                    engine_revision=engine_revision, canonical_payload=self.payloads[ticker],
+                    artifacts=tuple(SnapshotArtifact(item.artifact.content_sha256, item.role) for item in self.inputs[ticker]))
+
+    def stage_ticker(self, ticker, lease, *, preserve_unavailable=False):
+        values = self.values(ticker, 199)
+        stored = self.companies.store_candidate(lease, **values)
+        return ImportedCompany(ticker, values["issuer_source"], values["issuer_identifier"],
+                               values["security_identifier"], stored, self.inputs[ticker])
+
+    def record_unavailability(self, *args, **kwargs):
+        raise AssertionError("no unavailable company in this case")
+
+
+def _row(ticker, cik, price):
+    return dict(ticker=ticker, cik=cik, name=ticker, price=price, price_asof="2026-11-24", quote_currency="USD",
+                shares=100, pe=5, annual_eps={"2025": 2, "2024": 2, "2023": 2}, index_memberships=["S&P 500"])
+
+
+def test_retained_changes_publish_through_candidates_with_lineage_and_history(storage):
+    engine, _ = storage
+    objects = _objects()
+    importer = FakeImporter(engine, objects)
+    importer.retain("ABT", [("official_api_facts", b'{"facts": 1}', None), ("dimensioned_facts", b'{"dera": 1}', None),
+                            ("structured_cover_identity", b'{"accn": "cover"}', None),
+                            ("official_sec_ticker_mapping", b'{"0": "ABT"}', None)])
+    importer.retain("1234.T", [("raw_filing", b"zip-2025", "S100AAAA")])
+    importer.payloads = {"ABT": {"ticker": "ABT", "cik": "0000001800", "debt": 10.0},
+                         "1234.T": {"ticker": "1234.T", "cik": "E00001", "debt": 5.0}}
+    for ticker in importer.payloads:
+        importer.companies.store_and_select(**importer.values(ticker, 198))
+    lease = _claim(engine)
+    publications = PublicationRepository(engine)
+    first = publications.bootstrap(lease, request_key="initial")
+    # After the first release, selections cannot change outside a publication.
+    with pytest.raises(PublicationRequired):
+        importer.companies.store_and_select(**{**importer.values("ABT", 199), "canonical_payload": {"ticker": "ABT", "cik": "0000001800", "debt": 11.0}})
+
+    # ABT: same inputs, a new derivation. 1234.T: a new retained archive. New: 5678.T.
+    importer.payloads["ABT"] = {"ticker": "ABT", "cik": "0000001800", "debt": 12.5}
+    importer.retain("1234.T", [("raw_filing", b"zip-2026", "S100BBBB")])
+    importer.payloads["1234.T"] = {"ticker": "1234.T", "cik": "E00001", "debt": 6.0}
+    observations = SourceObservationRepository(engine)
+    step = RetainedReleaseStep(engine, importer, publications, observations, importer.companies)
+    staged = step.stage(lease, ["ABT", "1234.T"], parent_release_id=first.release_id, progress=lambda _: None)
+    assert staged.failed == {}
+    assert {c.ticker: c.cause_type for c in staged.candidates} == {"ABT": "calculation_change", "1234.T": "source_change"}
+
+    memberships = {c.security_id: dict(security_id=c.security_id, snapshot_id=c.snapshot_id) for c in staged.candidates}
+    dashboard = {"generated": "2026-11-24T10:00:00+00:00", "engine_version": 199,
+                 "rows": [_row("ABT", "0000001800", 10), _row("1234.T", "E00001", 20)]}
+    inputs = display_inputs(engine, objects, importer.artifacts, memberships=list(memberships.values()), dashboard=dashboard,
+        provider="test export", unavailable_reason="not built here",
+        candidate_sources={c.security_id: c.source_observation_ids for c in staged.candidates})
+    prepared = DisplayReleasePreparer(engine, objects).prepare(inputs, capture_mode="regression_import", limitations=["fixture"])
+    release = publications.publish_display(lease, request_key="retained-display", expected_parent_release_id=first.release_id,
+        candidate_ids=[c.candidate_id for c in staged.candidates], prepared=prepared, object_store=objects)
+    assert publications.active() == release
+
+    with engine.connect() as connection:
+        members = dict(connection.execute(select(release_company.c.security_id, release_company.c.snapshot_id).where(
+            release_company.c.release_id == release.release_id)).all())
+        assert members == {c.security_id: c.snapshot_id for c in staged.candidates}
+        lineage = set(connection.scalars(select(release_company_lineage.c.assessment).where(
+            release_company_lineage.c.release_id == release.release_id)))
+        assert lineage == {"COMPLETE"}
+        cited = connection.execute(select(source_item.c.item_kind, source_item.c.source_key,
+            source_observation.c.canonical_metadata).select_from(source_item).join(source_observation,
+            source_observation.c.source_item_id == source_item.c.source_item_id).join(release_company_source,
+            release_company_source.c.source_observation_id == source_observation.c.source_observation_id).where(
+            release_company_source.c.release_id == release.release_id)).all()
+        assert {(kind, key) for kind, key, _ in cited} >= {
+            ("filing", f"retained/{ACCESSION}"), ("aggregate", "retained/official_api_facts/0000001800"),
+            ("filing", "retained/S100BBBB")}
+        assert all(metadata["retrieval"] == RETRIEVAL for *_, metadata in cited)
+        assert set(connection.scalars(select(publication_candidate.c.cause_type))) == {"calculation_change", "source_change"}
+
+    abt = next(c for c in staged.candidates if c.ticker == "ABT")
+    history = CompanyQueryRepository(engine, cursor_secret=b"retained-release-test-cursor-secret-123")
+    revisions = history.revisions(security_id=abt.security_id)["revisions"]
+    assert [r["cause_type"] for r in revisions] == ["INITIAL_RELEASE", "calculation_change"]
+    assert revisions[1]["changes"] == [{"path": "debt", "old": 10.0, "new": 12.5, "status": "CHANGED"}]
+    assert (revisions[1]["previous_engine_revision"], revisions[1]["engine_revision"]) == (198, 199)
+    assert {s["role"] for s in revisions[1]["sources"]} >= {"filing", "official_api_facts"}
+
+    # Rerun against the new release: nothing changed, so nothing is staged.
+    again = step.stage(lease, ["ABT", "1234.T"], parent_release_id=release.release_id, progress=lambda _: None)
+    assert again.candidates == [] and sorted(again.unchanged) == ["1234.T", "ABT"]

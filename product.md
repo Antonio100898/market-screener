@@ -36,6 +36,7 @@ product decisions.
 | P-17 | Python owns the application PostgreSQL schema and migrations through SQLAlchemy and Alembic. Next.js accesses application data through FastAPI, not Prisma or direct database queries. | [Shared data](product/shared-data.md#database-ownership) |
 | P-18 | Every company shows its management's current shareholdings: each director and officer, shares held, total and percent of outstanding shares, as-of date and source filing. Current holdings only; no trade history. | [Shared data](product/shared-data.md#management-holdings) |
 | P-19 | Japanese coverage is every company listed on the Tokyo Stock Exchange today, from EDINET annual reports, with the same research view as US companies. Corrections replace the numbers of the report they correct; withdrawn filings do not count. Funds, unlisted and delisted companies are excluded. | [Shared data](product/shared-data.md#japanese-coverage) |
+| P-20 | US companies enter the shared database and API only when SEC's current company ticker list maps the company to that ticker. Companies without a verified ticker identity are left out. | [Shared data](product/shared-data.md#us-ticker-identity) |
 
 **P-14 — local-first delivery:** Build and test the new data, API, Next.js,
 workspace, and AI flows locally before testing a hosted deployment. Railway
@@ -76,6 +77,11 @@ Technical recommendations and proposed defaults are in
 unless explicitly identified above as accepted owner decisions.
 
 ## Decision history
+
+- 2026-11-24: Owner decided that US companies missing from SEC's current ticker
+  list stay out of the PostgreSQL database and API; no unverified identities (P-20).
+  The assumed-zero company detail view will be built with increment 7, not
+  increment 6.
 
 - 2026-11-21: Owner chose current management holdings for every company, without
   trade history (P-18). Japan publishes no insider trade reports on EDINET, so

@@ -331,3 +331,18 @@ def test_azn_placeholder_does_not_pair_with_the_next_debt_symbol():
     assert cover.securities(page) == [
         {"title": "0.700% Notes due 2026", "symbol": "AZN 26"},
     ]
+
+
+@pytest.mark.parametrize("title,expected", [
+    ("CMS Energy Corporation Depositary Shares", False),
+    ("Depositary Shares, each representing a 1/1,000th interest in a share", False),
+    ("Depositary Shrs, each representing 1/40th intrst in a shr of 5.875% Non-Cum. Perp Pref Stock, Srs E", False),
+    ("Depository Shares, Each Representing 1/40th Interest in a Share of 4.375% Fixed Rate", False),
+    ("American Depositary Shares", True),
+    ("Global Depositary Shares", True),
+    ("ADSs, each representing two ordinary shares", True),
+    ("Depositary Shares, each representing two ordinary shares", True),
+    ("Depositary Units of Icahn Enterprises L.P. Representing Limited Partner Interests", True),
+])
+def test_plain_depositary_shares_are_preferred_interests_not_common_equity(title, expected):
+    assert cover.is_common_equity_security(title) is expected

@@ -324,7 +324,8 @@ def test_sec_import_uses_verified_facts_dimensioned_facts_and_cover(retained):
         assert bundle.ticker == "ABT"
         assert bundle.dimensioned == {"facts": {"us-gaap": {}}}
         assert bundle.receipt["accn"] == "ABT-accession"
-        assert bundle.supplement_state is None
+        # The same loader derive uses: no retained Inline-XBRL supplement here.
+        assert bundle.supplement_state == "missing"
         return "ok", {"ticker": "ABT", "source": bundle.receipt["accn"]}
 
     importer, objects, _, companies = _importer(retained, derive)
@@ -888,3 +889,20 @@ def test_bulk_cli_prints_summary_and_exits_nonzero_on_any_failure(
 
     assert main(["--all-dashboard", "--sqlite", str(tmp_path / "store.db")]) == 1
     assert json.loads(capsys.readouterr().out) == summary.as_dict()
+
+
+def test_sec_import_reads_the_dimensioned_sidecar_through_derives_repair(retained, monkeypatch):
+    """Import and derive must build one bundle: a repaired DERA sidecar, not raw JSON."""
+    from screener.sources import dera
+    connection, cache = retained
+    _sec(connection, cache)
+    (cache / "dimensioned_0000001800.json").write_text(json.dumps({"facts": {"raw": True}}))
+    monkeypatch.setattr(dera, "_repaired", lambda value: {**value, "repaired": True})
+    seen = []
+
+    def derive(bundle):
+        seen.append(bundle.dimensioned)
+        return "ok", {"ticker": "ABT", "source": bundle.receipt["accn"]}
+
+    _importer(retained, derive)[0].import_ticker("ABT")
+    assert seen == [dera.load_sidecar(cache, "0000001800")] == [{"facts": {"raw": True}, "repaired": True}]

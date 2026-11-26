@@ -54,6 +54,8 @@ class DerivationError(CompanyImportError):
 class RetainedArtifact:
     role: str
     artifact: EvidenceArtifact
+    # The source document this artifact was read from, when one file has many (an EDINET document ID).
+    locator: str | None = None
 
 
 @dataclass(frozen=True)
@@ -164,6 +166,25 @@ class CompanyImporter:
                     unavailable.append(ImportFailure(ticker, result.unavailability_reason))
         return BulkImportSummary(tuple(imported), tuple(reused), tuple(failed), tuple(unavailable))
 
+    def stage_ticker(self, ticker: str, lease, *, preserve_unavailable: bool = False) -> ImportedCompany:
+        """Derive like import_ticker, but stage an unselected snapshot for a release candidate.
+
+        After the first data release, selections change only through a publication.
+        """
+        if lease is None:
+            raise ValueError("staging requires a live job lease")
+        self._lease = lease
+        try:
+            return self.import_ticker(ticker, preserve_unavailable=preserve_unavailable)
+        finally:
+            self._lease = None
+
+    def _save(self, **values):
+        lease = getattr(self, "_lease", None)
+        if lease is None:
+            return self.companies.store_and_select(**values)
+        return self.companies.store_candidate(lease, **values)
+
     def import_ticker(self, ticker: str, *, preserve_unavailable: bool = False) -> ImportedCompany:
         if type(preserve_unavailable) is not bool:
             raise TypeError("preserve_unavailable must be a boolean")
@@ -206,7 +227,7 @@ class CompanyImporter:
             raise DerivationError(
                 f"{prepared.ticker}: retained evidence derived as {status}, not ok"
             )
-        stored = self.companies.store_and_select(
+        stored = self._save(
             issuer_source=prepared.issuer_source,
             issuer_identifier=prepared.issuer_identifier,
             security_identifier=prepared.security_identifier,
@@ -293,7 +314,7 @@ class CompanyImporter:
         security = (f"company-adapter:{cik}:primary-ordinary" if source == "COMPANY_ADAPTER" else
                     f"edinet:{cik}:primary-ordinary" if source == "EDINET" else f"sec:{cik}:primary-listed-security")
         artifacts = (diagnostic, *inputs)
-        stored = self.companies.store_and_select(issuer_source=source, issuer_identifier=cik,
+        stored = self._save(issuer_source=source, issuer_identifier=cik,
             security_identifier=security, ticker=assessment.ticker, exchange_code=row["exchange"],
             quote_currency=None, security_title=None, source_accession=None, security_basis="UNASSESSED",
             receipt_ratio=None, engine_revision=store.ENGINE_VERSION, canonical_payload=payload,
@@ -325,9 +346,8 @@ class CompanyImporter:
         )
         retained = [facts_artifact]
         sidecar_path = dera.sidecar_path(self.cache_dir, cik)
-        dimensioned = None
         if sidecar_path.exists():
-            dimensioned, sidecar_artifact = self._json_file(
+            _, sidecar_artifact = self._json_file(
                 sidecar_path,
                 "dimensioned_facts",
             )
@@ -348,12 +368,10 @@ class CompanyImporter:
                 )
             retained.append(artifact)
 
-        if inline_artifacts:
-            bundle = self.loader.load(cik, str(row["ticker"]), facts)
-            ticker, receipt = bundle.ticker, bundle.receipt
-        else:
-            ticker, receipt = self.loader.identity(cik, str(row["ticker"]))
-            bundle = EvidenceBundle(cik, ticker, facts, dimensioned, receipt)
+        # One evidence path: derive's loader reads the same retained files (and
+        # repairs DERA sidecar periods), so import and derive cannot diverge.
+        bundle = self.loader.load(cik, str(row["ticker"]), facts)
+        ticker, receipt = bundle.ticker, bundle.receipt
         title = str((receipt or {}).get("title") or "")
         accession = str((receipt or {}).get("accn") or "")
         raw_cover = self._raw_cover_artifact(receipt)
@@ -521,7 +539,7 @@ class CompanyImporter:
                 raise RetainedInputError(
                     f"{ticker}: retained EDINET filing is invalid: {exc}"
                 ) from exc
-            artifact, verified = self._retain(raw, "application/zip", "raw_filing")
+            artifact, verified = self._retain(raw, "application/zip", "raw_filing", locator=document)
             if verified != raw:
                 raise RetainedInputError(f"{ticker}: retained EDINET archive readback differs")
             retained.append(artifact)
@@ -684,6 +702,7 @@ class CompanyImporter:
         raw: bytes,
         media_type: str,
         role: str,
+        locator: str | None = None,
     ) -> tuple[RetainedArtifact, bytes]:
         artifact = store_evidence(raw, media_type, self.objects, self.artifacts)
         verified = self.objects.read_verified(
@@ -691,7 +710,7 @@ class CompanyImporter:
             artifact.content_sha256,
             artifact.byte_size,
         )
-        return RetainedArtifact(role, artifact), verified
+        return RetainedArtifact(role, artifact, locator), verified
 
 
 def _issuer_source(identifier: str) -> str:

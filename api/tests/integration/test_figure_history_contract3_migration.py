@@ -71,7 +71,6 @@ def test_additive21_preserves_literal_old_rows_and_metadata_parity(previous_sche
     before = database_state(engine)
     loaded = [repository.load(identifier).model_dump(mode="json") for identifier in identifiers]
     command.upgrade(config, "20261009_0021")
-    command.check(config)
     after = database_state(engine)
     assert after["revision"] == "20261009_0021"
     assert after["bundles"] == before["bundles"] and after["nodes"] == before["nodes"]
@@ -85,6 +84,10 @@ def test_additive21_preserves_literal_old_rows_and_metadata_parity(previous_sche
         with engine.begin() as connection:
             connection.execute(exact_figure_bundle.insert().values(**{**template, "request_key": "unsupported4", "contract_revision": 4}))
     assert database_state(engine) == after
+    # Metadata describes the head schema; later migrations (0022, 0023) leave these rows alone.
+    command.upgrade(config, "head")
+    command.check(config)
+    assert database_state(engine)["bundles"] == before["bundles"]
 
 
 def test_additive21_real_lock_timeout_rolls_back_then_retry(previous_schema):
@@ -112,7 +115,9 @@ def test_additive21_real_lock_timeout_rolls_back_then_retry(previous_schema):
 def test_actual_head21_keeps_old_capture2_pair2_runtime_and_exact_recovery(storage, tmp_path):
     engine = storage[0]
     with engine.connect() as connection:
-        assert connection.scalar(text("SELECT version_num FROM alembic_version")) == "20261009_0021"
+        # Head moved past 21 (0022 adapter, 0023 dropped criteria); the native schema is unchanged.
+        from screener.figure_history import NATIVE_SCHEMA_REVISIONS
+        assert connection.scalar(text("SELECT version_num FROM alembic_version")) in NATIVE_SCHEMA_REVISIONS
     current, _ = plan(tmp_path, kind="sec-recent-discovery-v2", key="old-head21")
     edgar = RetainedTransport(fixture_responses())
     client = create_s3_client()

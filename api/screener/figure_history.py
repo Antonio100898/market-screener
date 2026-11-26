@@ -51,6 +51,10 @@ def decimal_text(value: str) -> str:
 ExactText = Annotated[str, StringConstraints(min_length=1)]
 
 
+# Schema 21 introduced native declared history; 0022 (company adapter admission) and
+# 0023 (dropped display criteria columns) leave every native table unchanged.
+NATIVE_SCHEMA_REVISIONS = frozenset({"20261009_0021", "20261013_0022", "20261123_0023"})
+
 class Record(BaseModel):
     model_config = ConfigDict(strict=True, frozen=True, extra="forbid", revalidate_instances="always")
 
@@ -1539,7 +1543,7 @@ class FigureHistoryRepository:
             raise ValueError("native preparation executing identity differs")
         with self.engine.connect() as connection:
             schema = connection.scalar(text("SELECT version_num FROM alembic_version"))
-        if schema != "20261009_0021":
+        if schema not in NATIVE_SCHEMA_REVISIONS:
             raise ValueError("native preparation requires supported schema21")
         transport = PrimaryInputTransport(SqlArtifactRepository(self.engine), object_store,
                                           SourceObservationRepository(self.engine))
@@ -1590,7 +1594,7 @@ class FigureHistoryRepository:
             raise ValueError("native reconstruction executing identity differs")
         with self.engine.connect() as connection:
             schema = connection.scalar(text("SELECT version_num FROM alembic_version"))
-        if schema != "20261009_0021":
+        if schema not in NATIVE_SCHEMA_REVISIONS:
             raise ValueError("native reconstruction requires supported schema21")
         preparer = captured_assembly.CapturedCanonicalPreparer(SharedCompanyRepository(self.engine),
             SqlArtifactRepository(self.engine), object_store, SourceObservationRepository(self.engine))

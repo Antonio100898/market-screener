@@ -162,6 +162,13 @@ P-18: each company page shows who in management holds its shares today.
   A Japanese report's dash counts as zero only when the report's own total
   equals the sum of the listed figures.
 
+## US ticker identity
+
+P-20 (2026-11-24): A US company enters the shared database and API only when
+SEC's current company ticker list maps its CIK to the ticker shown. A company
+missing from that list has no verified security identity, so it is left out
+rather than shown with a guessed ticker. It returns once SEC lists it again.
+
 ## Japanese coverage
 
 P-19: Japanese companies enter when they are listed on the Tokyo Stock Exchange

@@ -20,7 +20,8 @@ from .company_query_schema import release_company_projection as p
 from .postgres import (active_data_release, company_snapshot, data_release, release_company,
                        release_company_lineage, source_validity_generation, exact_figure_bundle,
                        figure_activation_transition, figure_dependency, figure_observation,
-                       release_company_source, source_observation, source_check_occurrence)
+                       release_company_source, source_observation, source_check_occurrence,
+                       release_candidate, publication_candidate, source_item)
 from .source_validity import SourceValidityRepository
 from .figure_history import (FigureHistoryRepository, FigureHistoryConflict, Period,
     history_name_digest, history_selection_record, history_observation_record, public_history_record)
@@ -144,8 +145,7 @@ def _search(q):
 
 def _in_range(column, low, high):
     """web/src/view.js inRange: a missing value is outside any bounded range."""
-    return [condition for bound, condition in ((low, column >= low), (high, column <= high))
-            if bound is not None]
+    return ([column >= low] if low is not None else []) + ([column <= high] if high is not None else [])
 
 
 def _filters(query):
@@ -393,6 +393,51 @@ class CompanyQueryRepository:
             return {"release": release, "security_id": row["security_id"], "row": payload,
                     "input_bundle_sha256": row["input_bundle_sha256"],
                     "source_validity": self._assessment(connection, release["release_id"], [row["security_id"]], generation)}
+
+    def revisions(self, *, security_id: int, max_changes: int = 500):
+        """Each published change of one company's snapshot: what changed, old and new values, and why.
+
+        "Why" is the publication candidate's cause and the exact source revisions it cited.
+        """
+        if type(security_id) is not int or security_id <= 0:
+            raise InvalidQuery("security must be a positive integer")
+        with self._read_snapshot() as connection:
+            rows = connection.execute(select(release_company.c.release_id, release_company.c.snapshot_id,
+                data_release.c.published_at).join(data_release, data_release.c.release_id == release_company.c.release_id).where(
+                release_company.c.security_id == security_id, data_release.c.published_at.is_not(None)).order_by(
+                release_company.c.release_id)).mappings().all()
+            snapshot = lambda snapshot_id: connection.execute(select(company_snapshot.c.engine_revision,
+                company_snapshot.c.canonical_payload).where(company_snapshot.c.snapshot_id == snapshot_id)).mappings().one()
+            result, previous = [], None
+            for row in rows:
+                if previous is not None and row["snapshot_id"] == previous["snapshot_id"]:
+                    continue
+                candidate = connection.execute(select(publication_candidate.c.candidate_id, publication_candidate.c.cause_type).join(
+                    release_candidate, release_candidate.c.candidate_id == publication_candidate.c.candidate_id).where(
+                    release_candidate.c.release_id == row["release_id"],
+                    publication_candidate.c.security_id == security_id)).mappings().one_or_none()
+                sources = [dict(source) for source in connection.execute(select(source_item.c.item_kind, source_item.c.source_key,
+                    source_observation.c.source_observation_id, source_observation.c.source_url, source_observation.c.artifact_sha256,
+                    source_observation.c.canonical_metadata["role"].astext.label("role"),
+                    source_observation.c.canonical_metadata["retrieval"].astext.label("retrieval")).join(
+                    source_item, source_item.c.source_item_id == source_observation.c.source_item_id).join(
+                    release_company_source, release_company_source.c.source_observation_id == source_observation.c.source_observation_id).where(
+                    release_company_source.c.release_id == row["release_id"], release_company_source.c.security_id == security_id
+                    ).order_by(source_observation.c.source_observation_id)).mappings()]
+                current = snapshot(row["snapshot_id"])
+                entry = {"release_id": row["release_id"], "published_at": row["published_at"], "snapshot_id": row["snapshot_id"],
+                         "engine_revision": current["engine_revision"],
+                         "cause_type": candidate["cause_type"] if candidate else ("INITIAL_RELEASE" if previous is None else "NOT_RECORDED"),
+                         "sources": sources}
+                if previous is not None:
+                    before = snapshot(previous["snapshot_id"])
+                    changes = _changes(before["canonical_payload"], current["canonical_payload"])
+                    entry.update(previous_snapshot_id=previous["snapshot_id"], previous_engine_revision=before["engine_revision"],
+                                 changed_values=len(changes), changes=changes[:max_changes],
+                                 changes_truncated=len(changes) > max_changes)
+                result.append(entry)
+                previous = row
+            return {"security_id": security_id, "revisions": result}
 
     def status(self):
         with self._read_snapshot() as connection:
@@ -798,3 +843,24 @@ class CompanyQueryRepository:
                 affected_figures_assessed=False, financial_readiness="NOT_ASSESSED", cause=dict(status="UNKNOWN"),
                 rows=rows[:limit], next_cursor=self._history_page_token(operation="source-events", security=security_id,
                     pin=release["release_id"], fingerprint=fingerprint, limit=limit, position=next_position, fence=latest) if next_position is not None else None)
+
+
+def _changes(old, new, path=""):
+    """Leaf values that differ: [{path, old, new}]; a missing value is reported as absent, never zero."""
+    if isinstance(old, dict) and isinstance(new, dict):
+        out = []
+        for key in sorted(set(old) | set(new), key=str):
+            child = f"{path}.{key}" if path else str(key)
+            if key not in old:
+                out.append({"path": child, "old": None, "new": new[key], "status": "ADDED"})
+            elif key not in new:
+                out.append({"path": child, "old": old[key], "new": None, "status": "REMOVED"})
+            else:
+                out.extend(_changes(old[key], new[key], child))
+        return out
+    if isinstance(old, list) and isinstance(new, list) and len(old) == len(new):
+        return [change for index, (a, b) in enumerate(zip(old, new)) for change in _changes(a, b, f"{path}[{index}]")]
+    if old == new and type(old) is type(new) or (isinstance(old, (int, float)) and isinstance(new, (int, float))
+                                                 and not isinstance(old, bool) and old == new):
+        return []
+    return [{"path": path, "old": old, "new": new, "status": "CHANGED"}]

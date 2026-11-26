@@ -101,3 +101,18 @@ def test_sql_oracle_executes_actual_app_callbacks_on_small_payload(tmp_path):
     oracle = json.loads(result.stdout)
     assert oracle["rows"] == 2 and oracle["cases"][0]["tickers"] == ["A"]
     assert oracle["facets"]["sectors"] == [["Unclassified", 2]]
+
+
+@pytest.mark.parametrize("bounds,expected", [
+    ({}, []),
+    ({"cap_min": 1}, [">="]),
+    ({"cap_max": 2}, ["<="]),
+    ({"cap_min": 1, "cap_max": 2}, [">=", "<="]),
+])
+def test_unset_range_bounds_add_no_condition(bounds, expected):
+    from sqlalchemy.dialects import postgresql
+    from screener.company_queries import _filters
+    # The search condition is always first; the remaining ones are the market-cap bounds.
+    conditions = _filters(CompanyQuery(**bounds))[1:]
+    rendered = [str(c.compile(dialect=postgresql.dialect())) for c in conditions]
+    assert [next(op for op in (">=", "<=") if op in text) for text in rendered] == expected

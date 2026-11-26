@@ -17,7 +17,7 @@ from .sources import cover, insiders
 
 # Bump when normalisation changes meaning; snapshots below this are recomputed
 # from stored raw facts, with no refetching.
-ENGINE_VERSION = 198  # per-share sources record their split divisor
+ENGINE_VERSION = 199  # recompute snapshots derived before the last v198 normalize edit; plain "Depositary Shares" covers are preferred, not common
 
 DEFAULT_DB = Path.home() / ".cache" / "graham-screener" / "screener.db"
 _WRITE_ATTEMPTS = 5   # a recompute must not fail because the site was being read

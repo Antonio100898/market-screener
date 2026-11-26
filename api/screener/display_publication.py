@@ -130,7 +130,8 @@ class DisplayReleasePreparer:
         if not companies or not limitations or any(not isinstance(item, str) or not item.strip() for item in limitations):
             raise ValueError("display preparation requires a cohort and explicit financial verification limitations")
         # Copy first: caller mutation cannot change retained rows after preparation.
-        strict = json.loads(canonical_bytes([company.strict_row for company in companies]))
+        # Copy row by row: one row of serialized bytes at a time, never the whole release.
+        strict = [json.loads(canonical_bytes(company.strict_row)) for company in companies]
         projections = project_companies(strict)
         rows, entries, tickers, ciks, securities = [], [], set(), set(), set()
         for ordinal, (company, row, projection) in enumerate(zip(companies, strict, projections)):

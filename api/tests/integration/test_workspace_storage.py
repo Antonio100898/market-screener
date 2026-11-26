@@ -68,7 +68,7 @@ def _client(repository, subject):
 def _edit(client, workspace, *, key="edit-1", query="ABT", revision=1, **extra):
     return client.put(f"/research/workspaces/{workspace}", json={
         "expected_revision": revision, "request_key": key,
-        "configuration": {"view": {"q": query, "maxPe": 30}}, **extra,
+        "configuration": {"view": {"q": query, "peMax": 30}}, **extra,
     })
 
 
