@@ -10,6 +10,7 @@
     python -m screener.sync export                  write dashboard.json
     python -m screener.sync quotes                  refresh every dashboard quote
     python -m screener.sync dera --from 2021q1      dimensioned + extension facts
+    python -m screener.sync filing-shares           class share counts from filings the datasets lack
     python -m screener.sync status
 
 Raw facts are never re-derived from the network when the engine changes — only
@@ -29,6 +30,7 @@ import os
 import sys
 import tempfile
 import zipfile
+import xml.etree.ElementTree as ET
 from itertools import islice
 from concurrent.futures import (FIRST_COMPLETED, Executor, ProcessPoolExecutor,
                                 ThreadPoolExecutor, as_completed, wait)
@@ -48,7 +50,7 @@ from .balance import (STALE_FOR_PRICING_DAYS, oldest_end, settled_debt,
                       tangible_book_inputs, tangible_book_refusal)
 from .models import FinancialSnapshot
 from .normalize import PendingFilingFactsError, UnsupportedFilerError, build_snapshot
-from .sources import cover, dera, indexes, ifrs_workbook, inline_xbrl, jpx
+from .sources import cover, dera, filing_shares, indexes, ifrs_workbook, inline_xbrl, jpx
 from .sources import insiders as insider_data
 from .sources import edinet
 from .sources.edinet import EdinetClient, EdinetError, directors as edinet_directors
@@ -128,7 +130,7 @@ def _derive_cached_worker(task: tuple):
         cik=cik,
         ticker=ticker,
         facts=facts,
-        dimensioned=dera.load_sidecar(cache, cik),
+        dimensioned=filing_shares.with_filing_shares(dera.load_sidecar(cache, cik), cache, cik),
         receipt=receipt,
         supplement_state=supplement_state,
     )
@@ -538,6 +540,9 @@ def _derive_result(cik: str, ticker: str, facts: dict,
             # which filing — a restatement changes both
             ("eps", _source(snap.annual_eps.get(
                 max(normalize._series_years(snap.annual_eps), default=None)))),
+            # an annualized estimate names the year-to-date fact it scales
+            ("ttm_eps", _annualized_source(snap.ttm_eps_inputs)),
+            ("ttm_revenue", _annualized_source(snap.ttm_revenue_inputs)),
         ) if src is not None},
     }
     adapter = facts.get("_adapter") or {}
@@ -812,10 +817,18 @@ def _debt_to_equity(snap) -> float | None:
     return round(float(debt / equity), 4)
 
 
+def _annualized_source(inputs) -> dict | None:
+    if len(inputs) == 1 and normalize.annualized_basis(inputs[0]):
+        return _source(inputs[0])
+    return None
+
+
 def _ttm_basis(snap) -> str:
     """The period behind the trailing EPS, named. One annual fact standing alone is
     the audited year, not a trailing twelve months."""
     inputs = snap.ttm_eps_inputs
+    if len(inputs) == 1 and (estimate := normalize.annualized_basis(inputs[0])):
+        return estimate
     if len(inputs) == 1:
         p = inputs[0].provenance
         if p.period_start and p.period_end and (p.period_end - p.period_start).days > 300:
@@ -1824,6 +1837,49 @@ def dera_sync(conn, start: str | None = None, progress=_print_progress) -> None:
     progress("done", len(quarters), len(quarters))
 
 
+def _weighted_share_proxy(data: dict | None) -> bool:
+    concept = (((data or {}).get("sources") or {}).get("shares") or {}).get("concept") or ""
+    return "weighted-average proxy" in concept
+
+
+def _retain_filing_shares(edgar: EdgarClient, cik: str) -> bool:
+    """Retain the newest periodic filing's class counts when SEC's dimensioned
+    dataset does not cover that filing yet. True when the evidence changed."""
+    filing = filing_shares.newest_periodic_filing(edgar.submissions(cik))
+    if filing is None:
+        return False
+    sidecar = dera.load_sidecar(edgar.cache_dir, cik) or {}
+    covered = {e.get("accn") for taxo in (sidecar.get("facts") or {}).values()
+               for body in taxo.values() for entries in (body.get("units") or {}).values()
+               for e in entries}
+    if filing["accession"] in covered:
+        return False
+    return filing_shares.retain(edgar, cik, filing)
+
+
+def filing_shares_sync(conn, progress=_print_progress) -> None:
+    """Class share counts for every snapshot still on the weighted-average proxy,
+    from its newest periodic filing. Changed evidence marks the snapshot dirty."""
+    edgar = EdgarClient()
+    ciks = [row["cik"] for row in conn.execute(
+        "SELECT s.cik, s.data FROM snapshot s JOIN company c USING (cik) "
+        "WHERE c.ticker IS NOT NULL AND s.data IS NOT NULL")
+            if _weighted_share_proxy(json.loads(row["data"]))]
+    progress(f"{len(ciks)} companies on the weighted-average share proxy", 0, len(ciks))
+    changed = 0
+    for i, cik in enumerate(ciks, 1):
+        try:
+            if _retain_filing_shares(edgar, cik):
+                changed += 1
+                store.mark_snapshot_dirty(conn, cik, "filing class share counts retained")
+                conn.commit()
+        except (EdgarError, ET.ParseError, ValueError) as exc:
+            progress(f"{cik}: {exc!r}"[:160])
+        if i % 50 == 0:
+            progress(f"{changed} changed", i, len(ciks))
+    progress(f"done: {changed} companies with new class counts", len(ciks), len(ciks))
+
+
 def listing_age(conn, progress=_print_progress) -> None:
     """First-ever SEC filing date, for companies whose EPS record starts after
     2011. The windowed defensive tests need this corroboration: a record that
@@ -2694,6 +2750,12 @@ def daily(conn, days: int = 7, progress=_print_progress) -> None:
             print(f"  {ticker}: {exc}")
             continue
         status, data = _derive_evidence(loader.load(cik, ticker, facts))
+        if _weighted_share_proxy(data):
+            try:
+                if _retain_filing_shares(edgar, cik):
+                    status, data = _derive_evidence(loader.load(cik, ticker, facts))
+            except (EdgarError, ET.ParseError, ValueError) as exc:
+                print(f"  {ticker}: filing share counts not retained ({exc!r})"[:160])
         store.upsert_company(conn, cik, ticker, name, facts_synced=True)
         store.put_snapshot(conn, cik, status, data)
         progress("refetching filers", i, len(pending))
@@ -3847,7 +3909,8 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("command", choices=["bootstrap", "bulk", "metadata", "daily",
                                         "derive", "export", "quotes", "listing-age", "insiders",
-                                        "cover", "inline", "dera", "ifrs-import", "edinet-import",
+                                        "cover", "inline", "dera", "filing-shares",
+                                        "ifrs-import", "edinet-import",
                                         "edinet-rebuild",
                                         "status"])
     ap.add_argument("--limit", type=int)
@@ -3894,6 +3957,8 @@ def main(argv=None) -> int:
         retain_inline_statements(conn, set(args.ciks))
     elif args.command == "dera":
         dera_sync(conn, args.start)
+    elif args.command == "filing-shares":
+        filing_shares_sync(conn)
     elif args.command == "ifrs-import":
         if not args.path:
             ap.error("ifrs-import requires --path")

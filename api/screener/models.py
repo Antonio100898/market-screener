@@ -522,6 +522,7 @@ class FinancialSnapshot:
     # comparison inputs: sales and operating income
     annual_revenue: dict[int, Fact] = field(default_factory=dict)
     ttm_revenue: Decimal | None = None
+    ttm_revenue_inputs: tuple[Fact, ...] = ()
     annual_gross_profit: dict[int, Fact] = field(default_factory=dict)
     annual_operating_income: dict[int, Fact] = field(default_factory=dict)
     # mezzanine (temporary) equity senior to common — set only when it must be

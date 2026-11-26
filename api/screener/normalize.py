@@ -11,6 +11,7 @@ import re
 import copy
 from calendar import monthrange
 from dataclasses import dataclass, replace
+from collections import Counter
 from itertools import combinations
 from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation, localcontext, MAX_EMAX, MIN_EMIN
@@ -19,7 +20,7 @@ from . import filing_corrections
 from .models import (AnnualOperatingReturn, AnnualOwnerEarnings, Fact,
                      FinancialSnapshot, OwnerEarnings, Provenance, AdmittedPrimaryInput,
                      UnavailablePrimaryInput, DerivedEpsInputs)
-from .sources import cover
+from .sources import cover, filing_shares
 
 # Per-company filing corrections and the reason for each: data/filing_corrections.json
 _CORRECTIONS = filing_corrections.load()
@@ -316,6 +317,11 @@ class _InstantReads:
 # foreign and domestic forms.
 ANNUAL_FORMS = ("10-K", "20-F", "40-F", "IFRS-AR", "JP-AR", "JP-AR/A")
 INTERIM_FORMS = ("10-Q", "6-K")
+# An IPO prospectus carries audited full years before the first 10-K (P-21). Only
+# its full-year periods and the balance sheets at those years' ends survive
+# `_prospectus_annual_only`, so here it reads as an annual report. Exact forms:
+# S-11 and F-10 are other registrations.
+PROSPECTUS_FORMS = frozenset(("S-1", "S-1/A", "F-1", "F-1/A"))
 FINANCIAL_FORMS = ANNUAL_FORMS + INTERIM_FORMS
 _FOREIGN_BALANCE_ANCHORS = (
     "Assets", "LiabilitiesAndStockholdersEquity", "Liabilities",
@@ -425,7 +431,7 @@ IFRS_PER_SHARE_TAGS = frozenset((
 
 
 def _is_annual_form(form: str) -> bool:
-    return form.startswith(ANNUAL_FORMS)
+    return form.startswith(ANNUAL_FORMS) or form in PROSPECTUS_FORMS
 
 
 def _is_interim_form(form: str) -> bool:
@@ -1012,6 +1018,8 @@ def build_snapshot(
     annual_net_income = _annual_net_income(gaap)
     ttm_net_income, ttm_ni_inputs = _ttm_eps(gaap, annual_net_income, unit=("USD",),
                                              per_share=False)
+    if not _series_years(annual_net_income):
+        ttm_net_income, ttm_ni_inputs = _annualized_estimate(gaap, NET_INCOME_TAGS, ("USD",))
     # A negative "revenue" is a fund's net investment loss wearing a revenue
     # element (the gold trusts do this); it is not a top line, and the size test
     # would read it as a company that sold less than nothing.
@@ -1020,6 +1028,9 @@ def build_snapshot(
     annual_gross_profit = _annual_gross_profit(gaap)
     ttm_revenue, ttm_revenue_inputs = _ttm_eps(gaap, annual_revenue, unit=("USD",),
                                                per_share=False)
+    if not _series_years(reported_revenue):
+        ttm_revenue, ttm_revenue_inputs = _annualized_estimate(
+            gaap, REVENUE_TAGS, ("USD",), widest=True)
     if ttm_revenue is not None and ttm_revenue < 0:
         ttm_revenue, ttm_revenue_inputs = None, ()
 
@@ -1184,6 +1195,8 @@ def build_snapshot(
         shares = share_selection.latest(
             gaap, "SharesOutstanding", ("SharesOutstanding",), unit=("shares",), not_before=fresh
         )
+    if shares is None and not verified_security_dimensions:
+        shares = _summed_class_shares(dimensioned, sheet_end, _weighted_shares(gaap, fresh))
     if shares is None:
         shares = share_selection.weighted(gaap, fresh)
     if shares is None and verified_security_dimensions and classed and sibling_classed:
@@ -1313,6 +1326,12 @@ def build_snapshot(
                     filed=p.filed, period_end=p.period_end, period_start=p.period_start,
                 ), operation_inputs=(*trailing_inputs, shares, *ttm_preferred_inputs)),)
 
+    if ttm_eps is None and not _series_years(annual_eps) and not eps_selection.unavailable:
+        for taxo in (gaap, classed):
+            if taxo and ttm_eps is None:
+                ttm_eps, ttm_inputs = _annualized_estimate(
+                    taxo, EPS_TAGS + EPS_BASIC_TAGS, ("USD/shares",))
+
     # the totals date the sheet first; a withheld figure still names its date
     balance_sheet_date = next((end for end in (
         total_assets.provenance.period_end if total_assets else
@@ -1327,7 +1346,7 @@ def build_snapshot(
     if balance_sheet_date is not None:
         floor = balance_sheet_date - timedelta(days=_STALE_DAYS)
         if _newest_period_end(ttm_revenue_inputs) < floor:
-            ttm_revenue = None
+            ttm_revenue, ttm_revenue_inputs = None, ()
 
     # UHAL and UHAL.B share one issuer but not one dividend policy: the verified
     # class slice states the priced security's own dividends per share. Dividends
@@ -1488,6 +1507,7 @@ def build_snapshot(
         ttm_eps_vintage=vintage,
         annual_revenue=annual_revenue,
         ttm_revenue=ttm_revenue,
+        ttm_revenue_inputs=ttm_revenue_inputs,
         annual_gross_profit=annual_gross_profit,
         annual_operating_income=annual_operating_income,
         current_assets=current_assets,
@@ -1548,7 +1568,9 @@ def build_snapshot(
             eps_selection.unavailable, preferred_selection.unavailable,
             claim_selection.unavailable,
             outcomes=debt_selection.unavailable,
-            series=(annual_eps, annual_net_income, annual_revenue, annual_share_counts)),
+            series=(annual_eps, annual_net_income, annual_revenue, annual_share_counts))
+            + _annualized_notes(revenue=ttm_revenue_inputs, net_income=ttm_ni_inputs,
+                                eps=ttm_inputs),
         tax_record=_tax_record(gaap, fresh),
         annual_operating_returns=annual_operating_returns,
         conservative_operating_returns=conservative_operating_returns,
@@ -2067,13 +2089,72 @@ def _build_fiscal_calendar(gaap: dict, cik: str | None = None) -> dict[str, int]
     )
 
 
+def _month_day(year: int, month_day: str) -> date:
+    month, day = (int(part) for part in month_day.split("-"))
+    return date(year, month, min(day, monthrange(year, month)[1]))
+
+
+def _prospectus_annual_only(taxo: dict) -> dict:
+    """A prospectus's audited full years that no annual report covers, and
+    nothing else from it.
+
+    Kept: full-year durations ending on the prospectus's own fiscal year end,
+    and instants at the end of one of those years. Dropped: interim stub periods,
+    a twelve months ending elsewhere, and every year a regular annual report
+    already covers with a full year of its own, for any element: SRX Global's
+    prospectus restates a September year that overlaps its December 10-K year,
+    and ConnectM's adds a continuing-operations EPS to years its 10-K settled."""
+    years: dict[str, Counter] = {}
+    reported: set[tuple[date, date]] = set()
+    prospectus = False
+    for data in taxo.values():
+        for entries in (data.get("units") or {}).values():
+            for e in entries:
+                prospectus = prospectus or e.get("form") in PROSPECTUS_FORMS
+                if "start" not in e or _days(e) not in _ANNUAL_DAYS:
+                    continue
+                if e.get("form") in PROSPECTUS_FORMS:
+                    years.setdefault(e.get("accn", ""), Counter())[(e["start"], e["end"])] += 1
+                elif e.get("form", "").startswith(ANNUAL_FORMS):
+                    reported.add((date.fromisoformat(e["start"]), date.fromisoformat(e["end"])))
+    if not prospectus:
+        return taxo
+
+    def covered(start: str, end: str) -> bool:
+        first, last = date.fromisoformat(start), date.fromisoformat(end)
+        return any((min(last, b) - max(first, a)).days > 31 for a, b in reported)
+
+    fiscal_ends: set[tuple[str, str]] = set()
+    for accn, periods in years.items():
+        # the filer's year end is the date most full-year facts close on; a 52/53
+        # week year lands within a fortnight of it
+        usual = Counter(end[5:] for (_, end) in periods.elements()).most_common(1)[0][0]
+        for start, end in periods:
+            day = date.fromisoformat(end)
+            if (not covered(start, end)
+                    and any(abs((day - _month_day(day.year + shift, usual)).days) <= _FY_CLUSTER_DAYS
+                            for shift in (-1, 0, 1))):
+                fiscal_ends.add((accn, end))
+    out = dict(taxo)
+    for tag, data in taxo.items():
+        units = data.get("units") or {}
+        if any(e.get("form") in PROSPECTUS_FORMS for es in units.values() for e in es):
+            out[tag] = {**data, "units": {unit: [
+                e for e in entries
+                if e.get("form") not in PROSPECTUS_FORMS
+                or ((e.get("accn", ""), e["end"]) in fiscal_ends
+                    and ("start" not in e or _days(e) in _ANNUAL_DAYS))]
+                for unit, entries in units.items()}}
+    return out
+
+
 def _with_fiscal_calendar(gaap: dict, cik: str | None = None) -> _FiscalTaxonomy:
     if isinstance(gaap, _FiscalTaxonomy):
         if cik is not None:
             gaap.cik = str(cik).zfill(10)
         return gaap
-    wrapped = _FiscalTaxonomy(gaap)
-    wrapped.fiscal_labels = _build_fiscal_calendar(gaap, cik=cik)
+    wrapped = _FiscalTaxonomy(_prospectus_annual_only(gaap))
+    wrapped.fiscal_labels = _build_fiscal_calendar(wrapped, cik=cik)
     if cik is not None:
         wrapped.cik = str(cik).zfill(10)
     _copy_taxonomy_context(wrapped, gaap)
@@ -3734,6 +3815,53 @@ def _ttm_eps(gaap: dict, annual_eps: dict[int, Fact],
         return latest.value, (latest,)
     value = latest.value + delta
     return value, (latest, _fact(tag, tag, cur), _fact(tag, tag, prior))
+
+
+ANNUALIZED_CONCEPT = "Annualized estimate"
+_MIN_YEAR_TO_DATE_DAYS = 80               # at least one quarter
+_DAYS_PER_MONTH = Decimal("365.25") / 12
+
+
+def annualized_basis(fact: Fact) -> str | None:
+    """The label of an annualized estimate, e.g. "estimate: 9 months to
+    2026-09-30 scaled to 12"; None for any other figure."""
+    concept = fact.provenance.concept
+    if not concept.startswith(ANNUALIZED_CONCEPT):
+        return None
+    return concept[len(ANNUALIZED_CONCEPT) + 2:].split(", x ", 1)[0]
+
+
+def _annualized_estimate(gaap: dict, tags: tuple[str, ...], unit: tuple[str, ...], *,
+                         widest: bool = False) -> tuple[Decimal | None, tuple[Fact, ...]]:
+    """A full year for a filer with no annual report yet (P-21): the newest
+    year-to-date interim figure x 12 / its months.
+
+    The caller asks only when the annual series is empty, so a real trailing
+    figure always wins. The year to date is the longest interim period ending on
+    the newest interim date. Revenue takes the widest element there (a contract
+    line is part of `Revenues`); income and EPS keep the chain's scope order."""
+    found = [(order, tag, e) for order, tag in enumerate(tags)
+             for e in _entries(gaap, tag, unit)
+             if "start" in e and _is_interim_form(e.get("form", ""))
+             and _MIN_YEAR_TO_DATE_DAYS <= _days(e) < _ANNUAL_DAYS.start]
+    if not found:
+        return None, ()
+    end = max(e["end"] for _, _, e in found)
+    longest = max(_days(e) for _, _, e in found if e["end"] == end)
+    found = [item for item in found if item[2]["end"] == end and _days(item[2]) == longest]
+    order, tag, entry = max(found, key=lambda item: (
+        _dec(item[2]["val"]) if widest else -item[0], item[2]["filed"]))
+    months = int((Decimal(longest) / _DAYS_PER_MONTH).to_integral_value())
+    ytd = _fact(tag, tag, entry)
+    p = ytd.provenance
+    estimate = Fact(
+        value=ytd.value * 12 / months,
+        provenance=replace(
+            p, concept=(f"{ANNUALIZED_CONCEPT} (estimate: {months} months to {end} "
+                        f"scaled to 12, x 12/{months})"),
+            components=(p,)),
+        operation_inputs=(ytd,))
+    return estimate.value, (estimate,)
 
 
 # the vintage runs only walk the EPS chains and the share-comparability guard,
@@ -5620,7 +5748,7 @@ def _annual_instant_series(
     ranks: dict[int, tuple[str, bool, str]] = {}
     for entry in _candidate_entries(gaap, tag, unit):
         if ("start" in entry
-                or not entry.get("form", "").startswith(ANNUAL_FORMS)):
+                or not _is_annual_form(entry.get("form", ""))):
             continue
         anchored = entry["end"] in labels
         year = labels.get(entry["end"]) or _fy_label(
@@ -5956,7 +6084,7 @@ def _taxonomy_at_end(taxo: dict, end: date | None, *, annual_only: bool = False)
             unit: [entry for entry in entries
                    if ("start" not in entry and entry.get("end") == wanted
                        and (not annual_only
-                            or entry.get("form", "").startswith(ANNUAL_FORMS)))]
+                            or _is_annual_form(entry.get("form", ""))))]
             for unit, entries in (data.get("units", {}) or {}).items()
         }
         units = {unit: entries for unit, entries in units.items() if entries}
@@ -8481,6 +8609,66 @@ def _verified_total_current_shares(
     return _sum_verified_share_facts(left, right, None)
 
 
+_CLASS_SUM_WITNESS = Decimal("1.35")   # the same agreement `_sane_shares` asks of two witnesses
+
+
+def _summed_class_shares(dimensioned: dict | None, sheet_end: date | None,
+                         weighted: Fact | None) -> Fact | None:
+    """Period-end shares of a filer that states them only by class.
+
+    Company Facts drops dimensioned facts, so a two-class balance sheet (SpaceX:
+    Class A 8,240M + Class B 5,339M) looks silent and the count fell back to a
+    weighted average. Every common class the filing states at the balance-sheet
+    date is added, each class keeping its own provenance.
+
+    Only when the weighted count corroborates the sum. A class can be a voting
+    shell with no claim on the equity (an Up-C's Class B beside the partnership
+    units the minority holds), and adding it doubled Carvana's and Ares's
+    counts; the weighted count of the shares that share the earnings excludes
+    it. One class alone may be a fragment and is left to the class chain."""
+    if not dimensioned or sheet_end is None or weighted is None or weighted.value <= 0:
+        return None
+    month = sheet_end.isoformat()[:7]          # DERA rounds ends to the month end
+    facts = dimensioned.get("facts") or {}
+    entries = [e for ns in ("us-gaap", filing_shares.NAMESPACE)
+               for e in ((facts.get(ns) or {}).get("CommonStockSharesOutstanding") or {})
+               .get("units", {}).get("shares", [])
+               if "start" not in e and e.get("end", "")[:7] == month
+               and _is_financial_form(e.get("form", ""))
+               and _common_class_member(e.get("segments") or "")]
+    if not entries:
+        return None
+    filing = max((e.get("filed", ""), e.get("accn", "")) for e in entries)
+    by_class = {e["segments"]: e for e in entries
+                if (e.get("filed", ""), e.get("accn", "")) == filing}
+    if len(by_class) < 2:
+        return None
+    tag = "CommonStockSharesOutstanding"
+    parts = [_fact(tag, tag, e) for _, e in sorted(by_class.items())]
+    total = sum((part.value for part in parts), Decimal(0))
+    if total <= 0 or max(total, weighted.value) / min(total, weighted.value) >= _CLASS_SUM_WITNESS:
+        return None
+    first = parts[0].provenance
+    return Fact(
+        value=total,
+        provenance=Provenance(
+            concept="SharesOutstanding (sum of common classes)",
+            tag=" + ".join(part.provenance.tag for part in parts),
+            fiscal_year=None, form=first.form, accession=first.accession,
+            filed=first.filed, period_end=first.period_end,
+            components=tuple(part.provenance for part in parts), unit="shares"),
+        operation_inputs=tuple(parts))
+
+
+def _common_class_member(segments: str) -> bool:
+    """One share-class dimension naming a common class, not an equivalent-unit
+    restatement of the others."""
+    pairs = [p.split("=", 1) for p in segments.split(";") if "=" in p]
+    return (len(pairs) == 1 and pairs[0][0] in _CLASS_AXES
+            and not _clearly_noncommon_class(segments)
+            and "equivalent" not in pairs[0][1].lower())
+
+
 def _verified_total_annual_shares(
     classed: dict, sibling: dict,
 ) -> dict[int, Fact]:
@@ -8833,6 +9021,17 @@ def _note(kind: str, text: str) -> dict:
     return {"kind": kind, "text": text}
 
 
+def _annualized_notes(**inputs: tuple[Fact, ...]) -> tuple[dict, ...]:
+    """One disclosure naming every trailing figure that is an annualized estimate."""
+    named = [f"{name.replace('_', ' ')} ({basis})" for name, facts in inputs.items()
+             if len(facts) == 1 and (basis := annualized_basis(facts[0]))]
+    if not named:
+        return ()
+    return (_note("Annualized estimate",
+                  "No annual report yet. Trailing figures are the year-to-date interim "
+                  "figure x 12 / its months: " + "; ".join(named) + "."),)
+
+
 def _primary_missing_notes(*selected_groups, outcomes=(), series=()):
     messages = {f"{outcome.canonical_tag} is withheld: {outcome.reason}" for outcome in outcomes}
     for group in selected_groups:
@@ -9155,7 +9354,7 @@ def _annual_goodwill_and_intangibles(
             for entry in entries:
                 year = labels.get(entry.get("end"))
                 if (year is None or "start" in entry
-                        or not entry.get("form", "").startswith(ANNUAL_FORMS)):
+                        or not _is_annual_form(entry.get("form", ""))):
                     continue
                 views[year].setdefault(tag, {"units": {}})["units"].setdefault(unit, []).append(entry)
 

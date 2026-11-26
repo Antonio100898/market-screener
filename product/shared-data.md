@@ -169,6 +169,20 @@ SEC's current company ticker list maps its CIK to the ticker shown. A company
 missing from that list has no verified security identity, so it is left out
 rather than shown with a guessed ticker. It returns once SEC lists it again.
 
+## New listings
+
+**P-21:** A company with quarterly reports but no annual report yet (a new
+listing) still shows full-year revenue, net income, operating cash flow, free
+cash flow, margins, P/S and P/E. Each is the latest year-to-date figure scaled to
+twelve months (for example nine months x 12/9). It is labeled an estimate and
+names the year-to-date period it came from. P/E stays blank when the estimated
+earnings are not positive. The estimate is replaced by real trailing figures as
+soon as a full year exists.
+
+Audited full-year figures that an IPO prospectus (S-1, F-1 and amendments)
+tags in XBRL count as an annual report. They anchor real trailing figures, the
+same way a 10-K does. A prospectus without tagged figures adds nothing.
+
 ## Japanese coverage
 
 P-19: Japanese companies enter when they are listed on the Tokyo Stock Exchange

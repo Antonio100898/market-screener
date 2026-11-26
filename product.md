@@ -37,6 +37,7 @@ product decisions.
 | P-18 | Every company shows its management's current shareholdings: each director and officer, shares held, total and percent of outstanding shares, as-of date and source filing. Current holdings only; no trade history. | [Shared data](product/shared-data.md#management-holdings) |
 | P-19 | Japanese coverage is every company listed on the Tokyo Stock Exchange today, from EDINET annual reports, with the same research view as US companies. Corrections replace the numbers of the report they correct; withdrawn filings do not count. Funds, unlisted and delisted companies are excluded. | [Shared data](product/shared-data.md#japanese-coverage) |
 | P-20 | US companies enter the shared database and API only when SEC's current company ticker list maps the company to that ticker. Companies without a verified ticker identity are left out. | [Shared data](product/shared-data.md#us-ticker-identity) |
+| P-21 | A new listing with no annual report yet shows full-year revenue, profit, cash flow, P/S and P/E estimated from its year-to-date quarterly figures, scaled to 12 months and labeled as an estimate. Audited full-year figures tagged in an IPO prospectus count as an annual report. | [Shared data](product/shared-data.md#new-listings) |
 
 **P-14 — local-first delivery:** Build and test the new data, API, Next.js,
 workspace, and AI flows locally before testing a hosted deployment. Railway
@@ -77,6 +78,10 @@ Technical recommendations and proposed defaults are in
 unless explicitly identified above as accepted owner decisions.
 
 ## Decision history
+
+- 2026-11-26: Owner decided that new listings without an annual report show
+  full-year figures estimated from year-to-date quarters, labeled as estimates,
+  and that tagged audited full years in an IPO prospectus count as annual (P-21).
 
 - 2026-11-24: Owner decided that US companies missing from SEC's current ticker
   list stay out of the PostgreSQL database and API; no unverified identities (P-20).

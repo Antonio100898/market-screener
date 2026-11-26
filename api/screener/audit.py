@@ -42,7 +42,7 @@ from types import SimpleNamespace
 
 from . import balance
 from .normalize import _is_annual_form, _is_financial_form
-from .sources import dera, edinet_mapper, inline_xbrl, statements
+from .sources import dera, edinet_mapper, filing_shares, inline_xbrl, statements
 from .sources.edgar import EdgarClient
 from .payload import PayloadRows
 from .sync import DASHBOARD_JSON, _fx_rate, _valuation_fx_record, bridge_point_source
@@ -84,7 +84,8 @@ def _facts(cik: str, cache: Path) -> dict:
     # Company Facts omits dimensioned observations. The independent SEC DERA
     # sidecar retains them, so an exact share-class source can still be checked
     # against accession, period, unit and dimension instead of being waived.
-    dimensioned = dera.load_sidecar(cache, cik)
+    dimensioned = filing_shares.with_filing_shares(dera.load_sidecar(cache, cik), cache, cik,
+                                                 namespace=None)
     if dimensioned is None:
         return facts
     for namespace, tags in (dimensioned.get("facts") or {}).items():
@@ -736,6 +737,39 @@ def _reported_check(facts, field, shown, source, *, exact_identity=False):
     if matched is not None:
         return "SOURCED-OK", field, shown, matched, None
     return "SOURCED", field, shown, values[0], "value differs from its exact retained source"
+
+
+_ANNUALIZED = re.compile(r"^Annualized estimate \(.*, x 12/(\d+)\)")
+
+
+def _annualized_checks(row, facts):
+    """A trailing figure estimated as year-to-date x 12 / months (P-21).
+
+    The year-to-date fact must be in the filing it names, the months must be the
+    length of that period, and the shown figure must be that fact times 12/months."""
+    for field in ("ttm_eps", "ttm_revenue"):
+        source = (row.get("sources") or {}).get(field)
+        match = _ANNUALIZED.match((source or {}).get("concept") or "")
+        shown = row.get(field)
+        if not match or shown is None:
+            continue
+        months = int(match.group(1))
+        ytd = (source.get("components") or [source])[0]
+        values = _source_values(facts, ytd)
+        if not values:
+            yield "UNCHECKED", field, shown, None, "year-to-date fact not in the cached filing"
+            continue
+        yield "SOURCED-OK", f"{field} year to date", values[0], values[0], None
+        days = (date.fromisoformat(ytd["end"]) - date.fromisoformat(ytd["start"])).days
+        ratio = _ratio(row) if field == "ttm_eps" else 1
+        expected = values[0] * 12 / months * ratio
+        formula = f"{ytd['tag']} {ytd['start']}..{ytd['end']} x 12/{months}"
+        if abs(days / 30.4375 - months) > 0.5:
+            yield "DERIVED", field, shown, expected, f"{formula}: period is {days} days, not {months} months"
+        elif _close(shown, expected):
+            yield "DERIVED-OK", field, shown, expected, formula
+        else:
+            yield "DERIVED", field, shown, expected, formula
 
 
 def _edinet_cash_checks(row, facts):
@@ -2620,7 +2654,8 @@ def _audit_row(row: dict, cache: Path, edgar=None) -> tuple[dict, list, list]:
         else:
             totals["derived_bad"] += 1
             lines.append(("DERIVED", name, shown, expected, formula))
-    extra_checks = list(_prior_history_checks(row, facts)) + list(_equity_checks(row, facts))
+    extra_checks = (list(_prior_history_checks(row, facts)) + list(_equity_checks(row, facts))
+                    + list(_annualized_checks(row, facts)))
     if "_audit_edinet" in facts:
         extra_checks.extend(_edinet_cash_checks(row, facts))
     for line in extra_checks:

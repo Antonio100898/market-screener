@@ -17,7 +17,7 @@ from typing import Mapping
 from . import store
 from .models import (AdmittedPrimaryInput, CapturedSource, PrimaryInputMapping, RawFactOrigin,
                      UnavailablePrimaryInput)
-from .sources import cover, dera, inline_xbrl, sec_json
+from .sources import cover, dera, filing_shares, inline_xbrl, sec_json
 from .sources.edinet_mapper import rebuild_companyfacts as rebuild_edinet_companyfacts
 
 
@@ -297,7 +297,8 @@ class EvidenceLoader:
             cik=cik,
             ticker=ticker,
             facts=facts,
-            dimensioned=dera.load_sidecar(self.edgar.cache_dir, cik),
+            dimensioned=filing_shares.with_filing_shares(
+                dera.load_sidecar(self.edgar.cache_dir, cik), self.edgar.cache_dir, cik),
             receipt=receipt,
             supplement_state=supplement_state,
             primary_inputs=admit_primary_inputs(cik, primary_mappings, primary_payloads or {}),

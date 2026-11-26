@@ -17,7 +17,7 @@ from .sources import cover, insiders
 
 # Bump when normalisation changes meaning; snapshots below this are recomputed
 # from stored raw facts, with no refetching.
-ENGINE_VERSION = 199  # recompute snapshots derived before the last v198 normalize edit; plain "Depositary Shares" covers are preferred, not common
+ENGINE_VERSION = 200  # P-21: annualized estimates for filers with no annual report, prospectus full years as annual, class-summed share counts
 
 DEFAULT_DB = Path.home() / ".cache" / "graham-screener" / "screener.db"
 _WRITE_ATTEMPTS = 5   # a recompute must not fail because the site was being read
