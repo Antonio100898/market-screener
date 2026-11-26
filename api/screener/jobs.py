@@ -139,6 +139,15 @@ def _quote_schedule(conn, now: datetime | None = None) -> dict:
     }
 
 
+FULL_RUN_STATE = "full_run_started"
+_FULL_RUN_MAX = timedelta(hours=12)   # a crashed run must not stop quotes for good
+
+
+def gate_running(conn, now: datetime | None = None) -> bool:
+    started = _timestamp(store.get_state(conn, FULL_RUN_STATE))
+    return bool(started and (now or datetime.now(timezone.utc)) - started < _FULL_RUN_MAX)
+
+
 def run_scheduled_quote_check(now: datetime | None = None) -> bool:
     """Start one due universe refresh. Exposed so the scheduler is testable."""
     if not _auto_quotes_enabled() or not sync.DASHBOARD_JSON.exists():
@@ -154,6 +163,10 @@ def run_scheduled_quote_check(now: datetime | None = None) -> bool:
         # even unrelated portfolio and crypto requests appear hung.  The normal
         # derive/export workflow will make the hourly refresh eligible again.
         if store.needs_recompute(conn, eligible_only=True):
+            return False
+        # A gated full run has rewritten snapshots that are not yet checked; an
+        # hourly export now would ship them before the gate decides.
+        if gate_running(conn, now):
             return False
     finally:
         conn.close()

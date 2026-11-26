@@ -2158,6 +2158,9 @@ def _fact(concept: str, tag: str, e: dict, fiscal_year: int | None = None, ns: s
 
 
 _SPLIT_RATIOS = (1.5, 2, 2.5, 3, 4, 5, 6, 7, 8, 10, 12, 15, 20, 25, 30, 40, 50, 100)
+_SPLIT_CANDIDATES = tuple(cand for k in _SPLIT_RATIOS
+                          for cand in (Decimal(str(k)), 1 / Decimal(str(k))))
+_SPLIT_TOLERANCE = Decimal("0.02")
 _FY_CLUSTER_DAYS = 14                   # a 52/53-week year re-dated is still that year
 _SPLIT_VOTE_FLOOR = Decimal("0.05")     # per-share values below this vote on rounding
 _SPLIT_RUN_GAP = 275                    # one restatement cycle: three quarters
@@ -2244,10 +2247,9 @@ def _as_split(ratio: Decimal) -> Decimal | None:
     round multiple. Requiring the ratio to land on one keeps error corrections from
     being rescaled as though shares had been divided.
     """
-    for k in _SPLIT_RATIOS:
-        for cand in (Decimal(str(k)), 1 / Decimal(str(k))):
-            if abs(ratio / cand - 1) < Decimal("0.02"):
-                return cand
+    for cand in _SPLIT_CANDIDATES:
+        if abs(ratio / cand - 1) < _SPLIT_TOLERANCE:
+            return cand
     return None
 
 
@@ -4680,10 +4682,11 @@ def _historical_absent_zero_candidates(facts: dict, end: date) -> set[str]:
     for taxonomy in facts.values():
         for tag, tagdata in taxonomy.items():
             low = tag.lower()
+            # the cheap date test first: this scan runs once per year over every fact
             material = any(
-                _material_absence_evidence(entry)
+                entry.get("end") == wanted
                 and "start" not in entry
-                and entry.get("end") == wanted
+                and _material_absence_evidence(entry)
                 and entry.get("form", "").startswith(ANNUAL_FORMS)
                 for entries in (tagdata.get("units") or {}).values()
                 for entry in entries

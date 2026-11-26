@@ -28,12 +28,14 @@ from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from pathlib import Path
 
 from . import evidence, store
+from .payload import PayloadRows
 from .sources.edgar import EdgarClient
 from . import profiles
 from .sync import (
     DASHBOARD_JSON, PRICEABLE_LISTINGS, _QUOTE_FIELDS, _derive_cached_worker, _index_tickers,
     _price_the_ratio_history, _valuation_fx_history, apply_price, ship_row,
 )
+from .workers import worker_count
 
 # Fields whose value is a live quote or a clock reading rather than a product of
 # the engine. They differ on every run and would bury the fields that matter.
@@ -110,10 +112,11 @@ def _merged_row(shipped: dict, fresh: dict) -> dict:
 
 
 def compare(sample: int | None, tickers: set[str] | None, field: str | None,
-            progress=print, baseline: Path | None = None) -> dict:
-    """Recompute and diff. Returns {field: [(ticker, before, after), ...]}."""
-    shipped = json.loads(Path(baseline or DASHBOARD_JSON).read_text())["rows"]
-    rows = {r["ticker"]: r for r in shipped if r.get("ticker")}
+            progress=print, baseline: Path | None = None,
+            workers: int | None = None) -> tuple[dict, int]:
+    """Recompute and diff. Returns ({field: [(ticker, before, after), ...]}, companies)."""
+    shipped = PayloadRows(baseline or DASHBOARD_JSON)
+    rows = {t: i for i, t in enumerate(shipped.tickers) if t}
     if tickers:
         chosen = [rows[t] for t in tickers if t in rows]
     elif sample is None:
@@ -127,55 +130,55 @@ def compare(sample: int | None, tickers: set[str] | None, field: str | None,
     index = _index_tickers(conn, edgar)
     loader = evidence.EvidenceLoader(conn, edgar)
 
-    candidates: list[tuple[dict, dict]] = []
     failed = []
-    # Consume completed futures promptly so one unusually large early filer cannot
-    # hold thousands of later results in memory. Candidates are sorted back into
-    # `chosen` order afterward, keeping two reports directly diffable.
     prepared = []
-    for order, row in enumerate(chosen):
-        cik = row["cik"]
+    for order, position in enumerate(chosen):
+        cik, shipped_ticker = shipped.ciks[position], shipped.tickers[position]
         path = Path(edgar.cache_dir) / f"companyfacts_{cik}.json"
         if not path.exists():
             continue
-        ticker = index.get(cik, (row["ticker"], None))[0] or row["ticker"]
+        ticker = index.get(cik, (shipped_ticker, None))[0] or shipped_ticker
         ticker, receipt = loader.identity(cik, ticker)
         task = (cik, ticker, receipt, str(edgar.cache_dir))
-        prepared.append((order, row, task))
+        prepared.append((order, position, task))
 
+    # Each result is compared as soon as it arrives and only its differences are
+    # kept, so neither payload is ever held whole. Differences carry their order
+    # in `chosen` and are sorted back, keeping two reports directly diffable.
+    found: dict[str, list] = defaultdict(list)
     jobs = {}
-    completed: dict[int, tuple[dict, dict]] = {}
-    max_workers = 4
+    max_workers = worker_count(requested=workers)
     max_in_flight = max_workers * 4
     total_jobs = len(prepared)
-    progress(f"  {total_jobs} companies queued for recomputation")
+    progress(f"  {total_jobs} companies queued for recomputation on {max_workers} processes")
     prepared_iter = iter(prepared)
 
     with ProcessPoolExecutor(max_workers=max_workers) as pool:
         def submit_available() -> None:
             while len(jobs) < max_in_flight:
                 try:
-                    order, row, task = next(prepared_iter)
+                    order, position, task = next(prepared_iter)
                 except StopIteration:
                     return
-                jobs[pool.submit(_derive_cached_worker, task)] = (order, row)
+                jobs[pool.submit(_derive_cached_worker, task)] = (order, position)
 
         submit_available()
         recomputed = 0
         while jobs:
             done, _ = wait(jobs, return_when=FIRST_COMPLETED)
             for future in done:
-                order, row = jobs.pop(future)
-                cik = row["cik"]
+                order, position = jobs.pop(future)
+                cik, ticker = shipped.ciks[position], shipped.tickers[position]
                 recomputed += 1
                 try:
                     _, result = future.result()
                     status, fresh = result if result is not None else (None, None)
                 except Exception as exc:             # one bad filing must not stop the sweep
-                    failed.append((row["ticker"], repr(exc)[:80]))
+                    failed.append((ticker, repr(exc)[:80]))
                     continue
                 if not fresh:
                     continue
+                row = shipped.row(position)
                 # `derive` is only half the pipeline. Export merges stored metadata into
                 # the row and enriches it; retain fields that derive does not own.
                 merged = {**_merged_row(row, fresh),
@@ -188,29 +191,31 @@ def compare(sample: int | None, tickers: set[str] | None, field: str | None,
                 _price_the_ratio_history(
                     merged, _price_history_for_row(conn, cik, merged),
                     _fx_history_for_row(conn, merged))
-                completed[order] = (row, merged)
+                merged.update(profiles.enrich(merged))
+                ship_row(merged)
+                for key, before, after in row_changes(row, merged, field):
+                    found[key].append((order, ticker, before, after))
             if recomputed % 250 < len(done):
                 progress(f"  {recomputed}/{total_jobs} recomputed")
             submit_available()
 
-    candidates = [completed[order] for order in sorted(completed)]
-
-    changes: dict[str, list] = defaultdict(list)
-    for i, (row, merged) in enumerate(candidates, 1):
-        merged.update(profiles.enrich(merged))
-        ship_row(merged)
-        old, new = _flat(row), _flat(merged)
-        for key in sorted(set(old) | set(new)):
-            if field and not key.startswith(field):
-                continue
-            a, b = old.get(key), new.get(key)
-            if _moved(a, b):
-                changes[key].append((row["ticker"], a, b))
-        if i % 250 == 0:
-            progress(f"  {i}/{len(candidates)} compared")
+    changes = {key: [hit[1:] for hit in sorted(hits, key=lambda hit: hit[0])]
+               for key, hits in sorted(found.items())}
     if failed:
         progress(f"  {len(failed)} companies could not be recomputed: {failed[:3]}")
-    return dict(changes), len(chosen)
+        changes["recompute_failed"] = [(ticker, why, None) for ticker, why in failed]
+    return changes, len(chosen)
+
+
+def row_changes(before: dict, after: dict, field: str | None = None):
+    """(field, before, after) for every flattened field that moved."""
+    old, new = _flat(before), _flat(after)
+    for key in sorted(set(old) | set(new)):
+        if field and not key.startswith(field):
+            continue
+        a, b = old.get(key), new.get(key)
+        if _moved(a, b):
+            yield key, a, b
 
 
 def main(argv=None) -> int:
@@ -222,11 +227,17 @@ def main(argv=None) -> int:
     ap.add_argument("--show", type=int, default=6, help="examples per field")
     ap.add_argument("--baseline", type=Path,
                     help="dashboard payload to compare instead of the currently shipped one")
+    ap.add_argument("--workers", type=int,
+                    help="processes recomputing at once (default: what free memory carries)")
+    ap.add_argument("--json", type=Path, help="also write every change to this file")
     args = ap.parse_args(argv)
 
     tickers = {t.strip().upper() for t in args.ticker.split(",")} if args.ticker else None
     changes, n = compare(None if args.all else args.sample, tickers, args.field,
-                         baseline=args.baseline)
+                         baseline=args.baseline, workers=args.workers)
+    if args.json:
+        args.json.write_text(json.dumps({"companies": n, "changes": changes}, default=str),
+                             encoding="utf-8")
 
     if not changes:
         print(f"\nno field moved across {n} companies")

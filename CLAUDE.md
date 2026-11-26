@@ -77,13 +77,32 @@ things a recomputation cannot: that a value matches the filing its own provenanc
 names, that computed figures are the arithmetic they claim, and that no figure is
 assembled from components struck at different balance-sheet dates.
 
+After each engine edit, run the quick check first; before release, the gated full
+run. `make` is not available on the Windows machine; run from `api/`:
+
+```sh
+.venv/Scripts/python -m screener.quick   # ~200 hard companies (api/screener/data/quick_check.json):
+                                         # recompute, diff vs stored snapshots, offline audit; exit 1 on audit failure
+.venv/Scripts/python -m screener.gate [--accept changes.json] [--no-prices]
+                                         # derive --every, regress --all, export a candidate, audit it;
+                                         # replaces dashboard.json only if no unexplained change and audit is clean
+                                         # (--no-prices checks only and never ships)
+```
+
+Run the gate in the background (`... > local/full-run.log 2>&1 &`); reports go to
+`local/full-run-<time>/`. Worker counts follow free memory (`screener/workers.py`);
+`--workers N` overrides. Retained EDINET archives' parses are cached by content hash
+in `~/.cache/graham-screener/edinet-parsed/`; it invalidates itself.
+
 ## Commands
 
 ```sh
 make test      # pytest (api/.venv) + node --test (web), both required green
 make derive    # recompute dashboard-eligible snapshots after an engine change
 make derive-all # recompute every cached snapshot, including deferred filers
-make export    # live prices + rebuild dashboard.json
+make export    # live prices + rebuild dashboard.json (python -m screener.sync export [--no-prices] [--out FILE])
+python -m screener.quick   # seconds-long check of an engine change (from api/)
+python -m screener.gate    # gated full run: derive, regress, export candidate, audit, then ship
 make dev       # API :8000 + Vite :5173
 ```
 

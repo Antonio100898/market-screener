@@ -31,6 +31,7 @@ import argparse
 import hashlib
 import io
 import json
+from itertools import batched
 import re
 import unicodedata
 import zipfile
@@ -43,7 +44,9 @@ from . import balance
 from .normalize import _is_annual_form, _is_financial_form
 from .sources import dera, edinet_mapper, inline_xbrl, statements
 from .sources.edgar import EdgarClient
+from .payload import PayloadRows
 from .sync import DASHBOARD_JSON, _fx_rate, _valuation_fx_record, bridge_point_source
+from .workers import ordered_map, worker_count
 
 # A displayed figure and the sources entry that must vouch for it. Only figures
 # that come straight from one tagged fact appear here; anything summed or chosen
@@ -127,6 +130,11 @@ _EDINET_CASH_PAYMENTS = {
 _EDINET_AUDIT_INPUT_LIMIT = 16 * 1024 * 1024
 
 
+# Parsed annual reports one row keeps; its checks move between years, and each
+# report re-parsed costs about 0.1 s.
+_EDINET_AUDIT_DOCUMENTS = 12
+
+
 def _edinet_source_values(facts: dict, source: dict) -> list[float]:
     """Check the named raw occurrence, without rebuilding canonical facts."""
     state = facts.get("_audit_edinet")
@@ -146,8 +154,11 @@ def _edinet_source_values(facts: dict, source: dict) -> list[float]:
         namespace, tag = _source_qname(source.get("tag") or "")
         if namespace not in {"jppfs_cor", "jpigp_cor", "jpcrp_cor"}:
             raise ValueError("unsupported EDINET source taxonomy")
-        if document not in state["documents"]:
-            state["documents"].clear()
+        if document in state["documents"]:     # most recently used last
+            state["documents"][document] = state["documents"].pop(document)
+        else:
+            while len(state["documents"]) >= _EDINET_AUDIT_DOCUMENTS:
+                state["documents"].pop(next(iter(state["documents"])))
             archive_path = state["cache"] / "edinet" / (document + ".zip")
             with archive_path.open("rb") as stream:
                 archive = stream.read(_EDINET_AUDIT_INPUT_LIMIT + 1)
@@ -2522,132 +2533,161 @@ SPREAD = ("KO", "MSFT", "JPM", "O", "ZLAB", "GOOGL", "RIVN", "ET", "EML", "AAPL"
           "BRK-B", "PG", "XOM", "UNH", "T", "F", "PLTR", "MKL", "NKE", "ORCL")
 
 
-def audit(rows: list[dict], cache: Path, quiet: bool = False, edgar=None) -> dict:
-    totals = {"sourced_ok": 0, "sourced_bad": 0, "derived_ok": 0, "derived_bad": 0,
-              "unchecked": 0, "mixed_dates": 0, "filing_ok": 0, "filing_bad": 0,
-              "filing_unknown": 0, "mixed_info": 0}
-    problems = []
-    uncheckable = []
+_TOTALS = ("sourced_ok", "sourced_bad", "derived_ok", "derived_bad", "unchecked",
+           "mixed_dates", "filing_ok", "filing_bad", "filing_unknown", "mixed_info")
+
+
+def _audit_row(row: dict, cache: Path, edgar=None) -> tuple[dict, list, list]:
+    """One row's counts, its reportable lines, and the EDINET sources it read."""
+    totals = dict.fromkeys(_TOTALS, 0)
     native_sources = []
-    for row in rows:
-        facts = _facts(row["cik"], cache)
-        sources = row.get("sources") or {}
-        lines = []
-        annual_eps = row.get("annual_eps") or {}
-        newest_eps = (("annual_eps", annual_eps[max(annual_eps, key=int)], "eps")
-                      if annual_eps else None)
-        sourced = [(field, _payload_field(row, field), key) for field, key in SOURCED]
-        for field, shown, key in sourced + ([newest_eps] if newest_eps else []):
-            source = sources.get(key)
-            if shown is None:
-                continue
-            # HCA's goodwill tag died in 2011, so the engine carries the whole
-            # combined intangibles line as intangibles and sets goodwill to 0 — the
-            # provenance says so in as many words. The pair is what tangible book
-            # deducts, so the pair is what must equal the combined filed line.
-            if "contained in" in (source or {}).get("concept", ""):
-                field = f"{field} + intangibles" if field == "goodwill" else field
-                shown = (row.get("goodwill") or 0) + (row.get("intangibles") or 0)
-            if not source or not source.get("accn"):
-                totals["unchecked"] += 1
-                lines.append(("UNCHECKED", field, shown, None, "no provenance recorded"))
-                continue
-            ns, bare = _source_qname(source.get("tag") or "")
-            ratio = _ratio(row) if field in ("shares", "cover_shares") else 1
-            candidates = [v / ratio for v in _source_values(facts, source)]
-            if field == "annual_eps":
-                # a receipt's earnings are the ordinary share's times the ratio
-                candidates += [v * _ratio(row) for v in candidates if _ratio(row) != 1]
-                # a disclosed correction of a sign the filer tagged backwards
-                if "sign corrected" in source.get("concept", ""):
-                    candidates += [-v for v in candidates]
-            if not candidates:                      # a derived or summed provenance
-                one = _fact_in_filing(facts, source)
-                candidates = [] if one is None else [one / ratio]
-            filed = next((v for v in candidates if _close(shown, v)),
-                         candidates[0] if candidates else None)
+    facts = _facts(row["cik"], cache)
+    sources = row.get("sources") or {}
+    lines = []
+    annual_eps = row.get("annual_eps") or {}
+    newest_eps = (("annual_eps", annual_eps[max(annual_eps, key=int)], "eps")
+                  if annual_eps else None)
+    sourced = [(field, _payload_field(row, field), key) for field, key in SOURCED]
+    for field, shown, key in sourced + ([newest_eps] if newest_eps else []):
+        source = sources.get(key)
+        if shown is None:
+            continue
+        # HCA's goodwill tag died in 2011, so the engine carries the whole
+        # combined intangibles line as intangibles and sets goodwill to 0 — the
+        # provenance says so in as many words. The pair is what tangible book
+        # deducts, so the pair is what must equal the combined filed line.
+        if "contained in" in (source or {}).get("concept", ""):
+            field = f"{field} + intangibles" if field == "goodwill" else field
+            shown = (row.get("goodwill") or 0) + (row.get("intangibles") or 0)
+        if not source or not source.get("accn"):
+            totals["unchecked"] += 1
+            lines.append(("UNCHECKED", field, shown, None, "no provenance recorded"))
+            continue
+        ns, bare = _source_qname(source.get("tag") or "")
+        ratio = _ratio(row) if field in ("shares", "cover_shares") else 1
+        candidates = [v / ratio for v in _source_values(facts, source)]
+        if field == "annual_eps":
+            # a receipt's earnings are the ordinary share's times the ratio
+            candidates += [v * _ratio(row) for v in candidates if _ratio(row) != 1]
+            # a disclosed correction of a sign the filer tagged backwards
+            if "sign corrected" in source.get("concept", ""):
+                candidates += [-v for v in candidates]
+        if not candidates:                      # a derived or summed provenance
+            one = _fact_in_filing(facts, source)
+            candidates = [] if one is None else [one / ratio]
+        filed = next((v for v in candidates if _close(shown, v)),
+                     candidates[0] if candidates else None)
+        if filed is None:
+            totals["unchecked"] += 1
+            lines.append(("UNCHECKED", field, shown, None,
+                          f"{source['tag']} @ {source['accn']} not in the cached filing"))
+        elif _close(shown, filed) or (
+                field == "annual_eps" and (
+                    _split_since(facts, None, shown, filed)
+                    or _filer_restated_per_share(facts, source.get("filed"), shown, filed))):
+            totals["sourced_ok"] += 1
+        else:
+            totals["sourced_bad"] += 1
+            lines.append(("SOURCED", field, shown, filed,
+                          f"{source['tag']} {source['end']} {source['accn']}"))
+    # Each yearly dividend figure against the exact filing context it names.
+    # Per-share figures may sit on a later split or receipt basis than the
+    # filing, exactly as EPS does; dividends paid never moves.
+    for field, series_key in (("annual_dividends_per_share", "per_share"),
+                              ("annual_dividends_paid", "paid")):
+        year_sources = (row.get("dividend_sources") or {}).get(series_key) or {}
+        for year, shown in (row.get(field) or {}).items():
+            source = year_sources.get(year)
+            filed = (_fact_in_filing(facts, source)
+                     if source and source.get("accn") else None)
+            name = f"{field}[{year}]"
             if filed is None:
                 totals["unchecked"] += 1
-                lines.append(("UNCHECKED", field, shown, None,
-                              f"{source['tag']} @ {source['accn']} not in the cached filing"))
-            elif _close(shown, filed) or (
-                    field == "annual_eps" and (
-                        _split_since(facts, None, shown, filed)
-                        or _filer_restated_per_share(facts, source.get("filed"), shown, filed))):
+                lines.append(("UNCHECKED", name, shown, None,
+                              "dividend provenance not in the cached filing"))
+            elif series_key == "paid" and _close(shown, filed):
+                totals["sourced_ok"] += 1
+            elif series_key == "per_share" and _close(
+                    shown, filed * _ratio(row) / float(source.get("split_divisor") or 1)):
                 totals["sourced_ok"] += 1
             else:
                 totals["sourced_bad"] += 1
-                lines.append(("SOURCED", field, shown, filed,
+                lines.append(("SOURCED", name, shown, filed,
                               f"{source['tag']} {source['end']} {source['accn']}"))
-        # Each yearly dividend figure against the exact filing context it names.
-        # Per-share figures may sit on a later split or receipt basis than the
-        # filing, exactly as EPS does; dividends paid never moves.
-        for field, series_key in (("annual_dividends_per_share", "per_share"),
-                                  ("annual_dividends_paid", "paid")):
-            year_sources = (row.get("dividend_sources") or {}).get(series_key) or {}
-            for year, shown in (row.get(field) or {}).items():
-                source = year_sources.get(year)
-                filed = (_fact_in_filing(facts, source)
-                         if source and source.get("accn") else None)
-                name = f"{field}[{year}]"
-                if filed is None:
-                    totals["unchecked"] += 1
-                    lines.append(("UNCHECKED", name, shown, None,
-                                  "dividend provenance not in the cached filing"))
-                elif series_key == "paid" and _close(shown, filed):
-                    totals["sourced_ok"] += 1
-                elif series_key == "per_share" and _close(
-                        shown, filed * _ratio(row) / float(source.get("split_divisor") or 1)):
-                    totals["sourced_ok"] += 1
-                else:
-                    totals["sourced_bad"] += 1
-                    lines.append(("SOURCED", name, shown, filed,
-                                  f"{source['tag']} {source['end']} {source['accn']}"))
-        for name, shown, expected, formula, *slack in _identities(row) + _derived_series(row):
-            if _close(shown, expected, slack[0] if slack else 0.0):
-                totals["derived_ok"] += 1
-            else:
-                totals["derived_bad"] += 1
-                lines.append(("DERIVED", name, shown, expected, formula))
-        extra_checks = list(_prior_history_checks(row, facts)) + list(_equity_checks(row, facts))
-        if "_audit_edinet" in facts:
-            extra_checks.extend(_edinet_cash_checks(row, facts))
-        for line in extra_checks:
-            bucket = {"SOURCED-OK": "sourced_ok", "SOURCED": "sourced_bad",
-                      "DERIVED-OK": "derived_ok", "DERIVED": "derived_bad",
-                      "UNCHECKED": "unchecked"}[line[0]]
+    for name, shown, expected, formula, *slack in _identities(row) + _derived_series(row):
+        if _close(shown, expected, slack[0] if slack else 0.0):
+            totals["derived_ok"] += 1
+        else:
+            totals["derived_bad"] += 1
+            lines.append(("DERIVED", name, shown, expected, formula))
+    extra_checks = list(_prior_history_checks(row, facts)) + list(_equity_checks(row, facts))
+    if "_audit_edinet" in facts:
+        extra_checks.extend(_edinet_cash_checks(row, facts))
+    for line in extra_checks:
+        bucket = {"SOURCED-OK": "sourced_ok", "SOURCED": "sourced_bad",
+                  "DERIVED-OK": "derived_ok", "DERIVED": "derived_bad",
+                  "UNCHECKED": "unchecked"}[line[0]]
+        totals[bucket] += 1
+        if line[0] not in {"SOURCED-OK", "DERIVED-OK"}:
+            lines.append(line)
+    for name, parent, stale in _one_moment(row, facts) + _one_date(row):
+        totals["mixed_dates"] += 1
+        lines.append(("ONE-DATE", name, parent, None,
+                      "; ".join(stale)))
+    for name, parent, dates in _mixed_dates(row):
+        totals["mixed_info"] += 1
+        lines.append(("DATES", name, parent, None, "; ".join(dates)))
+    if edgar is not None:
+        filing_checks = (list(_edinet_filing_checks(row, facts)) if "_audit_edinet" in facts else
+                         (against_filing(row, edgar, facts)
+                     + against_income(row, edgar, facts)
+                     + against_cash_flow(row, edgar)))
+        for line in filing_checks:
+            bucket = {"FILING": "filing_bad", "FILING-OK": "filing_ok"}.get(
+                line[0], "filing_unknown")
             totals[bucket] += 1
-            if line[0] not in {"SOURCED-OK", "DERIVED-OK"}:
+            if line[0] != "FILING-OK":       # matches are counted, not printed
                 lines.append(line)
-        for name, parent, stale in _one_moment(row, facts) + _one_date(row):
-            totals["mixed_dates"] = totals.get("mixed_dates", 0) + 1
-            lines.append(("ONE-DATE", name, parent, None,
-                          "; ".join(stale)))
-        for name, parent, dates in _mixed_dates(row):
-            totals["mixed_info"] += 1
-            lines.append(("DATES", name, parent, None, "; ".join(dates)))
-        if edgar is not None:
-            filing_checks = (list(_edinet_filing_checks(row, facts)) if "_audit_edinet" in facts else
-                             (against_filing(row, edgar, facts)
-                         + against_income(row, edgar, facts)
-                         + against_cash_flow(row, edgar)))
-            for line in filing_checks:
-                bucket = {"FILING": "filing_bad", "FILING-OK": "filing_ok"}.get(
-                    line[0], "filing_unknown")
-                totals[bucket] += 1
-                if line[0] != "FILING-OK":       # matches are counted, not printed
-                    lines.append(line)
-        if "_audit_edinet" in facts:
-            native_sources.extend({"cik": row["cik"], "ticker": row["ticker"], **item}
-                                  for item in facts["_audit_edinet"]["sources"])
+    if "_audit_edinet" in facts:
+        native_sources.extend({"cik": row["cik"], "ticker": row["ticker"], **item}
+                              for item in facts["_audit_edinet"]["sources"])
+    return totals, lines, native_sources
+
+
+def _audit_rows(rows: list[dict], cache: Path) -> list[tuple]:
+    """A worker's share of the audit."""
+    return [(row["ticker"], *_audit_row(row, cache)) for row in rows]
+
+
+def audit(rows, cache: Path, quiet: bool = False, edgar=None, workers: int = 1) -> dict:
+    """Check every row; ``workers`` processes share the work (offline checks only)."""
+    if workers > 1 and edgar is None:
+        checked = (item for chunk in ordered_map(_audit_rows, batched(rows, 25), workers,
+                                                 cache)
+                   for item in chunk)
+    else:
+        checked = ((row["ticker"], *_audit_row(row, cache, edgar)) for row in rows)
+    return summarize(checked, quiet)
+
+
+def summarize(checked, quiet: bool = False) -> dict:
+    """Totals, failing companies and uncheckable values from `_audit_rows` results."""
+    totals = dict.fromkeys(_TOTALS, 0)
+    problems = []
+    uncheckable = []
+    native_sources = []
+    for ticker, counts, lines, native in checked:
+        for key, value in counts.items():
+            totals[key] += value
+        native_sources.extend(native)
         bad = [ln for ln in lines if ln[0] not in ("UNCHECKED", "FILING?", "DATES")]
-        uncheckable.extend((row["ticker"], line) for line in lines
+        uncheckable.extend((ticker, line) for line in lines
                            if line[0] in {"UNCHECKED", "FILING?"})
         if bad:
-            problems.append((row["ticker"], bad))
+            problems.append((ticker, bad))
         if not quiet or bad:
             mark = "FAIL" if bad else "ok"
-            print(f"  {row['ticker']:8s} {mark}")
+            print(f"  {ticker:8s} {mark}")
             for kind, name, shown, expected, why in (bad if quiet else lines):
                 print(f"      {kind:9s} {name:16s} shows {shown!r} "
                       f"{'vs ' + repr(round(expected, 4)) if expected is not None else ''}   {why}")
@@ -2673,10 +2713,12 @@ def main(argv=None) -> int:
                     help="also read each company's published statements (network)")
     ap.add_argument("--dashboard", type=Path, default=Path(DASHBOARD_JSON),
                     help="UI payload to audit without replacing the shipped dashboard")
+    ap.add_argument("--workers", type=int,
+                    help="processes checking rows at once (default: what free memory carries)")
     args = ap.parse_args(argv)
 
-    everything = json.loads(args.dashboard.read_text())["rows"]
-    by_ticker = {r["ticker"]: r for r in everything if r.get("ticker")}
+    payload = PayloadRows(args.dashboard)
+    by_ticker = {t: i for i, t in enumerate(payload.tickers) if t}
     if args.ticker:
         asked = [t.strip().upper() for t in args.ticker.split(",") if t.strip()]
         unknown = [t for t in asked if t not in by_ticker]
@@ -2685,17 +2727,19 @@ def main(argv=None) -> int:
             return 2
         wanted = [by_ticker[t] for t in asked]
     elif args.all:
-        wanted = everything
+        wanted = range(len(payload))
     elif args.sample:
         import random
         random.seed(args.seed)
-        wanted = random.sample(everything, min(args.sample, len(everything)))
+        wanted = random.sample(range(len(payload)), min(args.sample, len(payload)))
     else:
         wanted = [by_ticker[t] for t in SPREAD if t in by_ticker]
 
     print(f"auditing {len(wanted)} companies\n")
     edgar = EdgarClient()
-    result = audit(wanted, Path(edgar.cache_dir), args.quiet, edgar if args.filings else None)
+    result = audit((payload.row(i) for i in wanted), Path(edgar.cache_dir), args.quiet,
+                   edgar if args.filings else None,
+                   workers=1 if args.filings else worker_count(requested=args.workers))
     t = result["totals"]
     print(f"\n  values matching the filing they name : {t['sourced_ok']} ok, {t['sourced_bad']} wrong")
     print(f"  figures matching their own arithmetic: {t['derived_ok']} ok, {t['derived_bad']} wrong")

@@ -6,6 +6,7 @@ from dataclasses import asdict
 from datetime import date
 import hashlib
 import re
+from . import parsed_cache as parsed_cache_store
 from .edinet import issuer_class_evidence, reported_period_end, xbrl_facts
 
 
@@ -579,8 +580,11 @@ def merge_companyfacts(previous: dict | None, incoming: dict) -> dict:
     return out
 
 
-def rebuild_companyfacts(cached: dict, load_archive) -> dict:
-    """Remap retained annual archives without fetching or changing their bytes."""
+def rebuild_companyfacts(cached: dict, load_archive, *, parsed_cache=None) -> dict:
+    """Remap retained annual archives without fetching or changing their bytes.
+
+    ``parsed_cache`` is a folder for `parsed_cache.load_or_build`; None maps every archive.
+    """
     adapter = cached.get("_adapter") or {}
     if adapter.get("kind") != ADAPTER_KIND:
         return cached
@@ -629,7 +633,11 @@ def rebuild_companyfacts(cached: dict, load_archive) -> dict:
                 or (record.get("periodEnd") or report.get("period_end")) != report.get("period_end")
                 or str(record.get("submitDateTime", ""))[:10] != report.get("published")):
             raise ValueError(f"{document}: retained filing record disagrees with its manifest")
-        mapped = build_edinet_companyfacts(record, load_archive(document), ticker=adapter.get("ticker"))
+        archive = load_archive(document)
+        mapped = (build_edinet_companyfacts(record, archive, ticker=adapter.get("ticker"))
+                  if parsed_cache is None else parsed_cache_store.load_or_build(
+                      parsed_cache, record, archive, adapter.get("ticker"),
+                      build_edinet_companyfacts))
         rebuilt = merge_companyfacts(rebuilt, mapped)
     rebuilt["_adapter"]["quote_currency"] = quote_currency
     return rebuilt

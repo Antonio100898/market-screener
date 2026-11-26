@@ -252,8 +252,8 @@ def test_audit_cli_can_validate_a_candidate_without_replacing_the_ui_payload(
     class FakeEdgar:
         cache_dir = tmp_path
 
-    def fake_audit(rows, cache_dir, quiet, edgar):
-        seen.update(rows=rows, cache_dir=cache_dir, quiet=quiet, edgar=edgar)
+    def fake_audit(rows, cache_dir, quiet, edgar, workers):
+        seen.update(rows=list(rows), cache_dir=cache_dir, quiet=quiet, edgar=edgar)
         return {"totals": {
             "sourced_ok": 0, "sourced_bad": 0, "derived_ok": 0,
             "derived_bad": 0, "mixed_dates": 0, "filing_ok": 0,

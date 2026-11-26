@@ -420,7 +420,7 @@ _UNRECOMPUTABLE = "('no_xbrl')"
 _PREFERRED_TICKER = "(ticker GLOB '*-P' OR ticker GLOB '*-P[A-Z]')"
 
 
-def needs_recompute(conn, *, eligible_only: bool = False) -> list[str]:
+def needs_recompute(conn, *, eligible_only: bool = False, every: bool = False) -> list[str]:
     """Companies whose derived snapshot predates the current engine — recomputed
     from stored raw facts, never refetched.
 
@@ -428,18 +428,19 @@ def needs_recompute(conn, *, eligible_only: bool = False) -> list[str]:
     Tickerless filers and preferred-only symbols remain safely stale until SEC's
     mapping makes them eligible; an exhaustive maintenance run can still request
     every cached snapshot with the default ``eligible_only=False``.
+    ``every`` includes snapshots already on the current engine.
     """
     eligible = (" AND c.ticker IS NOT NULL AND NOT " + _PREFERRED_TICKER
                 if eligible_only else "")
     company_join = " JOIN company c USING (cik)" if eligible_only else ""
     rows = conn.execute(
         f"""SELECT s.cik FROM snapshot s{company_join}
-             WHERE s.engine_version < ? AND s.status NOT IN {_UNRECOMPUTABLE}{eligible}
+             WHERE (s.engine_version < ? OR ?) AND s.status NOT IN {_UNRECOMPUTABLE}{eligible}
            UNION
            SELECT d.cik FROM snapshot_dirty d JOIN snapshot s USING (cik){company_join}
              WHERE s.status NOT IN {_UNRECOMPUTABLE}{eligible}
            ORDER BY cik""",
-        (ENGINE_VERSION,),
+        (ENGINE_VERSION, every),
     ).fetchall()
     return [r["cik"] for r in rows]
 
@@ -477,7 +478,14 @@ def set_state(conn, key: str, value: str) -> None:
     )
 
 
-def dashboard_rows(conn) -> list[dict]:
+def dashboard_rows(conn, ciks=None, data: dict[str, dict] | None = None,
+                   holdings: dict | None = None) -> list[dict]:
+    """Snapshots joined with company metadata, as export ships them.
+
+    ``ciks`` limits the rows; ``data`` replaces a stored snapshot with a fresh one;
+    ``holdings`` is `insider_holdings_by_cik`, when the caller already read it.
+    """
+    only = f" AND c.cik IN ({','.join('?' * len(ciks))})" if ciks is not None else ""
     rows = conn.execute(
         """SELECT c.cik, c.ticker, c.name, c.industry, c.sector, c.exchange, c.filer_size,
                   c.first_filed, c.last_filing, c.incorporation, c.listed,
@@ -490,12 +498,12 @@ def dashboard_rows(conn) -> list[dict]:
              -- security with its own claim, while every figure derived here — the
              -- earnings, the book value, the share count — is the common's. OAK-PA
              -- was priced at a P/E of 8.06 on Oaktree's numbers.
-             AND NOT """ + _PREFERRED_TICKER + """"""
+             AND NOT """ + _PREFERRED_TICKER + only, tuple(ciks or ())
     ).fetchall()
-    holdings = insider_holdings_by_cik(conn)
+    holdings = insider_holdings_by_cik(conn) if holdings is None else holdings
     out = []
     for r in rows:
-        d = json.loads(r["data"])
+        d = (data or {}).get(r["cik"]) or json.loads(r["data"])
         d["ticker"] = r["ticker"] or d.get("ticker")
         d.update(name=r["name"], industry=r["industry"], sector=r["sector"],
                  exchange=r["exchange"], filer_size=r["filer_size"],

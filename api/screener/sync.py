@@ -29,7 +29,9 @@ import os
 import sys
 import tempfile
 import zipfile
-from concurrent.futures import Executor, ProcessPoolExecutor, ThreadPoolExecutor, as_completed
+from itertools import islice
+from concurrent.futures import (FIRST_COMPLETED, Executor, ProcessPoolExecutor,
+                                ThreadPoolExecutor, as_completed, wait)
 from contextlib import contextmanager
 from dataclasses import dataclass, asdict
 from datetime import date, datetime, timedelta
@@ -56,7 +58,9 @@ from .sources.edinet_mapper import (
     rebuild_companyfacts as rebuild_edinet_companyfacts,
 )
 from .sources.edgar import EdgarClient, EdgarError, NoXbrlDataError
+from .payload import PayloadRows
 from .sources.prices import YahooPriceProvider
+from .workers import worker_count
 
 BULK_FACTS_URL = "https://www.sec.gov/Archives/edgar/daily-index/xbrl/companyfacts.zip"
 BULK_SUBMISSIONS_URL = "https://www.sec.gov/Archives/edgar/daily-index/bulkdata/submissions.zip"
@@ -112,6 +116,7 @@ def _derive_cached_worker(task: tuple):
         cached_facts = rebuild_edinet_companyfacts(
             json.loads(fp.read_text()),
             lambda document: (cache / "edinet" / f"{document}.zip").read_bytes(),
+            parsed_cache=cache / "edinet-parsed",
         )
     except EdinetError as exc:
         # one unreadable retained archive is that filer's problem, never the run's
@@ -2962,20 +2967,21 @@ def rebuild_edinet(conn, start: date, end: date, *, client: EdinetClient | None 
     return rebuilt
 
 def derive(conn, progress=_print_progress, *, all_snapshots: bool = False,
-           workers: int = 4) -> None:
+           every: bool = False, workers: int | None = None) -> None:
     """Recompute snapshots after an engine change from cached raw facts.
 
     Filing reads and normalization are independent per CIK and CPU-bound, so
     separate processes do that expensive work concurrently. SQLite writes stay on
     this calling process: one writer preserves the existing WAL/commit behavior.
+    ``every`` recomputes snapshots already on the current engine too.
     """
     edgar = EdgarClient()
     tickers = _index_tickers(conn, edgar)
     loader = evidence.EvidenceLoader(conn, edgar)
-    stale = store.needs_recompute(conn, eligible_only=not all_snapshots)
+    stale = store.needs_recompute(conn, eligible_only=not all_snapshots, every=every)
     scope = "cached" if all_snapshots else "dashboard-eligible"
-    progress(f"{len(stale)} {scope} snapshots predate engine v{store.ENGINE_VERSION}",
-             0, len(stale))
+    progress(f"{len(stale)} {scope} snapshots " + (
+        "to recompute" if every else f"predate engine v{store.ENGINE_VERSION}"), 0, len(stale))
 
     tasks = []
     for cik in stale:
@@ -2983,16 +2989,27 @@ def derive(conn, progress=_print_progress, *, all_snapshots: bool = False,
         ticker, receipt = loader.identity(cik, ticker)
         tasks.append((cik, ticker, receipt, str(edgar.cache_dir)))
 
-    with _cancellable(ProcessPoolExecutor(max_workers=max(1, workers))) as pool:
-        futures = [pool.submit(_derive_cached_worker, task) for task in tasks]
-        for i, future in enumerate(as_completed(futures), 1):
-            cik, result = future.result()
-            if result is not None:
-                status, data = result
-                store.put_snapshot(conn, cik, status, data)
-            if i % 200 == 0:
-                conn.commit()
-                progress("recomputing snapshots", i, len(stale))
+    workers = worker_count(requested=workers)
+    progress(f"{workers} worker processes")
+    # A few tasks per worker in flight: a finished snapshot is written and dropped,
+    # never held until the whole universe is done.
+    queued, running, i = iter(tasks), set(), 0
+    with _cancellable(ProcessPoolExecutor(max_workers=workers)) as pool:
+        while True:
+            for task in islice(queued, workers * 4 - len(running)):
+                running.add(pool.submit(_derive_cached_worker, task))
+            if not running:
+                break
+            finished, running = wait(running, return_when=FIRST_COMPLETED)
+            for future in finished:
+                i += 1
+                cik, result = future.result()
+                if result is not None:
+                    status, data = result
+                    store.put_snapshot(conn, cik, status, data)
+                if i % 200 == 0:
+                    conn.commit()
+                    progress("recomputing snapshots", i, len(stale))
     conn.commit()
     progress("done")
 
@@ -3428,16 +3445,29 @@ _QUOTE_FIELDS = (
 )
 
 
+# What export reads from the previous payload: the quote and its FX, the price
+# history warning, index memberships, and the per-share history a split must restate.
+_PREVIOUS_FIELDS = ("cik", *_QUOTE_FIELDS, "fx", "valuation_fx", "price_reporting_currency",
+                    "fx_warning", "price_history_warning", "index_memberships",
+                    "annual_eps", "annual_ratios")
+
+
 def _previous_dashboard_rows() -> dict[str, dict]:
     """Read the snapshot that readers are using before replacing it.
 
     An hourly provider miss must not turn a real, dated quote into missing data.
     The previous quote is safe to retain because its timestamp remains attached.
+    Only the fields export reads are kept, so the old payload is never held whole.
     """
     try:
-        payload = json.loads(DASHBOARD_JSON.read_text(encoding="utf-8"))
-        return {row["cik"]: row for row in payload.get("rows", []) if row.get("cik")}
-    except (OSError, TypeError, ValueError):
+        payload = PayloadRows(DASHBOARD_JSON)
+        rows = {}
+        for i, cik in enumerate(payload.ciks):
+            if cik:
+                row = payload.row(i)
+                rows[cik] = {key: row[key] for key in _PREVIOUS_FIELDS if key in row}
+        return rows
+    except (OSError, TypeError, ValueError, IndexError):
         return {}
 
 
@@ -3627,7 +3657,7 @@ def _attach_price_basis(conn, row: dict, closes, previous: dict | None) -> None:
 
 
 def export(conn, with_prices: bool = True, progress=_print_progress,
-           *, quote_only: bool = False) -> None:
+           *, quote_only: bool = False, out: Path | None = None) -> None:
     """Write the whole universe as one JSON file — the UI fetches it once.
     Snapshots below the current engine are recomputed first, so a refresh never
     ships stale arithmetic — recomputation is automatic, not a separate button.
@@ -3635,7 +3665,10 @@ def export(conn, with_prices: bool = True, progress=_print_progress,
     ``quote_only`` is the hourly path: one small intraday request per ticker and
     the already-validated local weekly histories. A full export still refreshes
     those histories and current index membership lists.
+
+    ``out`` writes a candidate payload elsewhere; the shipped one stays untouched.
     """
+    target = Path(out) if out is not None else DASHBOARD_JSON
     stale = store.needs_recompute(conn, eligible_only=True)
     if stale:
         derive(conn, progress=progress)
@@ -3758,7 +3791,7 @@ def export(conn, with_prices: bool = True, progress=_print_progress,
             _attach_price_basis(conn, row, closes_by_cik[row["cik"]],
                                 previous_rows.get(row["cik"]))
             row["price_stats"] = _price_stats_row(row, closes_by_cik[row["cik"]])
-    DASHBOARD_JSON.parent.mkdir(parents=True, exist_ok=True)
+    target.parent.mkdir(parents=True, exist_ok=True)
     if with_prices and not quote_only:  # full refresh owns the changing index lists
         _mark_memberships(rows, progress)
     elif quote_only:  # hourly prices must not erase memberships during a list outage
@@ -3784,15 +3817,16 @@ def export(conn, with_prices: bool = True, progress=_print_progress,
     # a partially-written 35 MB JSON document during an hourly replacement.
     # A unique name, so a concurrent export cannot write into this one's file.
     handle, temporary = tempfile.mkstemp(
-        dir=DASHBOARD_JSON.parent, prefix=f"{DASHBOARD_JSON.stem}.", suffix=".json.tmp")
+        dir=target.parent, prefix=f"{target.stem}.", suffix=".json.tmp")
     try:
-        with os.fdopen(handle, "w", encoding="utf-8") as out:
-            out.write(json.dumps(payload, separators=(",", ":")))
-        os.replace(temporary, DASHBOARD_JSON)
+        with os.fdopen(handle, "w", encoding="utf-8") as stream:
+            stream.write(json.dumps(payload, separators=(",", ":")))
+        os.replace(temporary, target)
     except BaseException:
         Path(temporary).unlink(missing_ok=True)
         raise
-    store.set_state(conn, "last_export", refreshed_at)
+    if out is None:
+        store.set_state(conn, "last_export", refreshed_at)
     if with_prices:
         store.set_state(conn, "last_quote_refresh", refreshed_at)
         store.set_state(conn, "last_quote_refresh_updated", str(quote_updated))
@@ -3800,7 +3834,7 @@ def export(conn, with_prices: bool = True, progress=_print_progress,
     conn.commit()
     suffix = (f"; {quote_updated} quotes updated, {quote_failed} retained/missing"
               if quote_only else "")
-    progress(f"wrote dashboard.json — {DASHBOARD_JSON.stat().st_size / 1e6:.2f} MB, "
+    progress(f"wrote {target.name} — {target.stat().st_size / 1e6:.2f} MB, "
              f"{len(rows)} companies{suffix}", len(rows), len(rows))
 
 
@@ -3819,14 +3853,19 @@ def main(argv=None) -> int:
     ap.add_argument("--limit", type=int)
     ap.add_argument("--days", type=int, default=7)
     ap.add_argument("--no-prices", action="store_true")
+    ap.add_argument("--out", type=Path,
+                    help="with export, write this candidate file instead of the shipped payload")
     ap.add_argument("--all-snapshots", action="store_true",
                     help="with derive, include cached filers that cannot enter the dashboard")
     ap.add_argument("--from", dest="start", help="first quarter for dera, e.g. 2021q1")
     ap.add_argument("--path", help="directory containing IFRS statement workbooks")
     ap.add_argument("--to", dest="end", help="last EDINET filing date (YYYY-MM-DD)")
     ap.add_argument("--edinet-code", help="one Japanese four-character security code")
-    ap.add_argument("--workers", type=int, default=4,
-                    help="with edinet-rebuild, processes deriving companies at once")
+    ap.add_argument("--workers", type=int,
+                    help="with derive or edinet-rebuild, processes deriving companies at "
+                         "once (default: what free memory carries)")
+    ap.add_argument("--every", action="store_true",
+                    help="with derive, also recompute snapshots already on this engine")
     ap.add_argument("--ticker", default=ifrs_workbook.DEFAULT_TICKER)
     ap.add_argument("--entity-id", default=ifrs_workbook.DEFAULT_ENTITY_ID)
     ap.add_argument("--cik", action="append", dest="ciks",
@@ -3844,7 +3883,7 @@ def main(argv=None) -> int:
     elif args.command == "daily":
         daily(conn, args.days)
     elif args.command == "derive":
-        derive(conn, all_snapshots=args.all_snapshots)
+        derive(conn, all_snapshots=args.all_snapshots, every=args.every, workers=args.workers)
     elif args.command == "listing-age":
         listing_age(conn)
     elif args.command == "insiders":
@@ -3873,9 +3912,9 @@ def main(argv=None) -> int:
             ap.error("edinet-rebuild requires --from and --to YYYY-MM-DD")
         rebuild_edinet(conn, date.fromisoformat(args.start), date.fromisoformat(args.end),
                        client=EdinetClient(), only_code=args.edinet_code,
-                       workers=args.workers)
+                       workers=worker_count(requested=args.workers))
     elif args.command == "export":
-        export(conn, not args.no_prices)
+        export(conn, not args.no_prices, out=args.out)
     elif args.command == "quotes":
         quotes(conn)
     else:

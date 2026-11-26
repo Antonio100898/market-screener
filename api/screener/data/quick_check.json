@@ -1,0 +1,1378 @@
+{
+ "rule": "screener/quick.py module docstring",
+ "selected": "2026-11-26",
+ "flagged_logs": [
+  "refresh-2026-11-24-regress199.log",
+  "refresh-2026-11-23-regress-merge.log"
+ ],
+ "companies": [
+  {
+   "cik": "0000001750",
+   "ticker": "AIR",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-23-regress-merge.log"
+   ]
+  },
+  {
+   "cik": "0000001800",
+   "ticker": "ABT",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-23-regress-merge.log"
+   ]
+  },
+  {
+   "cik": "0000002098",
+   "ticker": "ACU",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-23-regress-merge.log"
+   ]
+  },
+  {
+   "cik": "0000002186",
+   "ticker": "BKTI",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-23-regress-merge.log"
+   ]
+  },
+  {
+   "cik": "0000002488",
+   "ticker": "AMD",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-24-regress199.log",
+    "regress-flagged:refresh-2026-11-23-regress-merge.log"
+   ]
+  },
+  {
+   "cik": "0000002809",
+   "ticker": "AEM",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-23-regress-merge.log"
+   ]
+  },
+  {
+   "cik": "0000002969",
+   "ticker": "APD",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-23-regress-merge.log"
+   ]
+  },
+  {
+   "cik": "0000003197",
+   "ticker": "CECO",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-23-regress-merge.log"
+   ]
+  },
+  {
+   "cik": "0000003453",
+   "ticker": "MATX",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-24-regress199.log",
+    "regress-flagged:refresh-2026-11-23-regress-merge.log"
+   ]
+  },
+  {
+   "cik": "0000004127",
+   "ticker": "SWKS",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-23-regress-merge.log"
+   ]
+  },
+  {
+   "cik": "0000004281",
+   "ticker": "HWM",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-24-regress199.log"
+   ]
+  },
+  {
+   "cik": "0000006951",
+   "ticker": "AMAT",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-24-regress199.log"
+   ]
+  },
+  {
+   "cik": "0000008177",
+   "ticker": "AAME",
+   "reasons": [
+    "insurer"
+   ]
+  },
+  {
+   "cik": "0000009631",
+   "ticker": "BNS",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-23-regress-merge.log"
+   ]
+  },
+  {
+   "cik": "0000013372",
+   "ticker": "NSARO",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-23-regress-merge.log"
+   ]
+  },
+  {
+   "cik": "0000027367",
+   "ticker": "DXR",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-23-regress-merge.log"
+   ]
+  },
+  {
+   "cik": "0000027996",
+   "ticker": "DLX",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-24-regress199.log"
+   ]
+  },
+  {
+   "cik": "0000029905",
+   "ticker": "DOV",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-24-regress199.log"
+   ]
+  },
+  {
+   "cik": "0000033488",
+   "ticker": "ESCA",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-24-regress199.log"
+   ]
+  },
+  {
+   "cik": "0000033992",
+   "ticker": "KINS",
+   "reasons": [
+    "insurer"
+   ]
+  },
+  {
+   "cik": "0000039368",
+   "ticker": "FUL",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-24-regress199.log"
+   ]
+  },
+  {
+   "cik": "0000045012",
+   "ticker": "HAL",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-24-regress199.log"
+   ]
+  },
+  {
+   "cik": "0000048287",
+   "ticker": "HNI",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-24-regress199.log"
+   ]
+  },
+  {
+   "cik": "0000049754",
+   "ticker": "DIN",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-24-regress199.log"
+   ]
+  },
+  {
+   "cik": "0000051143",
+   "ticker": "IBM",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-24-regress199.log"
+   ]
+  },
+  {
+   "cik": "0000052988",
+   "ticker": "J",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-24-regress199.log"
+   ]
+  },
+  {
+   "cik": "0000062234",
+   "ticker": "MCS",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-24-regress199.log"
+   ]
+  },
+  {
+   "cik": "0000063276",
+   "ticker": "MAT",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-24-regress199.log"
+   ]
+  },
+  {
+   "cik": "0000065270",
+   "ticker": "MEI",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-24-regress199.log"
+   ]
+  },
+  {
+   "cik": "0000065984",
+   "ticker": "ETR",
+   "reasons": [
+    "borrowings-debt",
+    "split-dividends"
+   ]
+  },
+  {
+   "cik": "0000069488",
+   "ticker": "MYE",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-24-regress199.log"
+   ]
+  },
+  {
+   "cik": "0000071829",
+   "ticker": "NPKI",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-24-regress199.log"
+   ]
+  },
+  {
+   "cik": "0000074046",
+   "ticker": "ODC",
+   "reasons": [
+    "lease-debt"
+   ]
+  },
+  {
+   "cik": "0000078150",
+   "ticker": "PHI",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-23-regress-merge.log"
+   ]
+  },
+  {
+   "cik": "0000093556",
+   "ticker": "SWK",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-24-regress199.log"
+   ]
+  },
+  {
+   "cik": "0000098222",
+   "ticker": "TDW",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-24-regress199.log"
+   ]
+  },
+  {
+   "cik": "0000275880",
+   "ticker": "PSN",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-24-regress199.log"
+   ]
+  },
+  {
+   "cik": "0000312069",
+   "ticker": "BCS",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-23-regress-merge.log"
+   ]
+  },
+  {
+   "cik": "0000312257",
+   "ticker": "IVFH",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-24-regress199.log"
+   ]
+  },
+  {
+   "cik": "0000313216",
+   "ticker": "PHG",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-23-regress-merge.log"
+   ]
+  },
+  {
+   "cik": "0000313838",
+   "ticker": "SONY",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-23-regress-merge.log"
+   ]
+  },
+  {
+   "cik": "0000723254",
+   "ticker": "CTAS",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-24-regress199.log"
+   ]
+  },
+  {
+   "cik": "0000723531",
+   "ticker": "PAYX",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-24-regress199.log"
+   ]
+  },
+  {
+   "cik": "0000731657",
+   "ticker": null,
+   "reasons": [
+    "tickerless-deferred"
+   ]
+  },
+  {
+   "cik": "0000758938",
+   "ticker": "QBAK",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-23-regress-merge.log"
+   ]
+  },
+  {
+   "cik": "0000788965",
+   "ticker": "HNRG",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-24-regress199.log"
+   ]
+  },
+  {
+   "cik": "0000803016",
+   "ticker": "CFNB",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-23-regress-merge.log"
+   ]
+  },
+  {
+   "cik": "0000805676",
+   "ticker": "PRK",
+   "reasons": [
+    "bank"
+   ]
+  },
+  {
+   "cik": "0000811156",
+   "ticker": "CMS",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-24-regress199.log"
+   ]
+  },
+  {
+   "cik": "0000814453",
+   "ticker": "NWL",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-24-regress199.log"
+   ]
+  },
+  {
+   "cik": "0000832988",
+   "ticker": "SIG",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-24-regress199.log"
+   ]
+  },
+  {
+   "cik": "0000839923",
+   "ticker": "VOD",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-23-regress-merge.log"
+   ]
+  },
+  {
+   "cik": "0000846475",
+   "ticker": "ZYXIQ",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-24-regress199.log"
+   ]
+  },
+  {
+   "cik": "0000851310",
+   "ticker": "HLIT",
+   "reasons": [
+    "borrowings-debt"
+   ]
+  },
+  {
+   "cik": "0000862861",
+   "ticker": "AIFC",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-24-regress199.log"
+   ]
+  },
+  {
+   "cik": "0000864749",
+   "ticker": "TRMB",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-24-regress199.log"
+   ]
+  },
+  {
+   "cik": "0000866291",
+   "ticker": "ALGM",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-24-regress199.log"
+   ]
+  },
+  {
+   "cik": "0000890926",
+   "ticker": "RDN",
+   "reasons": [
+    "insurer"
+   ]
+  },
+  {
+   "cik": "0000891014",
+   "ticker": "MTX",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-24-regress199.log"
+   ]
+  },
+  {
+   "cik": "0000894627",
+   "ticker": "EGY",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-24-regress199.log"
+   ]
+  },
+  {
+   "cik": "0000898037",
+   "ticker": "DIMC",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-23-regress-merge.log"
+   ]
+  },
+  {
+   "cik": "0000899751",
+   "ticker": "TWI",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-24-regress199.log"
+   ]
+  },
+  {
+   "cik": "0000904851",
+   "ticker": "YPF",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-23-regress-merge.log"
+   ]
+  },
+  {
+   "cik": "0000912892",
+   "ticker": "TV",
+   "reasons": [
+    "depositary-receipt"
+   ]
+  },
+  {
+   "cik": "0000914122",
+   "ticker": "PPIH",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-24-regress199.log"
+   ]
+  },
+  {
+   "cik": "0000921557",
+   "ticker": "RBCAA",
+   "reasons": [
+    "bank"
+   ]
+  },
+  {
+   "cik": "0000924613",
+   "ticker": "NOK",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-23-regress-merge.log"
+   ]
+  },
+  {
+   "cik": "0000940944",
+   "ticker": "DRI",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-24-regress199.log"
+   ]
+  },
+  {
+   "cik": "0000943034",
+   "ticker": "AATC",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-24-regress199.log"
+   ]
+  },
+  {
+   "cik": "0001000184",
+   "ticker": "SAP",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-23-regress-merge.log"
+   ]
+  },
+  {
+   "cik": "0001002047",
+   "ticker": "NTAP",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-24-regress199.log"
+   ]
+  },
+  {
+   "cik": "0001002590",
+   "ticker": "SGU",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-24-regress199.log"
+   ]
+  },
+  {
+   "cik": "0001002638",
+   "ticker": "OTEX",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-24-regress199.log"
+   ]
+  },
+  {
+   "cik": "0001005229",
+   "ticker": "CMCO",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-24-regress199.log"
+   ]
+  },
+  {
+   "cik": "0001007273",
+   "ticker": "BKSC",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-23-regress-merge.log"
+   ]
+  },
+  {
+   "cik": "0001014052",
+   "ticker": "DTGI",
+   "reasons": [
+    "stale-facts"
+   ]
+  },
+  {
+   "cik": "0001023514",
+   "ticker": "HMY",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-23-regress-merge.log"
+   ]
+  },
+  {
+   "cik": "0001023994",
+   "ticker": "OLOX",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-24-regress199.log"
+   ]
+  },
+  {
+   "cik": "0001037038",
+   "ticker": "RL",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-24-regress199.log"
+   ]
+  },
+  {
+   "cik": "0001038683",
+   "ticker": "RYAAY",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-23-regress-merge.log"
+   ]
+  },
+  {
+   "cik": "0001045986",
+   "ticker": "FORTY",
+   "reasons": [
+    "foreign-annual",
+    "stale-facts"
+   ]
+  },
+  {
+   "cik": "0001058623",
+   "ticker": "CMLS",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-24-regress199.log"
+   ]
+  },
+  {
+   "cik": "0001063259",
+   "ticker": "DNN",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-23-regress-merge.log"
+   ]
+  },
+  {
+   "cik": "0001065088",
+   "ticker": "EBAY",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-24-regress199.log"
+   ]
+  },
+  {
+   "cik": "0001070304",
+   "ticker": "IX",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-23-regress-merge.log"
+   ]
+  },
+  {
+   "cik": "0001071321",
+   "ticker": "TKC",
+   "reasons": [
+    "depositary-receipt",
+    "foreign-annual",
+    "stale-facts"
+   ]
+  },
+  {
+   "cik": "0001074902",
+   "ticker": "LCNB",
+   "reasons": [
+    "bank"
+   ]
+  },
+  {
+   "cik": "0001097362",
+   "ticker": "SLF",
+   "reasons": [
+    "insurer"
+   ]
+  },
+  {
+   "cik": "0001104657",
+   "ticker": "MTRN",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-24-regress199.log"
+   ]
+  },
+  {
+   "cik": "0001114925",
+   "ticker": "LTRX",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-24-regress199.log"
+   ]
+  },
+  {
+   "cik": "0001144967",
+   "ticker": "HDB",
+   "reasons": [
+    "depositary-receipt"
+   ]
+  },
+  {
+   "cik": "0001156039",
+   "ticker": "ELV",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-24-regress199.log"
+   ]
+  },
+  {
+   "cik": "0001161125",
+   "ticker": "BCH",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-23-regress-merge.log"
+   ]
+  },
+  {
+   "cik": "0001163653",
+   "ticker": "NMR",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-23-regress-merge.log"
+   ]
+  },
+  {
+   "cik": "0001164863",
+   "ticker": "NPO",
+   "reasons": [
+    "lease-debt"
+   ]
+  },
+  {
+   "cik": "0001219601",
+   "ticker": "CCK",
+   "reasons": [
+    "borrowings-debt"
+   ]
+  },
+  {
+   "cik": "0001224608",
+   "ticker": "CNO",
+   "reasons": [
+    "insurer"
+   ]
+  },
+  {
+   "cik": "0001264276",
+   "ticker": null,
+   "reasons": [
+    "tickerless-deferred"
+   ]
+  },
+  {
+   "cik": "0001308208",
+   "ticker": "ULH",
+   "reasons": [
+    "lease-debt"
+   ]
+  },
+  {
+   "cik": "0001311538",
+   "ticker": null,
+   "reasons": [
+    "tickerless-deferred"
+   ]
+  },
+  {
+   "cik": "0001356104",
+   "ticker": null,
+   "reasons": [
+    "tickerless-deferred"
+   ]
+  },
+  {
+   "cik": "0001379041",
+   "ticker": "EIG",
+   "reasons": [
+    "insurer"
+   ]
+  },
+  {
+   "cik": "0001393044",
+   "ticker": "MTMV",
+   "reasons": [
+    "stale-facts"
+   ]
+  },
+  {
+   "cik": "0001400810",
+   "ticker": "HCI",
+   "reasons": [
+    "insurer"
+   ]
+  },
+  {
+   "cik": "0001444275",
+   "ticker": null,
+   "reasons": [
+    "tickerless-deferred"
+   ]
+  },
+  {
+   "cik": "0001481582",
+   "ticker": "RYZ",
+   "reasons": [
+    "lease-debt"
+   ]
+  },
+  {
+   "cik": "0001490054",
+   "ticker": "APHD",
+   "reasons": [
+    "stale-facts"
+   ]
+  },
+  {
+   "cik": "0001509957",
+   "ticker": "NASC",
+   "reasons": [
+    "stale-facts"
+   ]
+  },
+  {
+   "cik": "0001527541",
+   "ticker": "WHLR",
+   "reasons": [
+    "split-dividends"
+   ]
+  },
+  {
+   "cik": "0001528172",
+   "ticker": "ENDV",
+   "reasons": [
+    "stale-facts"
+   ]
+  },
+  {
+   "cik": "0001550956",
+   "ticker": null,
+   "reasons": [
+    "tickerless-deferred"
+   ]
+  },
+  {
+   "cik": "0001553846",
+   "ticker": "RDHL",
+   "reasons": [
+    "depositary-receipt"
+   ]
+  },
+  {
+   "cik": "0001558235",
+   "ticker": null,
+   "reasons": [
+    "tickerless-deferred"
+   ]
+  },
+  {
+   "cik": "0001579214",
+   "ticker": "EEX",
+   "reasons": [
+    "lease-debt"
+   ]
+  },
+  {
+   "cik": "0001597835",
+   "ticker": "CMCM",
+   "reasons": [
+    "depositary-receipt"
+   ]
+  },
+  {
+   "cik": "0001643918",
+   "ticker": "BDRX",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-23-regress-merge.log"
+   ]
+  },
+  {
+   "cik": "0001649739",
+   "ticker": "BAFN",
+   "reasons": [
+    "bank"
+   ]
+  },
+  {
+   "cik": "0001659494",
+   "ticker": "COE",
+   "reasons": [
+    "depositary-receipt"
+   ]
+  },
+  {
+   "cik": "0001691221",
+   "ticker": "FRSX",
+   "reasons": [
+    "depositary-receipt"
+   ]
+  },
+  {
+   "cik": "0001697818",
+   "ticker": "AMBR",
+   "reasons": [
+    "depositary-receipt"
+   ]
+  },
+  {
+   "cik": "0001723069",
+   "ticker": "TLSA",
+   "reasons": [
+    "stale-facts"
+   ]
+  },
+  {
+   "cik": "0001723128",
+   "ticker": "AMRX",
+   "reasons": [
+    "borrowings-debt"
+   ]
+  },
+  {
+   "cik": "0001735828",
+   "ticker": null,
+   "reasons": [
+    "tickerless-deferred"
+   ]
+  },
+  {
+   "cik": "0001746109",
+   "ticker": "BFC",
+   "reasons": [
+    "bank"
+   ]
+  },
+  {
+   "cik": "0001756594",
+   "ticker": "IVA",
+   "reasons": [
+    "stale-facts"
+   ]
+  },
+  {
+   "cik": "0001769663",
+   "ticker": "PBFS",
+   "reasons": [
+    "bank"
+   ]
+  },
+  {
+   "cik": "0001779476",
+   "ticker": "KRKR",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-23-regress-merge.log"
+   ]
+  },
+  {
+   "cik": "0001792240",
+   "ticker": null,
+   "reasons": [
+    "tickerless-deferred"
+   ]
+  },
+  {
+   "cik": "0001810997",
+   "ticker": "XPEV",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-23-regress-merge.log"
+   ]
+  },
+  {
+   "cik": "0001819704",
+   "ticker": "MRM",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-23-regress-merge.log"
+   ]
+  },
+  {
+   "cik": "0001819794",
+   "ticker": "HTOO",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-24-regress199.log",
+    "regress-flagged:refresh-2026-11-23-regress-merge.log"
+   ]
+  },
+  {
+   "cik": "0001823608",
+   "ticker": "AMAL",
+   "reasons": [
+    "bank"
+   ]
+  },
+  {
+   "cik": "0001825570",
+   "ticker": "PAX",
+   "reasons": [
+    "foreign-annual",
+    "stale-facts"
+   ]
+  },
+  {
+   "cik": "0001844392",
+   "ticker": "MRAI",
+   "reasons": [
+    "borrowings-debt"
+   ]
+  },
+  {
+   "cik": "0001845799",
+   "ticker": "CULL",
+   "reasons": [
+    "bank"
+   ]
+  },
+  {
+   "cik": "0001851112",
+   "ticker": "RSKD",
+   "reasons": [
+    "foreign-annual"
+   ]
+  },
+  {
+   "cik": "0001853860",
+   "ticker": "ERO",
+   "reasons": [
+    "foreign-annual"
+   ]
+  },
+  {
+   "cik": "0001888886",
+   "ticker": "GPCR",
+   "reasons": [
+    "depositary-receipt"
+   ]
+  },
+  {
+   "cik": "0001891856",
+   "ticker": "GENK",
+   "reasons": [
+    "borrowings-debt",
+    "lease-debt"
+   ]
+  },
+  {
+   "cik": "0001944902",
+   "ticker": "OMH",
+   "reasons": [
+    "foreign-annual"
+   ]
+  },
+  {
+   "cik": "0001945415",
+   "ticker": "HUHU",
+   "reasons": [
+    "borrowings-debt",
+    "foreign-annual"
+   ]
+  },
+  {
+   "cik": "0001964946",
+   "ticker": "YAAS",
+   "reasons": [
+    "foreign-annual"
+   ]
+  },
+  {
+   "cik": "0001967631",
+   "ticker": "NAMI",
+   "reasons": [
+    "depositary-receipt"
+   ]
+  },
+  {
+   "cik": "0001991332",
+   "ticker": "MKDW",
+   "reasons": [
+    "borrowings-debt"
+   ]
+  },
+  {
+   "cik": "0002000640",
+   "ticker": "DMNIF",
+   "reasons": [
+    "lease-debt"
+   ]
+  },
+  {
+   "cik": "0002002453",
+   "ticker": "STAK",
+   "reasons": [
+    "borrowings-debt",
+    "foreign-annual"
+   ]
+  },
+  {
+   "cik": "0002014337",
+   "ticker": "NPT",
+   "reasons": [
+    "foreign-annual",
+    "lease-debt"
+   ]
+  },
+  {
+   "cik": "0002040491",
+   "ticker": "ASIC",
+   "reasons": [
+    "insurer"
+   ]
+  },
+  {
+   "cik": "0002042022",
+   "ticker": "WYFI",
+   "reasons": [
+    "lease-debt"
+   ]
+  },
+  {
+   "cik": "0002067767",
+   "ticker": "NXB",
+   "reasons": [
+    "borrowings-debt",
+    "lease-debt"
+   ]
+  },
+  {
+   "cik": "0002114521",
+   "ticker": "CSBA",
+   "reasons": [
+    "bank"
+   ]
+  },
+  {
+   "cik": "0002116482",
+   "ticker": null,
+   "reasons": [
+    "tickerless-deferred"
+   ]
+  },
+  {
+   "cik": "0002138186",
+   "ticker": "NARA",
+   "reasons": [
+    "bank"
+   ]
+  },
+  {
+   "cik": "E00109",
+   "ticker": "1972.T",
+   "reasons": [
+    "edinet-standalone"
+   ]
+  },
+  {
+   "cik": "E00327",
+   "ticker": "1407.T",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-23-regress-merge.log"
+   ]
+  },
+  {
+   "cik": "E00670",
+   "ticker": "7984.T",
+   "reasons": [
+    "split-dividends"
+   ]
+  },
+  {
+   "cik": "E01439",
+   "ticker": "5983.T",
+   "reasons": [
+    "edinet-consolidated"
+   ]
+  },
+  {
+   "cik": "E01705",
+   "ticker": "6309.T",
+   "reasons": [
+    "split-dividends"
+   ]
+  },
+  {
+   "cik": "E01735",
+   "ticker": "6254.T",
+   "reasons": [
+    "split-dividends"
+   ]
+  },
+  {
+   "cik": "E01761",
+   "ticker": "6333.T",
+   "reasons": [
+    "edinet-consolidated"
+   ]
+  },
+  {
+   "cik": "E02039",
+   "ticker": "6874.T",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-23-regress-merge.log"
+   ]
+  },
+  {
+   "cik": "E02058",
+   "ticker": "6785.T",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-23-regress-merge.log"
+   ]
+  },
+  {
+   "cik": "E02491",
+   "ticker": "3439.T",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-23-regress-merge.log"
+   ]
+  },
+  {
+   "cik": "E02743",
+   "ticker": "9827.T",
+   "reasons": [
+    "edinet-standalone"
+   ]
+  },
+  {
+   "cik": "E02869",
+   "ticker": "7552.T",
+   "reasons": [
+    "edinet-consolidated",
+    "split-dividends"
+   ]
+  },
+  {
+   "cik": "E02968",
+   "ticker": "3321.T",
+   "reasons": [
+    "edinet-consolidated"
+   ]
+  },
+  {
+   "cik": "E03133",
+   "ticker": "8255.T",
+   "reasons": [
+    "split-dividends"
+   ]
+  },
+  {
+   "cik": "E03180",
+   "ticker": "7937.T",
+   "reasons": [
+    "edinet-standalone"
+   ]
+  },
+  {
+   "cik": "E03264",
+   "ticker": "7505.T",
+   "reasons": [
+    "edinet-standalone"
+   ]
+  },
+  {
+   "cik": "E03470",
+   "ticker": "3399.T",
+   "reasons": [
+    "edinet-standalone"
+   ]
+  },
+  {
+   "cik": "E04237",
+   "ticker": "9107.T",
+   "reasons": [
+    "edinet-consolidated"
+   ]
+  },
+  {
+   "cik": "E04981",
+   "ticker": "4668.T",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-23-regress-merge.log"
+   ]
+  },
+  {
+   "cik": "E05100",
+   "ticker": "4767.T",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-23-regress-merge.log"
+   ]
+  },
+  {
+   "cik": "E05553",
+   "ticker": "3799.T",
+   "reasons": [
+    "edinet-consolidated"
+   ]
+  },
+  {
+   "cik": "E06141",
+   "ticker": "8750.T",
+   "reasons": [
+    "insurer",
+    "split-dividends"
+   ]
+  },
+  {
+   "cik": "E24073",
+   "ticker": "8715.T",
+   "reasons": [
+    "insurer"
+   ]
+  },
+  {
+   "cik": "E27585",
+   "ticker": "4978.T",
+   "reasons": [
+    "edinet-consolidated"
+   ]
+  },
+  {
+   "cik": "E31575",
+   "ticker": "6239.T",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-23-regress-merge.log"
+   ]
+  },
+  {
+   "cik": "E31622",
+   "ticker": "7812.T",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-23-regress-merge.log"
+   ]
+  },
+  {
+   "cik": "E33392",
+   "ticker": "7809.T",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-23-regress-merge.log"
+   ]
+  },
+  {
+   "cik": "E33838",
+   "ticker": "6571.T",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-23-regress-merge.log"
+   ]
+  },
+  {
+   "cik": "E34644",
+   "ticker": "7673.T",
+   "reasons": [
+    "edinet-standalone",
+    "split-dividends"
+   ]
+  },
+  {
+   "cik": "E35470",
+   "ticker": "7087.T",
+   "reasons": [
+    "edinet-consolidated"
+   ]
+  },
+  {
+   "cik": "E35614",
+   "ticker": "2991.T",
+   "reasons": [
+    "edinet-consolidated",
+    "split-dividends"
+   ]
+  },
+  {
+   "cik": "E36368",
+   "ticker": "6614.T",
+   "reasons": [
+    "edinet-standalone"
+   ]
+  },
+  {
+   "cik": "E36621",
+   "ticker": "7369.T",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-23-regress-merge.log"
+   ]
+  },
+  {
+   "cik": "E37740",
+   "ticker": "9227.T",
+   "reasons": [
+    "edinet-standalone"
+   ]
+  },
+  {
+   "cik": "E38139",
+   "ticker": "9340.T",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-23-regress-merge.log"
+   ]
+  },
+  {
+   "cik": "E38180",
+   "ticker": "5139.T",
+   "reasons": [
+    "edinet-standalone"
+   ]
+  },
+  {
+   "cik": "E39158",
+   "ticker": "5870.T",
+   "reasons": [
+    "edinet-standalone"
+   ]
+  },
+  {
+   "cik": "E39760",
+   "ticker": "215A.T",
+   "reasons": [
+    "edinet-consolidated"
+   ]
+  },
+  {
+   "cik": "E40715",
+   "ticker": "378A.T",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-23-regress-merge.log"
+   ]
+  },
+  {
+   "cik": "IFRS-ADIDAS-AG",
+   "ticker": "ADS.DE",
+   "reasons": [
+    "regress-flagged:refresh-2026-11-23-regress-merge.log"
+   ]
+  }
+ ]
+}

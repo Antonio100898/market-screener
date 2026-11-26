@@ -196,15 +196,20 @@ def test_actual_caller_boundary_allows_missing_declared_input_not_unprotected_pr
         boundary("open", (str(missing), "r", 0))
 
 
-def test_native_cache_retains_only_the_current_document(tmp_path):
+def test_native_cache_retains_only_the_most_recent_documents(tmp_path, monkeypatch):
+    monkeypatch.setattr(audit, "_EDINET_AUDIT_DOCUMENTS", 2)
     retained_edinet(tmp_path)
     path = tmp_path / "edinet" / "S100Z3O7.zip"
-    (tmp_path / "edinet" / "S100Z3O8.zip").write_bytes(path.read_bytes())
+    for name in ("S100Z3O8", "S100Z3O9"):
+        (tmp_path / "edinet" / f"{name}.zip").write_bytes(path.read_bytes())
     facts = audit._facts("E00009", tmp_path)
     assert audit._source_values(facts, SOURCE) == [28461000000]
     second = {**SOURCE, "document": "S100Z3O8", "accn": "S100Z3O8"}
+    third = {**SOURCE, "document": "S100Z3O9", "accn": "S100Z3O9"}
     assert audit._source_values(facts, second) == [28461000000]
-    assert set(facts["_audit_edinet"]["documents"]) == {"S100Z3O8"}
+    assert audit._source_values(facts, SOURCE) == [28461000000]     # reused, now newest
+    assert audit._source_values(facts, third) == [28461000000]
+    assert list(facts["_audit_edinet"]["documents"]) == ["S100Z3O7", "S100Z3O9"]
 
 
 def prior_fixture(tmp_path):
