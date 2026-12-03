@@ -53,7 +53,8 @@ ExactText = Annotated[str, StringConstraints(min_length=1)]
 
 # Schema 21 introduced native declared history; 0022 (company adapter admission) and
 # 0023 (dropped display criteria columns) leave every native table unchanged.
-NATIVE_SCHEMA_REVISIONS = frozenset({"20261009_0021", "20261013_0022", "20261123_0023", "20261202_0024", "20261203_0025"})
+NATIVE_SCHEMA_REVISIONS = frozenset({"20261009_0021", "20261013_0022", "20261123_0023", "20261202_0024", "20261203_0025",
+                                     "20261203_0026"})
 
 class Record(BaseModel):
     model_config = ConfigDict(strict=True, frozen=True, extra="forbid", revalidate_instances="always")

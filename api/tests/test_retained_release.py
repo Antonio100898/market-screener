@@ -48,7 +48,6 @@ def test_edinet_archives_are_declared_filings_and_derived_facts_are_skipped():
     ("SEC", "0000001800", [("official_api_facts", None), ("unexpected_input", None)], None),
     ("SEC", "0000001800", [("official_api_facts", None), ("structured_cover_identity", None)], None),
     ("EDINET", "E00001", [("raw_filing", None)], None),
-    ("COMPANY_ADAPTER", "IFRS-ADIDAS-AG", [("raw_filing", "x")], None),
 ])
 def test_unmapped_or_unlocated_inputs_fail_closed(system, issuer, roles, accession):
     with pytest.raises(RetainedReleaseError):

@@ -341,18 +341,6 @@ class SharedCompanyRepository:
         unavailable = validate_snapshot(payload_value, artifact_values,
             issuer_source=issuer_values["source_system"], issuer_identifier=issuer_values["source_identifier"],
             ticker=snapshot_metadata["ticker"])
-        if issuer_values["source_system"] == "COMPANY_ADAPTER":
-            if (security_values["security_identifier"] != "company-adapter:IFRS-ADIDAS-AG:primary-ordinary"
-                    or snapshot_metadata["ticker"] != "ADS.DE" or snapshot_metadata["receipt_ratio"] is not None):
-                raise ValueError("company adapter must identify its exact configured ordinary security")
-            if unavailable is None:
-                roles = {artifact["role"] for artifact in artifact_values}
-                if (snapshot_metadata["security_basis"] != "PRIMARY_ORDINARY_SHARE"
-                        or snapshot_metadata["quote_currency"] != "EUR"
-                        or not {"canonical_company_adapter_facts", "raw_filing"} <= roles):
-                    raise ValueError("company adapter requires explicit security and retained workbook evidence")
-            elif snapshot_metadata["security_basis"] != "UNASSESSED" or snapshot_metadata["quote_currency"] is not None:
-                raise ValueError("unavailable adapter cannot claim admitted security or quote evidence")
         snapshot_sha256 = _snapshot_sha256(
             revision,
             payload_sha256,
@@ -764,10 +752,8 @@ def _issuer_values(source: str, identifier: str) -> dict[str, str]:
         identifier = identifier.zfill(10)
     elif source == "EDINET" and re.fullmatch(r"E\d{5}", identifier):
         pass
-    elif source == "COMPANY_ADAPTER" and identifier == "IFRS-ADIDAS-AG":
-        pass
     else:
-        raise ValueError("issuer must be a SEC CIK, EDINET code, or explicit Adidas adapter")
+        raise ValueError("issuer must be a SEC CIK or EDINET code")
     return {"source_system": source, "source_identifier": identifier}
 
 

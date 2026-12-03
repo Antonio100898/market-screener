@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import re
 import sqlite3
@@ -22,7 +21,6 @@ from .shared_companies import SharedCompanyRepository, SnapshotArtifact, StoredC
 from .sources import cover, dera, filing_shares, inline_xbrl, edinet
 from .sources.edinet_mapper import ADAPTER_KIND as EDINET_ADAPTER, rebuild_companyfacts
 from .sources.edinet import EdinetError, EdinetInputCeilingError, validate_xbrl_archive
-from .sources import ifrs_workbook
 from .storage_config import StorageSettings
 
 
@@ -127,7 +125,6 @@ class CompanyImporter:
         artifact_repository: SqlArtifactRepository,
         company_repository: SharedCompanyRepository,
         derive: Callable[[EvidenceBundle], tuple[str, dict | None]] = sync._derive_evidence,
-        *, company_adapter_declaration: str | Path | None = None,
     ):
         self.sqlite = sqlite_connection
         self.cache_dir = Path(cache_dir)
@@ -135,8 +132,6 @@ class CompanyImporter:
         self.artifacts = artifact_repository
         self.companies = company_repository
         self.derive = derive
-        self.company_adapter_declaration = (
-            Path(company_adapter_declaration) if company_adapter_declaration is not None else None)
         self._sec_ticker_mapping: tuple[dict, RetainedArtifact] | None = None
         self.loader = EvidenceLoader(
             sqlite_connection,
@@ -195,9 +190,7 @@ class CompanyImporter:
         row = self._company(ticker)
         try:
             source = _issuer_source(str(row["cik"]))
-            if source == "COMPANY_ADAPTER":
-                prepared = self._prepare_company_adapter(row)
-            elif source == "EDINET":
+            if source == "EDINET":
                 prepared = self._prepare_edinet(row)
             else:
                 prepared = self._prepare_sec(row)
@@ -315,8 +308,7 @@ class CompanyImporter:
         payload = unavailable_row(assessment, diagnostic.artifact.content_sha256,
             name=identity["name"], exchange=identity["exchange"])
         source, cik = assessment.issuer_source, assessment.issuer_identifier
-        security = (f"company-adapter:{cik}:primary-ordinary" if source == "COMPANY_ADAPTER" else
-                    f"edinet:{cik}:primary-ordinary" if source == "EDINET" else f"sec:{cik}:primary-listed-security")
+        security = f"edinet:{cik}:primary-ordinary" if source == "EDINET" else f"sec:{cik}:primary-listed-security"
         artifacts = (diagnostic, *inputs)
         stored = self._save(issuer_source=source, issuer_identifier=cik,
             security_identifier=security, ticker=assessment.ticker, exchange_code=row["exchange"],
@@ -584,103 +576,6 @@ class CompanyImporter:
             artifacts=tuple(retained),
         )
 
-    def _prepare_company_adapter(self, row: Mapping[str, str | None]) -> _PreparedCompany:
-        entity = ifrs_workbook.DEFAULT_ENTITY_ID
-        ticker = ifrs_workbook.DEFAULT_TICKER
-        if row["cik"] != entity or row["ticker"] != ticker:
-            raise RetainedInputError("company adapter must identify its configured Adidas security")
-        cached, original = self._json_file(self.cache_dir / f"companyfacts_{entity}.json",
-                                          "retained_company_adapter_facts")
-        adapter = cached.get("_adapter") or {}
-        if (cached.get("cik") != entity or adapter.get("kind") != ifrs_workbook.ADAPTER_KIND
-                or adapter.get("ticker") != ticker or adapter.get("security_basis") != "PRIMARY_ORDINARY_SHARE"
-                or adapter.get("reporting_currency") != "EUR"):
-            raise RetainedInputError("retained Adidas adapter/security metadata is invalid")
-        retained = [original]
-        declared_quote = None
-        if self.company_adapter_declaration is not None:
-            declared_quote, declaration_inputs = self._company_adapter_security()
-            retained.extend(declaration_inputs)
-        cached_quote = adapter.get("quote_currency")
-        if cached_quote is not None and cached_quote != "EUR":
-            raise RetainedInputError("retained Adidas quote currency conflicts with its configured security")
-        quote_currency = cached_quote if cached_quote is not None else declared_quote
-        if quote_currency != "EUR":
-            raise RetainedInputError("Adidas requires an explicit retained EUR quote declaration")
-        reports = adapter.get("reports")
-        if not isinstance(reports, list) or not reports:
-            raise RetainedInputError("retained Adidas report manifest is empty")
-        directory = self.cache_dir / "adapters" / entity
-        names, originals = set(), {}
-        for report in reports:
-            if not isinstance(report, dict):
-                raise RetainedInputError("invalid Adidas report manifest")
-            document, expected = report.get("document"), report.get("sha256")
-            if (not isinstance(document, str) or Path(document).name != document
-                    or not re.fullmatch(r"[A-Za-z0-9_-]*adidas[A-Za-z0-9_-]*ar\d{2}\.(?:xls|xlsx)", document)
-                    or document in names or not isinstance(expected, str)
-                    or not re.fullmatch(r"[a-f0-9]{64}", expected)):
-                raise RetainedInputError("invalid Adidas document/hash in report manifest")
-            names.add(document)
-            media = ("application/vnd.ms-excel" if document.endswith(".xls") else
-                     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-            raw, artifact = self._file_bytes(directory / document, media, "raw_filing")
-            if hashlib.sha256(raw).hexdigest() != expected:
-                raise RetainedInputError(f"Adidas retained report hash differs: {document}")
-            originals[document] = expected
-            retained.append(artifact)
-        # The existing owner scans its directory; every consumed workbook must be declared.
-        consumed = {path.name for path in directory.iterdir() if path.is_file()
-            and path.suffix.lower() in {".xls", ".xlsx"}
-            and re.search(r"adidas.*ar\d{2}", path.name, re.IGNORECASE)}
-        if consumed != names:
-            raise RetainedInputError("Adidas workbook directory differs from retained report manifest")
-        facts = ifrs_workbook.build_adidas_companyfacts(directory, entity_id=entity, ticker=ticker)
-        mapped = facts["_adapter"]
-        if ({report["document"]: report["sha256"] for report in mapped["reports"]} != originals
-                or any(hashlib.sha256((directory / name).read_bytes()).hexdigest() != digest
-                       for name, digest in originals.items())):
-            raise RetainedInputError("Adidas source workbooks changed during remapping")
-        mapped["security_basis"] = adapter["security_basis"]
-        mapped["quote_currency"] = quote_currency
-        facts, generated = self._json_bytes(_canonical_json(facts), "canonical_company_adapter_facts")
-        retained.append(generated)
-        latest = max(mapped["reports"], key=lambda report: (report["published"], report["document"]))
-        return _PreparedCompany(ticker, "COMPANY_ADAPTER", entity,
-            f"company-adapter:{entity}:primary-ordinary", row["exchange"], quote_currency,
-            adapter["security_basis"], f"adidas-ar{str(latest['fiscal_year'])[-2:]}-{latest['sha256'][:12]}",
-            adapter["security_basis"], None, EvidenceBundle(entity, ticker, facts, None, None), tuple(retained))
-
-    def _company_adapter_security(self):
-        declaration, artifact = self._json_file(self.company_adapter_declaration,
-                                               "company_adapter_security_declaration")
-        expected = dict(issuer_source="COMPANY_ADAPTER", issuer_identifier=ifrs_workbook.DEFAULT_ENTITY_ID,
-            adapter_kind=ifrs_workbook.ADAPTER_KIND, ticker=ifrs_workbook.DEFAULT_TICKER,
-            security_identifier=f"company-adapter:{ifrs_workbook.DEFAULT_ENTITY_ID}:primary-ordinary",
-            security_basis="PRIMARY_ORDINARY_SHARE", quote_currency="EUR")
-        if set(declaration) != {*expected, "sources"} or any(declaration.get(key) != value for key, value in expected.items()):
-            raise RetainedInputError("invalid explicit Adidas security declaration")
-        sources = declaration["sources"]
-        if not isinstance(sources, list) or not sources:
-            raise RetainedInputError("Adidas security declaration requires retained source documents")
-        from .source_observations import _canonical_url
-        retained = [artifact]
-        seen = set()
-        for source in sources:
-            if not isinstance(source, dict) or set(source) != {"path", "sha256", "source_url"}:
-                raise RetainedInputError("invalid Adidas security source pointer")
-            if not isinstance(source["path"], str) or not Path(source["path"]).is_absolute():
-                raise RetainedInputError("Adidas security source must be an exact retained absolute path")
-            url = _canonical_url(source["source_url"])
-            if url in seen:
-                raise RetainedInputError("duplicate Adidas security source")
-            seen.add(url)
-            raw, source_artifact = self._file_bytes(Path(source["path"]), "text/html", "company_adapter_security_source")
-            if source["sha256"] != hashlib.sha256(raw).hexdigest():
-                raise RetainedInputError("Adidas security source hash differs from declaration")
-            retained.append(source_artifact)
-        return declaration["quote_currency"], tuple(retained)
-
     def _filing_shares(self, cik: str) -> list[RetainedArtifact]:
         """The class share counts derive merges, and each filing instance they were read from."""
         path = filing_shares.retained_path(self.cache_dir, cik)
@@ -735,8 +630,6 @@ class CompanyImporter:
 
 
 def _issuer_source(identifier: str) -> str:
-    if identifier == ifrs_workbook.DEFAULT_ENTITY_ID:
-        return "COMPANY_ADAPTER"
     if re.fullmatch(r"E\d{5}", identifier):
         return "EDINET"
     if identifier.isdigit():
@@ -802,8 +695,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--cache-dir", type=Path)
     parser.add_argument("--preserve-unavailable", action="store_true",
                         help="retain explicit diagnoses for missing or unsupported inputs, without financial figures")
-    parser.add_argument("--company-adapter-declaration", type=Path,
-                        help="explicit retained Adidas security declaration and official source hashes")
     args = parser.parse_args(argv)
     if args.all_dashboard and args.tickers:
         parser.error("--all-dashboard cannot be combined with named tickers")
@@ -820,8 +711,6 @@ def main(argv: list[str] | None = None) -> int:
             ImmutableObjectStore(create_s3_client(settings), settings.s3_bucket),
             SqlArtifactRepository(engine),
             SharedCompanyRepository(engine),
-            **({"company_adapter_declaration": args.company_adapter_declaration}
-               if args.company_adapter_declaration is not None else {}),
         )
         if args.all_dashboard:
             summary = importer.import_dashboard(**({"preserve_unavailable": True} if args.preserve_unavailable else {}))

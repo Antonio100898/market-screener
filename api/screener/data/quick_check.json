@@ -1387,13 +1387,6 @@
    "reasons": [
     "regress-flagged:refresh-2026-11-23-regress-merge.log"
    ]
-  },
-  {
-   "cik": "IFRS-ADIDAS-AG",
-   "ticker": "ADS.DE",
-   "reasons": [
-    "regress-flagged:refresh-2026-11-23-regress-merge.log"
-   ]
   }
  ]
 }

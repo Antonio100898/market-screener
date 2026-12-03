@@ -18,10 +18,10 @@ from .postgres import source_check_occurrence, source_item, source_observation
 from .source_validity import SourceDeliveryRecord, current_observation_id, current_observations, load_delivery, record_check
 
 
-SourceSystem = Literal["SEC", "EDINET", "COMPANY_ADAPTER"]
+SourceSystem = Literal["SEC", "EDINET"]
 SourceItemKind = Literal["inventory", "aggregate", "filing", "resource"]
 ObservationState = Literal["present", "pending", "unavailable", "removed"]
-_SOURCE_SYSTEMS = {"SEC", "EDINET", "COMPANY_ADAPTER"}
+_SOURCE_SYSTEMS = {"SEC", "EDINET"}
 _ITEM_KINDS = {"inventory", "aggregate", "filing", "resource"}
 _STATES = {"present", "pending", "unavailable", "removed"}
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
@@ -1124,14 +1124,12 @@ def _source_item_identity(value: SourceItemIdentity) -> SourceItemIdentity:
     if not isinstance(value, SourceItemIdentity):
         raise ValueError("item must be a SourceItemIdentity")
     if value.source_system not in _SOURCE_SYSTEMS:
-        raise ValueError("source system must be SEC, EDINET, or COMPANY_ADAPTER")
+        raise ValueError("source system must be SEC or EDINET")
     if value.item_kind not in _ITEM_KINDS:
         raise ValueError("item kind must be inventory, aggregate, filing, or resource")
     issuer = _optional_text(
         "issuer source identifier", value.issuer_source_identifier
     )
-    if value.source_system == "COMPANY_ADAPTER" and issuer != "IFRS-ADIDAS-AG":
-        raise ValueError("company adapter must identify the explicit Adidas issuer")
     if issuer is not None:
         if value.source_system == "SEC" and re.fullmatch(r"[0-9]{10}", issuer) is None:
             raise ValueError("SEC issuer source identifier must be a zero-padded CIK")

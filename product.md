@@ -90,7 +90,8 @@ unless explicitly identified above as accepted owner decisions.
   is open; when Yahoo slows requests down, prices update less often and every
   price shows its time. A paid feed can replace Yahoo later. The public company page
   has no "Disclosed notes" or "Stored calculation assumptions" sections; those fields
-  stay out of the payload.
+  stay out of the payload. The Adidas workbook import is removed: shared company data
+  comes only from SEC and EDINET filings, with no company-specific code.
 
 - 2026-12-02: Owner decided the backend refreshes automatically every day:
   new filings, recompute, the full checks, then a new database release. Changes

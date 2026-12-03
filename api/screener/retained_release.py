@@ -114,8 +114,6 @@ def source_records(company: ImportedCompany, *, accession: str | None):
     publication itself. An input role without a mapping fails closed.
     """
     system, issuer = company.issuer_source, company.issuer_identifier
-    if system == "COMPANY_ADAPTER":
-        raise RetainedReleaseError(f"{company.ticker}: company adapter inputs have no retained-source mapping")
     base = dict(retrieval=RETRIEVAL, issuer=issuer, note=NOTE)
     records, by_role = [], {}
     for retained in company.artifacts:

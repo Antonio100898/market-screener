@@ -315,7 +315,7 @@ class _InstantReads:
 # depositary ratio or an ambiguous statement currency remains unsupported.
 # The form tuples also preserve pre-transition history when a filer moves between
 # foreign and domestic forms.
-ANNUAL_FORMS = ("10-K", "20-F", "40-F", "IFRS-AR", "JP-AR", "JP-AR/A")
+ANNUAL_FORMS = ("10-K", "20-F", "40-F", "JP-AR", "JP-AR/A")
 INTERIM_FORMS = ("10-Q", "6-K")
 # An IPO prospectus carries audited full years before the first 10-K (P-21). Only
 # its full-year periods and the balance sheets at those years' ends survive

@@ -41,11 +41,11 @@ PRODUCER_KINDS = frozenset({
     FINITE_INVENTORY_KIND, PARTIAL_INVENTORY_KIND,
 })
 # 0022 admits the explicit company adapter, 0023 drops display-only criteria columns,
-# 0024 records release exits and 0025 adds live market prices; none changes a table
-# ingestion reads or writes.
+# 0024 records release exits, 0025 adds live market prices and 0026 removes the company
+# adapter source; none changes a table ingestion reads or writes.
 SUPPORTED_SCHEMA_REVISIONS = frozenset({"20261004_0018", "20261004_0019", "20261004_0020", "20261009_0021",
                                         "20261013_0022", "20261123_0023", "20261202_0024",
-                                        "20261203_0025"})
+                                        "20261203_0025", "20261203_0026"})
 MAX_PLAN_BYTES = 1024 * 1024
 MAX_SCHEDULE_KEY_BYTES = 1024
 

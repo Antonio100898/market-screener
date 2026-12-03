@@ -61,8 +61,7 @@ issuer = Table(
         nullable=False,
     ),
     CheckConstraint(
-        "source_system IN ('SEC', 'EDINET', 'COMPANY_ADAPTER') "
-        "AND (source_system <> 'COMPANY_ADAPTER' OR source_identifier = 'IFRS-ADIDAS-AG')",
+        "source_system IN ('SEC', 'EDINET')",
         name="ck_issuer_source_system",
     ),
     CheckConstraint(
@@ -409,9 +408,7 @@ source_item = Table(
         nullable=False,
     ),
     CheckConstraint(
-        "source_system IN ('SEC', 'EDINET', 'COMPANY_ADAPTER') "
-        "AND (source_system <> 'COMPANY_ADAPTER' OR "
-        "(issuer_source_identifier IS NOT NULL AND issuer_source_identifier = 'IFRS-ADIDAS-AG'))",
+        "source_system IN ('SEC', 'EDINET')",
         name="ck_source_item_source_system",
     ),
     CheckConstraint(

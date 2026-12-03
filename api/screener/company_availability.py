@@ -18,7 +18,7 @@ MAX_ASSESSMENT_BYTES = 1024 * 1024
 class UnavailabilityAssessment(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
     kind: Literal["LOCAL_RETAINED_INPUT_ASSESSMENT", "CAPTURED_REMOTE_UNAVAILABLE_ASSESSMENT"]
-    issuer_source: Literal["SEC", "EDINET", "COMPANY_ADAPTER"]
+    issuer_source: Literal["SEC", "EDINET"]
     issuer_identifier: str = Field(min_length=1, max_length=100)
     ticker: str = Field(min_length=1, max_length=100)
     reason_code: Literal["LOCAL_INPUT_MISSING", "NORMALIZATION_UNSUPPORTED", "FILING_FACTS_PENDING", "REMOTE_SOURCE_UNAVAILABLE"]
@@ -66,12 +66,9 @@ class UnavailabilityAssessment(BaseModel):
     @model_validator(mode="after")
     def identity_and_basis(self):
         import re
-        pattern = {"SEC": r"[0-9]{10}", "EDINET": r"E[0-9]{5}",
-                   "COMPANY_ADAPTER": r"IFRS-ADIDAS-AG"}[self.issuer_source]
+        pattern = {"SEC": r"[0-9]{10}", "EDINET": r"E[0-9]{5}"}[self.issuer_source]
         if not re.fullmatch(pattern, self.issuer_identifier) or self.ticker != self.ticker.upper():
             raise ValueError("assessment issuer/ticker identity is invalid")
-        if self.issuer_source == "COMPANY_ADAPTER" and self.ticker != "ADS.DE":
-            raise ValueError("company adapter assessment must identify its configured ticker")
         if len(set(self.input_artifact_sha256s)) != len(self.input_artifact_sha256s):
             raise ValueError("duplicate assessment input artifact")
         if any(not re.fullmatch(r"[a-f0-9]{64}", digest) for digest in self.input_artifact_sha256s):

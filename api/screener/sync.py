@@ -50,7 +50,7 @@ from .balance import (STALE_FOR_PRICING_DAYS, oldest_end, settled_debt,
                       tangible_book_inputs, tangible_book_refusal)
 from .models import FinancialSnapshot
 from .normalize import PendingFilingFactsError, UnsupportedFilerError, build_snapshot
-from .sources import cover, dera, filing_shares, indexes, ifrs_workbook, inline_xbrl, jpx
+from .sources import cover, dera, filing_shares, indexes, inline_xbrl, jpx
 from .sources import insiders as insider_data
 from .sources import edinet
 from .sources.edinet import EdinetClient, EdinetError, directors as edinet_directors
@@ -2835,47 +2835,6 @@ def daily(conn, days: int = 7, progress=_print_progress) -> None:
         derive(conn, progress)
 
 
-def import_ifrs_workbooks(
-    conn, directory: str | Path, *, ticker: str = ifrs_workbook.DEFAULT_TICKER,
-    entity_id: str = ifrs_workbook.DEFAULT_ENTITY_ID, progress=_print_progress,
-) -> tuple[str, dict | None]:
-    """Import and derive the explicitly configured adidas primary listing."""
-    edgar = EdgarClient()
-    destination = _facts_path(edgar, entity_id)
-    progress(f"mapping adidas IFRS workbooks from {Path(directory).resolve()}")
-    facts = ifrs_workbook.write_adidas_companyfacts(
-        directory, destination, entity_id=entity_id, ticker=ticker)
-    facts["_adapter"]["security_basis"] = "PRIMARY_ORDINARY_SHARE"
-    # Persist the security declaration added above, atomically, beside the
-    # canonical facts. It is configuration provenance, not a workbook-derived
-    # financial figure.
-    temporary = destination.with_suffix(destination.suffix + ".tmp")
-    temporary.write_text(json.dumps(facts, separators=(",", ":")), encoding="utf-8")
-    temporary.replace(destination)
-    latest = max(report["published"] for report in facts["_adapter"]["reports"])
-    store.upsert_company(
-        conn, entity_id, ticker, facts.get("entityName"),
-        last_filing=latest, facts_synced=True)
-    store.set_metadata(
-        conn, entity_id, sic=None, industry="Footwear and sporting goods",
-        exchange="XETRA", filer_size=None, ticker=ticker,
-        name=facts.get("entityName"))
-    conn.execute(
-        "UPDATE company SET listed = 'external', incorporation = ? WHERE cik = ?",
-        ("DE|Germany", entity_id),
-    )
-    result = _derive_evidence(evidence.EvidenceBundle(
-        cik=entity_id, ticker=ticker, facts=facts,
-        dimensioned=None, receipt=None))
-    store.put_snapshot(conn, entity_id, *result)
-    conn.commit()
-    progress(
-        f"imported {len(facts['_adapter']['reports'])} reports and derived {ticker} "
-        f"as {result[0]}"
-    )
-    return result
-
-
 def _drop_edinet_reports(bundle: dict, documents: set[str]) -> None:
     """Remove every fact, in every namespace, that one of these reports filed."""
     for taxonomy in (bundle.get("facts") or {}).values():
@@ -3973,7 +3932,7 @@ def main(argv=None) -> int:
     ap.add_argument("command", choices=["bootstrap", "bulk", "metadata", "daily",
                                         "derive", "export", "quotes", "insiders",
                                         "cover", "inline", "dera", "filing-shares",
-                                        "ifrs-import", "edinet-import",
+                                        "edinet-import",
                                         "edinet-rebuild",
                                         "status"])
     ap.add_argument("--limit", type=int)
@@ -3984,7 +3943,6 @@ def main(argv=None) -> int:
     ap.add_argument("--all-snapshots", action="store_true",
                     help="with derive, include cached filers that cannot enter the dashboard")
     ap.add_argument("--from", dest="start", help="first quarter for dera, e.g. 2021q1")
-    ap.add_argument("--path", help="directory containing IFRS statement workbooks")
     ap.add_argument("--to", dest="end", help="last EDINET filing date (YYYY-MM-DD)")
     ap.add_argument("--edinet-code", help="one Japanese four-character security code")
     ap.add_argument("--workers", type=int,
@@ -3992,8 +3950,6 @@ def main(argv=None) -> int:
                          "once (default: what free memory carries)")
     ap.add_argument("--every", action="store_true",
                     help="with derive, also recompute snapshots already on this engine")
-    ap.add_argument("--ticker", default=ifrs_workbook.DEFAULT_TICKER)
-    ap.add_argument("--entity-id", default=ifrs_workbook.DEFAULT_ENTITY_ID)
     ap.add_argument("--cik", action="append", dest="ciks",
                     help="explicit SEC CIK; repeat for multiple issuers")
     args = ap.parse_args(argv)
@@ -4020,11 +3976,6 @@ def main(argv=None) -> int:
         dera_sync(conn, args.start)
     elif args.command == "filing-shares":
         filing_shares_sync(conn)
-    elif args.command == "ifrs-import":
-        if not args.path:
-            ap.error("ifrs-import requires --path")
-        import_ifrs_workbooks(
-            conn, args.path, ticker=args.ticker, entity_id=args.entity_id)
     elif args.command == "edinet-import":
         if not args.start:
             ap.error("edinet-import requires --from YYYY-MM-DD")

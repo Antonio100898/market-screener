@@ -208,20 +208,6 @@ class PublicationRepository:
                         source_item.c.source_system == assessment.issuer_source,
                         source_item.c.issuer_source_identifier == assessment.issuer_identifier)))
                     self._validate_sources(connection, sources, member["security_id"], member["snapshot_id"])
-                adapter = connection.scalar(select(company_snapshot_artifact.c.content_sha256).where(
-                    company_snapshot_artifact.c.snapshot_id == member["snapshot_id"],
-                    company_snapshot_artifact.c.role == "canonical_company_adapter_facts"))
-                if adapter is not None:
-                    hashes = select(company_snapshot_artifact.c.content_sha256).where(
-                        company_snapshot_artifact.c.snapshot_id == member["snapshot_id"])
-                    sources = tuple(connection.scalars(select(source_observation.c.source_observation_id)
-                        .join(source_item).join(source_item_current,
-                            source_item_current.c.source_observation_id == source_observation.c.source_observation_id)
-                        .where(source_observation.c.artifact_sha256.in_(hashes),
-                               source_item.c.source_system == "COMPANY_ADAPTER",
-                               source_item.c.issuer_source_identifier == "IFRS-ADIDAS-AG")))
-                    sources = self._bound_dependencies(connection, sources, member["security_id"], member["snapshot_id"])
-                    self._validate_sources(connection, sources, member["security_id"], member["snapshot_id"])
             return self._activate(connection, lease, key, None, memberships, ())
 
     def register_candidate(
@@ -604,16 +590,6 @@ class PublicationRepository:
         roles = {artifact["role"] for artifact in artifacts}
         covered_hashes = {row["artifact_sha256"] for row in rows}
         derived_roles = {"canonical_edinet_facts", "sec_inline_current_manifest"}
-        adapter_roles = {"canonical_company_adapter_facts", "retained_company_adapter_facts",
-                         "company_adapter_security_declaration"}
-        if roles & adapter_roles:
-            if (identity["source_system"] != "COMPANY_ADAPTER"
-                    or identity["source_identifier"] != "IFRS-ADIDAS-AG"
-                    or not {"canonical_company_adapter_facts", "raw_filing"} <= roles):
-                raise PublicationSourceMismatch("generated adapter facts require their exact issuer and retained workbooks")
-            if "company_adapter_security_declaration" in roles and "company_adapter_security_source" not in roles:
-                raise PublicationSourceMismatch("adapter security declaration requires its retained official source")
-            derived_roles |= adapter_roles
         plan_hash = None
         if "primary_input_plan" in roles:
             if primary_plan is None:

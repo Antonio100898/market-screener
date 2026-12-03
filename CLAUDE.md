@@ -54,9 +54,8 @@ web/   React SPA (Vite, no runtime deps beyond React). One fetch of dashboard.js
   a positive filing-backed underlying-shares-per-receipt ratio. A USD quote is
   converted into the statement currency with an explicit current or fiscal-date
   FX rate; missing FX withholds price arithmetic rather than guessing.
-- **External IFRS imports are explicit adapters.** A company-specific non-SEC
-  import must retain reporting currency, source document and exact source row,
-  declare the configured primary security, and emit the same canonical contract.
+- **Shared company data comes only from SEC and EDINET filings.** No
+  company-specific import or hand-maintained source (owner decision 2026-12-03).
 
 ## Proving a change
 
