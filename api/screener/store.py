@@ -17,7 +17,7 @@ from .sources import cover, insiders
 
 # Bump when normalisation changes meaning; snapshots below this are recomputed
 # from stored raw facts, with no refetching.
-ENGINE_VERSION = 202  # trailing flows: a scale-corrected year is not rolled with its quarters
+ENGINE_VERSION = 203  # receipt ratios read "representing the right to receive" (AMRN); partnership units are not receipts (IEP)
 
 DEFAULT_DB = Path.home() / ".cache" / "graham-screener" / "screener.db"
 _WRITE_ATTEMPTS = 5   # a recompute must not fail because the site was being read

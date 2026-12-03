@@ -78,3 +78,45 @@ def test_assumed_view_ships_the_engine_201_fields(monkeypatch):
     row = assumed_view.assumed_row(None, {"ticker": "ABT", "cik": "0000001800", "price": 10.0, "annual_ratios": {}},
                                    client=SimpleNamespace(cache_dir=None))
     assert {key: row[key] for key in ttm} == ttm and set(row) <= sync.SHIPPED_FIELDS | {"assumed_zero"}
+
+
+def test_unchanged_company_reuses_its_derivation_until_its_evidence_changes(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    calls = []
+    loader = SimpleNamespace(load=lambda cik, ticker: None, identity=lambda cik, ticker: (ticker, None))
+    monkeypatch.setattr(assumed_view.evidence, "EvidenceLoader", lambda conn, client: loader)
+    monkeypatch.setattr(assumed_view.sync, "_derive_evidence",
+                        lambda bundle, assume_absent_zero: calls.append(1) or ("ok", {"debt": len(calls)}))
+    facts = tmp_path / "companyfacts_0000001800.json"
+    facts.write_text("{}")
+    client = SimpleNamespace(cache_dir=tmp_path)
+    derive = lambda sha="a" * 64, base=BASE: assumed_view._derive_assumed(None, base, client, sha)
+
+    assert derive() == ("ok", {"debt": 1})
+    assert derive("a" * 64, {**BASE, "price": 11}) == ("ok", {"debt": 1})  # a new price
+    assert len(calls) == 1
+    assert derive("b" * 64) == ("ok", {"debt": 2})          # another strict snapshot
+    facts.write_text('{"facts": "amended"}')
+    assert derive("b" * 64) == ("ok", {"debt": 3})          # a changed retained file
+    monkeypatch.setattr(assumed_view.store, "ENGINE_VERSION", assumed_view.store.ENGINE_VERSION + 1)
+    assert derive("b" * 64) == ("ok", {"debt": 4})          # another engine
+    assert assumed_view._derive_assumed(None, BASE, client, None) == ("ok", {"debt": 5})  # no snapshot named: never reused
+    assert derive("b" * 64) == ("ok", {"debt": 4})
+
+
+def test_a_year_without_any_report_shows_no_assumed_zeros(monkeypatch):
+    from types import SimpleNamespace
+    derived = {"annual_ratios": {"2023": {"revenue": None}, "2024": {"revenue": None}, "2025": {"revenue": None}}}
+    monkeypatch.setattr(assumed_view.evidence, "EvidenceLoader", lambda conn, client: SimpleNamespace(load=lambda cik, ticker: None))
+    monkeypatch.setattr(assumed_view.sync, "_derive_evidence", lambda bundle, assume_absent_zero: ("ok", json.loads(json.dumps(derived))))
+    monkeypatch.setattr(assumed_view.store, "price_history", lambda conn, cik: [])
+    monkeypatch.setattr(assumed_view.store, "fx_history", lambda conn, base, counter: None)
+    base = {"ticker": "NEW", "cik": "0000000001", "price": 10.0, "annual_ratios": {"2025": {"revenue": None}},
+            "annual_net_income": {"2024": 3.0}}
+    row = assumed_view.assumed_row(None, base, client=SimpleNamespace(cache_dir=None))
+    # 2023 has no filed figure at all: no cell, so the table shows "-" rather than $0*
+    assert sorted(row["annual_ratios"]) == ["2024", "2025"]
+    assert sorted(row["assumed_zero"]["ratios"]) == ["2024", "2025"]
+    listing = assumed_view.assumed_row(None, {**base, "annual_ratios": {}, "annual_net_income": {}},
+                                       client=SimpleNamespace(cache_dir=None))
+    assert listing["annual_ratios"] == {} and listing["assumed_zero"]["ratios"] == {}

@@ -16,13 +16,14 @@ from sqlalchemy import and_, case, func, literal, or_, select, text
 from sqlalchemy.engine import Engine
 
 from .company_projection import PROJECTION_REVISION
-from .company_query_schema import release_company_projection as p
+# Release rows with live market fields laid over them (P-22); identical to the release when no quote is live.
+from .company_query_schema import company_projection_live as p, live_market_state
 from .postgres import (active_data_release, company_snapshot, data_release, release_company,
                        release_company_lineage, source_validity_generation, exact_figure_bundle,
                        figure_activation_transition, figure_dependency, figure_observation,
                        release_company_source, source_observation, source_check_occurrence,
                        release_candidate, release_company_exit, publication_candidate, source_item)
-from .refresh import last_refresh
+from .refresh import filings_checked, last_refresh
 from .source_validity import SourceValidityRepository
 from .figure_history import (FigureHistoryRepository, FigureHistoryConflict, Period,
     history_name_digest, history_selection_record, history_observation_record, public_history_record)
@@ -392,6 +393,7 @@ class CompanyQueryRepository:
                 payload["assumption_mode"] = {"requested": True, "status": "UNAVAILABLE", "applied": [], "details": [],
                                               "note": "This release has no assumed-zero view for this company; strict filing values are shown."}
             return {"release": release, "security_id": row["security_id"], "row": payload,
+                    "freshness": freshness(payload, filings_checked(connection)),
                     "input_bundle_sha256": row["input_bundle_sha256"],
                     "source_validity": self._assessment(connection, release["release_id"], [row["security_id"]], generation)}
 
@@ -468,7 +470,33 @@ class CompanyQueryRepository:
                     "source_validity_scope": "CAPTURED_DEPENDENCIES_ONLY", "newest_filings_assessed": False,
                     "numeric_invalidation_assessed": False, "official_financial_readiness": "NOT_ASSESSED",
                     "note": "Captured dependency assessment does not establish newest filings, financial currentness, or numerical invalidation.",
-                    "last_refresh": last_refresh(connection)}
+                    "last_refresh": last_refresh(connection), "filings_checked": filings_checked(connection),
+                    "live_prices": self._live_prices(connection, active)}
+
+    @staticmethod
+    def _live_prices(connection, active):
+        """P-22: whether minute prices are laid over the active release, and their generation."""
+        state = connection.execute(select(live_market_state)).mappings().one_or_none()
+        if state is None:
+            return None
+        current = state["release_id"] == active
+        return {"status": state["status"] if current else "NOT_STARTED", "generation": state["generation"],
+                "updated_at": state["updated_at"] if current else None, "interval_seconds": state["interval_seconds"],
+                "priced": state["priced"] if current else 0, "excluded": state["excluded"] if current else 0,
+                "note": state["note"] if current else None}
+
+    def rows(self, *, release_id: int, security_ids):
+        """Current rows of some release members, live market fields included: a screen showing a
+        page refreshes its prices with this, without re-running its query."""
+        ids = tuple(security_ids)
+        if not ids or len(ids) > 500 or any(type(value) is not int or not 0 < value <= 2**63 - 1 for value in ids):
+            raise InvalidQuery("rows requires 1 to 500 positive security IDs")
+        with self._read_snapshot() as connection:
+            release = self._release(connection, release_id)
+            found = connection.execute(select(p.c.security_id, p.c.enriched_payload).where(
+                p.c.release_id == release["release_id"], p.c.security_id.in_(ids))).mappings().all()
+            return {"release": release, "live_prices": self._live_prices(connection, release["release_id"]),
+                    "rows": [{**row["enriched_payload"], "security_id": row["security_id"]} for row in found]}
 
     @staticmethod
     def _history_release(connection, release_id, security_id):
@@ -849,6 +877,19 @@ class CompanyQueryRepository:
                 affected_figures_assessed=False, financial_readiness="NOT_ASSESSED", cause=dict(status="UNKNOWN"),
                 rows=rows[:limit], next_cursor=self._history_page_token(operation="source-events", security=security_id,
                     pin=release["release_id"], fingerprint=fingerprint, limit=limit, position=next_position, fence=latest) if next_position is not None else None)
+
+
+def freshness(row: dict, checked: dict | None) -> dict:
+    """How current a company's figures are: the newest filing they use, the date through which
+    its source was searched for newer filings, and any newer filing still awaiting its data."""
+    sources = [value for value in (row.get("sources") or {}).values() if isinstance(value, dict) and value.get("filed")]
+    newest = max(sources, key=lambda value: (value["filed"], value.get("accn") or ""), default=None)
+    system = "EDINET" if str(row.get("cik") or "").startswith("E") else "SEC"
+    return {"source": system,
+            "newest_filing_used": None if newest is None else {key: newest.get(key) for key in ("form", "accn", "filed", "end")},
+            "filings_checked_through": ((checked or {}).get("through") or {}).get(system),
+            "checked_at": (checked or {}).get("checked_at"),
+            "newer_filing_pending": row.get("data_pending")}
 
 
 def _changes(old, new, path=""):

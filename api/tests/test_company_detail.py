@@ -13,7 +13,7 @@ def fresh_quarterly_cache(monkeypatch):
 
 
 def test_overlay_keeps_strict_multiples_and_ships_no_assumption_report(tmp_path, monkeypatch):
-    base = {"ticker": "TEST", "cik": "0000000001", "annual_ratios": {},
+    base = {"ticker": "TEST", "cik": "0000000001", "annual_ratios": {"2024": {"revenue": 5.0}, "2025": {"revenue": 7.0}},
             "pe": None, "ptbv": 1.5}
     derived = {"cik": "0000000001", "ticker": "TEST",
                "annual_ratios": {2024: {"revenue": 5.0, "debt_to_equity": 0.5},
@@ -140,7 +140,8 @@ def test_route_response_equals_the_previous_inline_overlay(monkeypatch):
     from datetime import date
     from screener import sync
     base = {"ticker": "TEST", "cik": "0000000001", "price": 20.0, "quote_currency": "USD", "currency": "JPY",
-            "reporting_currency": "JPY", "pe": 9.0, "ptbv": None, "annual_ratios": {"2025": {"revenue": 3.0e9}}}
+            "reporting_currency": "JPY", "pe": 9.0, "ptbv": None, "annual_ratios": {"2025": {"revenue": 3.0e9}},
+            "annual_revenue": {"2024": 2.0e9, "2025": 3.0e9}}
     derived = {"cik": "0000000001", "ticker": "TEST", "currency": "JPY", "reporting_currency": "JPY",
                "annual_ratios": {"2024": {"common_equity": 50.0e9}, "2025": {"revenue": 3.0e9, "common_equity": 60.0e9}},
                "ttm_eps": 300.0, "tbvps": 2000.0, "assumptions": ["debt", "goodwill"], "long_term_debt": 0.0,

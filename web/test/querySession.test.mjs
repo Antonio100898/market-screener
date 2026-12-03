@@ -253,3 +253,28 @@ test("a refresh failure reported on the same release updates the notice without 
   assert.ok(api.paths.slice(reads).every((path) => path === "capabilities" || path === "data-status"), "the list is not re-read");
   session.cancel();
 });
+
+test("new minute prices update the shown rows in place without re-running the query (P-22)", async () => {
+  const api = fixture(); let state, live = { generation: 3, status: "LIVE" }, failRows = false;
+  const read = async (path, signal) => {
+    if (path === "data-status") return { ...(await api.read(path, signal)), live_prices: live };
+    if (path.startsWith("companies/rows?")) {
+      if (failRows) throw new QueryError("temporarily unavailable");
+      assert.match(path, /release=1&ids=1,2$/);
+      return { release: release(1), rows: [{ ...row(1), price: 11 }, { ...row(2), ticker: "OTHER", price: 99 }] };
+    }
+    return api.read(path, signal);
+  };
+  const session = createQuerySession((next) => { state = next; }, read);
+  await session.start(initialQueryView()); await session.more();
+  assert.equal(state.live, 3);
+  const before = api.paths.filter((path) => path.startsWith("companies?")).length;
+  await session.check();                       // same generation: nothing to read
+  live = { generation: 4, status: "LIVE" }; await session.check();
+  assert.equal(state.live, 4);
+  assert.deepEqual(state.rows.map((r) => [r.security_id, r.price]), [[1, 11], [2, undefined]], "a row whose ticker changed keeps its old content");
+  assert.equal(api.paths.filter((path) => path.startsWith("companies?")).length, before, "the query is not re-run");
+  failRows = true; live = { generation: 5, status: "LIVE" }; await session.check();
+  assert.equal(state.phase, "ready"); assert.equal(state.live, 4, "a failed price read keeps the shown prices and retries next time");
+  session.cancel();
+});

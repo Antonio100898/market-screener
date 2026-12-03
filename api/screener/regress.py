@@ -111,6 +111,17 @@ def _merged_row(shipped: dict, fresh: dict) -> dict:
     return {**fresh, **{key: shipped[key] for key in EXPORT_OWNED if key in shipped}}
 
 
+def _as_stored(conn, cik: str, status: str | None, fresh: dict) -> dict:
+    """The row derive stores: while SEC facts are pending and nothing can be
+    recomputed, `store.put_snapshot` keeps the stored figures under the pending note."""
+    if status != "pending_facts" or fresh.get("cik"):
+        return fresh
+    stored = conn.execute("SELECT status, data FROM snapshot WHERE cik = ?", (cik,)).fetchone()
+    if stored and stored["status"] == "ok" and stored["data"]:
+        return json.loads(stored["data"])
+    return fresh
+
+
 def compare(sample: int | None, tickers: set[str] | None, field: str | None,
             progress=print, baseline: Path | None = None,
             workers: int | None = None) -> tuple[dict, int]:
@@ -178,6 +189,7 @@ def compare(sample: int | None, tickers: set[str] | None, field: str | None,
                     continue
                 if not fresh:
                     continue
+                fresh = _as_stored(conn, cik, status, fresh)
                 row = shipped.row(position)
                 # `derive` is only half the pipeline. Export merges stored metadata into
                 # the row and enriches it; retain fields that derive does not own.
@@ -219,7 +231,7 @@ def row_changes(before: dict, after: dict, field: str | None = None):
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser(description=__doc__, fromfile_prefix_chars="@")
     ap.add_argument("--sample", type=int, default=600)
     ap.add_argument("--all", action="store_true", help="every company, not a sample")
     ap.add_argument("--field", help="only fields starting with this prefix")

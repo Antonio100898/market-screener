@@ -41,7 +41,8 @@ test("public server HTML escapes source text, retains missing evidence and retur
   assert.ok(html.includes("&lt;script&gt;private()&lt;/script&gt;"));
   assert.ok(html.includes("&lt;script&gt;source()&lt;/script&gt;"));
   assert.ok(!html.includes("<script>private()"));
-  assert.ok(html.includes("Source unavailable"));
+  assert.ok(!html.includes("Disclosed notes") && !html.includes("Stored calculation assumptions"),
+    "the page shows no notes or assumptions sections (owner decision 2026-12-03)");
   assert.ok(html.includes("0001806777-24-000020-index.htm"));
   mode = "estimate";
   const estimated = renderToStaticMarkup(createElement(CompanyPage, (await getServerSideProps(context)).props));

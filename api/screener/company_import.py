@@ -34,6 +34,10 @@ class RetainedInputError(CompanyImportError):
     pass
 
 
+class UnlistedTickerError(RetainedInputError):
+    """SEC's current ticker list does not map the issuer to this ticker (P-20)."""
+
+
 class RetainedInputMissing(RetainedInputError):
     def __init__(self, path):
         super().__init__(f"missing retained input: {path}")
@@ -770,7 +774,7 @@ def _verify_sec_ticker_mapping(mapping: Mapping, cik: str, ticker: str) -> None:
             continue
         if mapped_cik == cik and row.get("ticker") == ticker:
             return
-    raise RetainedInputError(
+    raise UnlistedTickerError(
         f"{ticker}: retained SEC ticker mapping does not map {cik} to {ticker}"
     )
 

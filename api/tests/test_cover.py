@@ -346,3 +346,11 @@ def test_azn_placeholder_does_not_pair_with_the_next_debt_symbol():
 ])
 def test_plain_depositary_shares_are_preferred_interests_not_common_equity(title, expected):
     assert cover.is_common_equity_security(title) is expected
+
+
+def test_partnership_depositary_units_are_the_partnership_units_not_receipts():
+    title = "Depositary Units of Icahn Enterprises L.P. Representing Limited Partner Interests"
+    assert cover.is_common_equity_security(title)
+    assert not cover.is_depositary_security(title)
+    assert cover.depositary_ratio(title) is None
+    assert cover.is_depositary_security("American Depositary Shares, each representing 10 units")

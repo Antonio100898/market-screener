@@ -120,7 +120,8 @@ _SHARE = (
     r"shares?(?:\s+of\s+(?:common|ordinary)\s+stock)?|"
     r"(?:common|ordinary)\s+stock)"
 )
-_REPRESENT = r"represent(?:s|ed|ing)?"
+# "each ADS representing the right to receive twenty (20) Ordinary Shares" (AMRN)
+_REPRESENT = r"represent(?:s|ed|ing)?(?:\s+the\s+right\s+to\s+receive)?"
 _OF_ONE = r"(?:of\s+(?:one|an?)\s+|a\s+)?"
 _DIRECT_RELATIONS = (
     re.compile(
@@ -136,7 +137,8 @@ _DIRECT_RELATIONS = (
         re.I,
     ),
     re.compile(
-        rf"\b(?:each|one|an?)\s+{_RECEIPT}\s+{_REPRESENT}\s+"
+        # a filing's layout can fuse the words: "each ADSrepresenting" (AMRN)
+        rf"\b(?:each|one|an?)\s+{_RECEIPT}\s*{_REPRESENT}\s+"
         rf"(?P<shares>{_NUMBER})\s+(?:of\s+)?{_OF_ONE}{_SHARE}",
         re.I,
     ),
@@ -163,6 +165,12 @@ _COMPOUND_RELATION = re.compile(
 )
 _DEPOSITARY_SECURITY = re.compile(
     r"\b(?:american\s+)?deposit(?:ary|ory)\b|\b(?:ADS|ADR)s?\b", re.I,
+)
+# A partnership's "Depositary Units ... Representing Limited Partner Interests"
+# (IEP) are its own equity units: the filing counts units outstanding and reports
+# per-unit figures, so there is no underlying share to convert to.
+_PARTNERSHIP_DEPOSITARY_UNIT = re.compile(
+    r"\bdeposit(?:ary|ory)\s+units?\b.*\blimited\s+partner", re.I,
 )
 # A US registrant's plain "Depositary Shares" are fractional interests in its
 # preferred stock (CMS, JPM PR D, BAC PrE). A depositary class of common equity
@@ -496,7 +504,7 @@ def _number(text: str) -> Fraction | None:
 
 def depositary_ratio(title: str) -> Decimal | None:
     """One unique direct underlying-share relation from filing text."""
-    if not _DEPOSITARY_SECURITY.search(title or ""):
+    if not is_depositary_security(title):
         return None
     if _COMPOUND_RELATION.search(title):
         return None
@@ -526,7 +534,8 @@ def is_depositary_security(title: str) -> bool:
     without its underlying-shares-per-receipt ratio, prices and statement figures
     cannot safely be put on one basis.
     """
-    return bool(_DEPOSITARY_SECURITY.search(title or ""))
+    title = title or ""
+    return bool(_DEPOSITARY_SECURITY.search(title)) and not _PARTNERSHIP_DEPOSITARY_UNIT.search(title)
 
 
 def is_common_equity_security(title: str) -> bool:

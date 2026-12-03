@@ -2804,7 +2804,7 @@ def summarize(checked, quiet: bool = False) -> dict:
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser(description=__doc__, fromfile_prefix_chars="@")
     ap.add_argument("--ticker", help="comma-separated, instead of the standard spread")
     ap.add_argument("--all", action="store_true",
                     help="audit every company in the selected UI payload")

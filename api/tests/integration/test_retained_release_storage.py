@@ -13,7 +13,7 @@ from screener.object_store import ImmutableObjectStore, create_s3_client
 from screener.postgres import (publication_candidate, release_company, release_company_lineage,
                                release_company_source, source_item, source_observation)
 from screener.publication import PublicationRepository, PublicationRequired
-from screener.retained_release import RETRIEVAL, RetainedReleaseStep, display_inputs
+from screener.retained_release import RETRIEVAL, RetainedReleaseStep, carried_sources, display_inputs
 from screener.shared_companies import SharedCompanyRepository, SnapshotArtifact
 from screener.source_observations import SourceObservationRepository
 from screener.storage_config import StorageSettings
@@ -147,6 +147,23 @@ def test_retained_changes_publish_through_candidates_with_lineage_and_history(st
     again = step.stage(lease, ["ABT", "1234.T"], parent_release_id=release.release_id, progress=lambda _: None)
     assert again.candidates == [] and sorted(again.unchanged) == ["1234.T", "ABT"]
 
+    # Unchanged members carried into later releases keep the sources their snapshot was published with.
+    parent = release
+    for key in ("carried-1", "carried-2"):
+        with engine.connect() as connection:
+            carried = carried_sources(connection, parent.release_id)
+        dashboard["rows"] = [_row("ABT", "0000001800", 11), _row("1234.T", "E00001", 21)]   # a new day's prices
+        inputs = display_inputs(engine, objects, importer.artifacts, memberships=list(memberships.values()),
+            dashboard=dashboard, provider="test export", unavailable_reason="not built here",
+            candidate_sources={}, parent_sources=carried)
+        prepared = DisplayReleasePreparer(engine, objects).prepare(inputs, capture_mode="regression_import", limitations=["fixture"])
+        parent = publications.publish_display(lease, request_key=key, expected_parent_release_id=parent.release_id,
+                                              prepared=prepared, object_store=objects)
+        with engine.connect() as connection:
+            assert set(connection.scalars(select(release_company_lineage.c.assessment).where(
+                release_company_lineage.c.release_id == parent.release_id))) == {"COMPLETE"}
+            assert carried_sources(connection, parent.release_id) == carried
+
 
 def test_release_serves_assumed_detail_and_says_when_it_shows_strict(storage, monkeypatch):
     from fastapi.testclient import TestClient
@@ -242,3 +259,29 @@ def test_company_leaving_the_export_leaves_the_release_with_its_reason_and_histo
     history = CompanyQueryRepository(engine, cursor_secret=b"retained-release-test-cursor-secret-123").revisions(security_id=leaving)
     assert [r["release_id"] for r in history["revisions"]] == [first.release_id]
     assert [(e["release_id"], e["reason"]) for e in history["exits"]] == [(release.release_id, reason)]
+
+
+def test_member_sec_no_longer_lists_leaves_the_release_with_the_p20_reason(storage):
+    from screener.company_import import UnlistedTickerError
+    from screener.retained_release import exit_reasons
+    engine, _ = storage
+    objects = _objects()
+    importer = FakeImporter(engine, objects)
+    importer.retain("ABT", [("official_api_facts", b'{"facts": 4}', None)])
+    importer.payloads = {"ABT": {"ticker": "ABT", "cik": "0000001800"}}
+    importer.companies.store_and_select(**importer.values("ABT", 199))
+    lease = _claim(engine)
+    publications = PublicationRepository(engine)
+    first = publications.bootstrap(lease, request_key="initial")
+
+    def unlisted(ticker, lease, **_):
+        raise UnlistedTickerError(f"{ticker}: retained SEC ticker mapping does not map 0000001800 to {ticker}")
+    importer.stage_ticker = unlisted
+    step = RetainedReleaseStep(engine, importer, publications, SourceObservationRepository(engine), importer.companies)
+    staged = step.stage(lease, ["ABT"], parent_release_id=first.release_id, progress=lambda _: None)
+    assert staged.unlisted == ["ABT"] and "ABT" in staged.failed
+
+    exits = exit_reasons(None, engine, first.release_id, [], unlisted=staged.unlisted)
+    assert list(exits.values()) == [
+        "ABT left the release: SEC's current ticker list no longer maps the issuer to this ticker (P-20)."]
+    assert exit_reasons(None, engine, first.release_id, [], unlisted=["NOT-A-MEMBER"]) == {}

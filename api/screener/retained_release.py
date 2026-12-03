@@ -28,7 +28,7 @@ from sqlalchemy import func, select
 from . import assumed_view, store
 from .artifacts import SqlArtifactRepository, store_evidence
 from .company_availability import ARTIFACT_ROLE, read_snapshot_info
-from .company_import import CompanyImporter, ImportedCompany, _read_only_sqlite
+from .company_import import CompanyImporter, ImportedCompany, UnlistedTickerError, _read_only_sqlite
 from .display_publication import (CAPTURE_FIELDS, IO_THREADS, DisplayCompanyInput, DisplayReleasePreparer, batches,
                                   canonical_bytes, capture_fields, registered_artifacts)
 from .durable_jobs import DurableJobRepository, JobIdentityConflict, LeaseToken
@@ -181,6 +181,7 @@ class StageResult:
     candidates: list[StagedCandidate] = field(default_factory=list)
     unchanged: list[str] = field(default_factory=list)
     failed: dict[str, str] = field(default_factory=dict)
+    unlisted: list[str] = field(default_factory=list)   # failed because SEC no longer lists the ticker (P-20)
 
 
 class RetainedReleaseStep:
@@ -258,6 +259,8 @@ class RetainedReleaseStep:
                     candidate.candidate_id, cause, tuple(candidate.source_observation_ids)))
             except Exception as error:  # one company's evidence never blocks the others
                 result.failed[ticker] = f"{type(error).__name__}: {error}"
+                if isinstance(error, UnlistedTickerError):
+                    result.unlisted.append(ticker)
             if index % 50 == 0:
                 progress(f"staged {index}: {len(result.candidates)} candidates, {len(result.failed)} failed")
         return result
@@ -316,9 +319,10 @@ def display_inputs(engine, objects, artifacts, *, memberships, dashboard: Mappin
         ticker = tickers.get(member["snapshot_id"])
         payload = diagnoses.get(member["snapshot_id"])
         sources = tuple(candidate_sources.get(member["security_id"], ()))
+        if not sources and (payload is not None or member["security_id"] not in candidate_sources):
+            # an unchanged member, or an unchanged diagnosis, keeps the lineage its release recorded
+            sources = tuple(parent_sources.get(member["security_id"], ()))
         if payload is not None:
-            if not sources:  # an unchanged diagnosis keeps the lineage its release recorded
-                sources = tuple(parent_sources.get(member["security_id"], ()))
             order = rows.get(ticker, (len(rows),))[0]
             companies.append((order, member, payload, [payload["data_availability"]["evidence_sha256"]], sources))
         elif ticker not in rows:
@@ -344,17 +348,43 @@ def display_inputs(engine, objects, artifacts, *, memberships, dashboard: Mappin
     return result
 
 
-def exit_reasons(sqlite_connection: sqlite3.Connection, engine, release_id: int, tickers) -> dict[int, str]:
-    """Why each released ticker is no longer in the export, by its security."""
-    if not tickers:
+def carried_sources(connection, release_id: int) -> dict[int, list[int]]:
+    """Each member's source dependencies, from the newest release that recorded them for the
+    member's current snapshot: the same snapshot rests on the same retained evidence."""
+    member = release_company.alias("member")
+    rows = connection.execute(
+        select(release_company.c.security_id, release_company.c.release_id, release_company_source.c.source_observation_id)
+        .join(release_company_source, (release_company_source.c.release_id == release_company.c.release_id)
+              & (release_company_source.c.security_id == release_company.c.security_id))
+        .join(member, (member.c.security_id == release_company.c.security_id)
+              & (member.c.snapshot_id == release_company.c.snapshot_id))
+        .where(member.c.release_id == release_id, release_company.c.release_id <= release_id))
+    newest, result = {}, {}
+    for security, release, source in rows:
+        if release > newest.get(security, 0):
+            newest[security], result[security] = release, []
+        if release == newest[security]:
+            result[security].append(source)
+    return result
+
+
+def exit_reasons(sqlite_connection: sqlite3.Connection, engine, release_id: int, tickers,
+                 unlisted=()) -> dict[int, str]:
+    """Why each released ticker leaves: it left the export, or SEC no longer lists it (P-20); by its security."""
+    tickers, unlisted = set(tickers), set(unlisted)
+    if not tickers | unlisted:
         return {}
     with engine.connect() as connection:
         members = connection.execute(select(company_snapshot.c.ticker, company_snapshot.c.security_id, issuer.c.source_identifier).join(
             release_company, release_company.c.snapshot_id == company_snapshot.c.snapshot_id).join(
             priced_security, priced_security.c.security_id == company_snapshot.c.security_id).join(issuer).where(
-            release_company.c.release_id == release_id, company_snapshot.c.ticker.in_(list(tickers)))).all()
+            release_company.c.release_id == release_id, company_snapshot.c.ticker.in_(sorted(tickers | unlisted)))).all()
     result = {}
     for ticker, security, cik in members:
+        if ticker in unlisted:
+            result[security] = (f"{ticker} left the release: SEC's current ticker list no longer maps "
+                                f"the issuer to this ticker (P-20).")
+            continue
         company = sqlite_connection.execute("SELECT c.ticker, s.status FROM company c LEFT JOIN snapshot s USING (cik) "
                                             "WHERE c.cik = ?", (cik,)).fetchone()
         if company is None:
@@ -463,18 +493,15 @@ def main(argv=None) -> int:
         memberships = {row.security_id: dict(security_id=row.security_id, snapshot_id=row.snapshot_id)
                        for row in connection.execute(select(release_company.c.security_id, release_company.c.snapshot_id)
                                                      .where(release_company.c.release_id == parent.release_id))}
-        parent_sources = {}
-        for row in connection.execute(select(release_company_source.c.security_id, release_company_source.c.source_observation_id)
-                                      .where(release_company_source.c.release_id == parent.release_id)):
-            parent_sources.setdefault(row.security_id, []).append(row.source_observation_id)
+        parent_sources = carried_sources(connection, parent.release_id)
     reusable, load_assumed = parent_views(engine, parent.release_id, exclude={c.security_id for c in staged.candidates})
     for candidate in staged.candidates:
         memberships[candidate.security_id] = dict(security_id=candidate.security_id, snapshot_id=candidate.snapshot_id)
-    # A member whose ticker left the export leaves the release, unless its security was just staged
+    # A member whose ticker left the export, or that SEC no longer lists, leaves the release, unless its security was just staged
     # under another ticker; earlier releases keep its rows and the reason is recorded.
     staged_securities = {candidate.security_id for candidate in staged.candidates}
     exits = {security: reason for security, reason in exit_reasons(sqlite_connection, engine, parent.release_id,
-             changes.no_longer_eligible).items() if security not in staged_securities}
+             changes.no_longer_eligible, unlisted=staged.unlisted).items() if security not in staged_securities}
     for security in exits:
         del memberships[security]
     log(f"leaving the release: {len(exits)}")

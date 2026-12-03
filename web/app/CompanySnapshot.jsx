@@ -40,12 +40,6 @@ export default function CompanySnapshot({ result }) {
     <p>P/E: {figureText(row.pe)}{ttmEstimate(row) && <> (estimate: earnings are {ttmEstimate(row).replace(/^estimate:\s*/, "")})</>}.
       P/TBV: {figureText(row.ptbv)}. These use the strict stored evidence; no zero assumption is applied here.</p>
     <p>Calculated debt: {figureText(row.debt)}. The reported debt components and their sources are shown above.</p>
-    {(row.context_notes || []).length > 0 && <section><h2>Disclosed notes</h2><ul>
-      {row.context_notes.map((note, index) => <li key={index}>{note.text ?? note}</li>)}
-    </ul></section>}
-    {(row.assumptions || []).length > 0 && <section><h2>Stored calculation assumptions</h2><ul>
-      {row.assumptions.map((note, index) => <li key={index}>{note}</li>)}
-    </ul></section>}
     <FigureHistory context={{ security_id: result.security_id, release_id: release.release_id }} servedView="STRICT" />
     <footer><a href="/guides/read-a-figure-source">How to read a figure's source</a><br />
       <a href="/dashboard">Open the research dashboard</a></footer>

@@ -47,10 +47,7 @@ function validCompanyRow(row) {
   return isRecord(row) && typeof row.ticker === "string" && row.ticker.length > 0
     && ["name", "cik", "reporting_currency", "currency"].every((key) => optionalText(row[key]))
     && (row.asset_quality == null || isRecord(row.asset_quality))
-    && (row.sources == null || (isRecord(row.sources) && Object.values(row.sources).every(validSource)))
-    && (row.context_notes == null || (Array.isArray(row.context_notes) && row.context_notes.every((note) =>
-      typeof note === "string" || (isRecord(note) && typeof note.text === "string"))))
-    && (row.assumptions == null || (Array.isArray(row.assumptions) && row.assumptions.every((note) => typeof note === "string")));
+    && (row.sources == null || (isRecord(row.sources) && Object.values(row.sources).every(validSource)));
 }
 
 function checkRelease(release) {

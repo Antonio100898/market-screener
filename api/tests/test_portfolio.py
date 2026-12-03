@@ -261,7 +261,7 @@ def test_portfolio_api_records_and_removes_a_trade(tmp_path, monkeypatch):
         "engine_version": 106,
         "rows": [row()],
     }
-    monkeypatch.setattr(api, "_portfolio_rows", lambda: (
+    monkeypatch.setattr(api, "_portfolio_rows", lambda ciks=(): (
         dashboard, {"0000000001": dashboard["rows"][0]}
     ))
     client = TestClient(api.app)
@@ -309,7 +309,7 @@ def test_portfolio_api_manages_manual_assets_and_liquid_cash(tmp_path, monkeypat
     monkeypatch.setattr(api.store, "connect", lambda: original_connect(database))
     dashboard = {"generated": "2026-08-28T12:00:00+00:00", "engine_version": 106,
                  "rows": [row()]}
-    monkeypatch.setattr(api, "_portfolio_rows", lambda: (
+    monkeypatch.setattr(api, "_portfolio_rows", lambda ciks=(): (
         dashboard, {"0000000001": dashboard["rows"][0]}))
     client = TestClient(api.app)
     selected = client.get("/portfolio").json()["portfolio"]
@@ -375,7 +375,7 @@ def test_portfolio_api_discovers_and_live_prices_crypto(tmp_path, monkeypatch):
     provider = FakeCrypto()
     monkeypatch.setattr(api.store, "connect", lambda: original_connect(database))
     monkeypatch.setattr(api, "_crypto", provider)
-    monkeypatch.setattr(api, "_portfolio_rows", lambda: ({"rows": []}, {}))
+    monkeypatch.setattr(api, "_portfolio_rows", lambda ciks=(): ({"rows": []}, {}))
     client = TestClient(api.app)
     selected = client.get("/portfolio").json()["portfolio"]
     client.put(f"/portfolio/{selected['id']}/cash", json={"amount": 0})
@@ -459,7 +459,7 @@ def test_trade_currency_must_match_the_security_quote(tmp_path, monkeypatch):
     tokyo = {**row(), "currency": "JPY", "reporting_currency": "JPY", "quote_currency": "JPY"}
     dashboard = {"generated": "2026-08-28T12:00:00+00:00", "engine_version": 106,
                  "rows": [tokyo]}
-    monkeypatch.setattr(api, "_portfolio_rows", lambda: (
+    monkeypatch.setattr(api, "_portfolio_rows", lambda ciks=(): (
         dashboard, {"0000000001": tokyo}))
     client = TestClient(api.app)
     selected = client.get("/portfolio").json()["portfolio"]

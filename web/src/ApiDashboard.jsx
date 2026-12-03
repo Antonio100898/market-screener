@@ -15,7 +15,7 @@ import { createQuerySession, emptyQueryState, initialQueryView, queryFiltersActi
 import WorkspacePresentation from "./WorkspacePresentation.jsx";
 import { createWorkspaceSession } from "./workspaceSession.js";
 
-function PinnedDetail({ selected, release, onClose, onRestart, ...ledger }) {
+function PinnedDetail({ selected, release, live, onClose, onRestart, ...ledger }) {
   const [row, setRow] = useState(null);
   const [error, setError] = useState(null);
   const [attempt, setAttempt] = useState(0);
@@ -33,7 +33,10 @@ function PinnedDetail({ selected, release, onClose, onRestart, ...ledger }) {
     });
     return () => controller.abort();
   }, [selected, load, attempt]);
-  if (row) return <Detail row={row} onClose={onClose} loadAssumedRow={load} historyContext={{ security_id: selected.security_id, release_id: release }} {...ledger} />;
+  // new minute prices (P-22): a new loader makes the panel reload its company quietly
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const loadLive = useCallback((base, signal, assumed) => load(base, signal, assumed), [load, live]);
+  if (row) return <Detail row={row} onClose={onClose} loadAssumedRow={loadLive} historyContext={{ security_id: selected.security_id, release_id: release }} {...ledger} />;
   return <><div className="scrim" onClick={onClose} /><aside className="detail clean-detail">
     <button className="close-btn" onClick={onClose} aria-label="Close company details">×</button>
     <h2>{selected.ticker}</h2>
@@ -240,7 +243,7 @@ export default function ApiDashboard({ accountContext = null }) {
           <p className="msg dim">No tracked companies yet. Click ☆ next to a company in Research to track it.</p>}
       </>}
       {selected && <PinnedDetail key={`${release.release_id}:${selected.security_id}`} selected={selected}
-        release={release.release_id} onClose={() => setSelected(null)} onRestart={restart}
+        release={release.release_id} live={state.live} onClose={() => setSelected(null)} onRestart={restart}
         tracked={tracked.has(selected.cik)} onToggleTracked={() => toggleTracked(selected)}
         onRecordTrade={(detailRow) => recordTrade(detailRow ?? selected)} />}
       {tradeModal}

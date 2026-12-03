@@ -67,6 +67,7 @@ from .workers import worker_count
 BULK_FACTS_URL = "https://www.sec.gov/Archives/edgar/daily-index/xbrl/companyfacts.zip"
 BULK_SUBMISSIONS_URL = "https://www.sec.gov/Archives/edgar/daily-index/bulkdata/submissions.zip"
 DAILY_INDEX_URL = "https://www.sec.gov/Archives/edgar/daily-index/{year}/QTR{qtr}/form.{ymd}.idx"
+DAILY_LISTING_URL = "https://www.sec.gov/Archives/edgar/daily-index/{year}/QTR{qtr}/index.json"
 DASHBOARD_JSON = Path(__file__).parent / "static" / "dashboard.json"
 PRICEABLE_LISTINGS = frozenset({"y", "external"})
 
@@ -2550,10 +2551,11 @@ def cover_pages(conn, progress=_print_progress, *, foreign_only: bool = False,
     # because the derivation engine changed; parser improvements are applied to
     # the preserved title by EvidenceLoader.
     stored_covers = store.covers_by_cik(conn)
+    # ...but a cover stored without any title was never read: it is read again (TRI).
     covered = {
         (cik, security["accn"])
         for cik, securities in stored_covers.items()
-        for security in securities
+        for security in securities if (security.get("title") or "").strip()
     }
     todo = list({
         (cik, ticker, accn): (cik, ticker, accn, foreign)
@@ -2729,13 +2731,32 @@ def cover_pages(conn, progress=_print_progress, *, foreign_only: bool = False,
     progress("done", len(todo), len(todo))
 
 
+def _daily_index_listed(edgar, day: date, listings: dict) -> bool:
+    """Whether SEC's quarter listing names the day's form index.
+
+    SEC answers 403, not 404, for a weekend or holiday it never published, and
+    403 is also how it refuses a caller. Its quarter listing tells them apart; an
+    unreadable listing counts as listed, so the scan stops rather than skip a day.
+    """
+    key = (day.year, (day.month - 1) // 3 + 1)
+    if key not in listings:
+        try:
+            listing = json.loads(edgar._get_text(DAILY_LISTING_URL.format(year=key[0], qtr=key[1])))
+            listings[key] = frozenset(str(item.get("name")) for item in listing["directory"]["item"])
+        except (EdgarError, ValueError, KeyError, TypeError, AttributeError):
+            listings[key] = None
+    names = listings[key]
+    return names is None or f"form.{day:%Y%m%d}.idx" in names
+
+
 def daily(conn, days: int = 7, progress=_print_progress) -> None:
     """One ~1MB file per day names every company that filed. Refetch only those.
 
     The scan resumes the day after the last index read; ``days`` sets only the
     first scan's reach. A day is recorded as read only after its filers are
-    stored. A missing index (404) is a weekend, a holiday or a day not yet
-    published; any other failure stops the scan so the next run retries it."""
+    stored. A missing index (404, or a day SEC's quarter listing omits) is a
+    weekend, a holiday or a day not yet published; any other failure stops the
+    scan so the next run retries it."""
     edgar = EdgarClient()
     tickers = _index_tickers(conn, edgar)
     loader = evidence.EvidenceLoader(conn, edgar)
@@ -2744,6 +2765,7 @@ def daily(conn, days: int = 7, progress=_print_progress) -> None:
     day = (date.fromisoformat(last) + timedelta(days=1) if last
            else end - timedelta(days=days))
     filed: dict[str, str] = {}
+    listings: dict[tuple[int, int], frozenset[str] | None] = {}
     while day <= end:
         url = DAILY_INDEX_URL.format(year=day.year, qtr=(day.month - 1) // 3 + 1,
                                      ymd=day.strftime("%Y%m%d"))
@@ -2753,6 +2775,9 @@ def daily(conn, days: int = 7, progress=_print_progress) -> None:
             day += timedelta(days=1)
             continue
         except EdgarError as exc:
+            if not _daily_index_listed(edgar, day, listings):
+                day += timedelta(days=1)
+                continue
             progress(f"daily index for {day} could not be read ({exc}); "
                      "the scan stops here and resumes from this day next run")
             break

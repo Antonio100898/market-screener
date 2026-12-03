@@ -79,6 +79,16 @@ def companies(params: Annotated[CompanyQueryParameters, Query()]):
     return _call(query_repository().list, query=query, release_id=params.release, cursor=params.cursor)
 
 
+@router.get("/companies/rows")
+def company_rows(release: Annotated[int, Query(gt=0)], ids: Annotated[str, Query(max_length=12000)]):
+    """Current rows (live prices included) of up to 500 members, by comma-separated security ID."""
+    try:
+        security_ids = [int(value) for value in ids.split(",")]
+    except ValueError as exc:
+        raise HTTPException(400, "ids must be comma-separated security IDs") from exc
+    return _call(query_repository().rows, release_id=release, security_ids=security_ids)
+
+
 @router.get("/companies/by-ticker/{ticker}")
 def company_by_ticker(ticker: str, release: Annotated[int | None, Query(gt=0)] = None,
                       assume_absent_zero: bool = True):

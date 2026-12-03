@@ -352,3 +352,36 @@ def test_unpriced_run_checks_but_never_ships(tmp_path, monkeypatch):
     monkeypatch.setattr(gate, "_stage", stage)
     assert gate.run(prices=False, accept=None, report_dir=tmp_path / "r") == 0
     assert shipped.read_bytes() == before and candidate.exists()
+
+
+@pytest.mark.parametrize("stale, stages_run", [
+    (["A"], ["derive", "regress", "export", "audit"]),
+    ([], ["export"]),
+])
+def test_daily_gate_checks_only_stale_or_dirty_companies(tmp_path, monkeypatch, stale, stages_run):
+    shipped, candidate = tmp_path / "dashboard.json", tmp_path / "dashboard.candidate.json"
+    _payload(shipped, ["A", "B"])
+    monkeypatch.setattr(gate, "DASHBOARD_JSON", shipped)
+    monkeypatch.setattr(gate, "CANDIDATE_JSON", candidate)
+    real_connect = store.connect
+    monkeypatch.setattr(gate.store, "connect", lambda: real_connect(tmp_path / "s.db"))
+    monkeypatch.setattr(gate, "stale_tickers", lambda: stale)
+    stages = {}
+
+    def stage(name, args, log, timings):
+        stages[name] = args
+        if name == "regress":
+            Path(args[args.index("--json") + 1]).write_text(json.dumps({"changes": {}}))
+        if name == "export":
+            _payload(candidate, ["A", "B"])
+        return 0
+
+    monkeypatch.setattr(gate, "_stage", stage)
+    assert gate.run(prices=True, accept=None, report_dir=tmp_path / "r", daily=True) == 0
+    assert list(stages) == stages_run
+    if stale:
+        assert "--every" not in stages["derive"]
+        for name in ("regress", "audit"):
+            scope = next(arg for arg in stages[name] if arg.startswith("@"))
+            assert Path(scope[1:]).read_text().split() == ["--ticker", "A"]
+            assert "--all" not in stages[name]

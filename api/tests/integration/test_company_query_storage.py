@@ -439,3 +439,36 @@ def test_page_source_assessment_is_bounded_and_has_indexed_sql_path(witnessed, m
     evidence = {"fixture_rows": 6, "assessed_ids": list(seen[0]), "scope": "bounded small fixture index-capability only",
                 "forced_enable_seqscan_off": True, "index_capability_plan": plan, "natural_small_fixture_plan": natural_plan}
     (Path(__file__).parents[3] / "local/query-validity-explain-2026-10-04.json").write_text(json.dumps(evidence, indent=2), encoding="utf-8")
+
+
+def test_live_market_fields_overlay_the_release_rows_queries_and_detail(storage, monkeypatch):
+    from screener.company_query_schema import live_market, live_market_state
+    engine, repository, release, _, selected, _ = storage
+    first, other = selected[0].security_id, selected[1].security_id   # E carries the assumed view
+    assert repository.status()["live_prices"]["status"] == "NOT_STARTED"
+    with engine.begin() as connection:
+        connection.execute(live_market.insert().values(release_id=release, security_id=first, price_asof=NOW, priced_at=NOW,
+            market_cap=6000.0, price=60.0, off_high=1.0, pe=12.0, pe3=12.0, dividend_yield=None, net_net=False,
+            patch={"price": 60, "pe": 12.0, "price_asof": "2026-01-02T15:00:00+00:00"},
+            assumed_patch={"price": 60, "price_asof": "2026-01-02T15:00:00+00:00"}))
+        connection.execute(update(live_market_state).values(release_id=release, generation=7, updated_at=NOW, status="LIVE",
+                                                             priced=1, excluded=0))
+    status = repository.status()["live_prices"]
+    assert (status["status"], status["generation"], status["priced"]) == ("LIVE", 7, 1)
+    # the list filters, sorts and shows the live values; the release itself is unchanged
+    ranked = repository.list(CompanyQuery(sorts=(("pe", -1),), pe_min=11), release_id=release)
+    live = next(row for row in ranked["rows"] if row["security_id"] == first)
+    assert live["price"] == 60 and live["pe"] == 12.0 and live["price_asof"].startswith("2026-01-02")
+    assumed = repository.detail(security_id=first, release_id=release)["row"]
+    assert assumed["price"] == 60 and assumed["assumption_mode"]["status"] == "APPLIED"
+    assert assumed["pe"] == 5     # a field the assumed view does not share is never overwritten
+    rows = repository.rows(release_id=release, security_ids=[first, other])
+    assert {row["security_id"]: row["price"] for row in rows["rows"]} == {first: 60, other: 30}
+    assert rows["live_prices"]["generation"] == 7
+    with engine.connect() as connection:
+        assert connection.scalar(select(p.c.price).where(p.c.release_id == release, p.c.security_id == first)) == 30
+    monkeypatch.setattr(company_query_api, "query_repository", lambda: repository)
+    client = TestClient(api.app)
+    body = client.get(f"/api/v1/companies/rows?release={release}&ids={first},{other}").json()
+    assert sorted(row["security_id"] for row in body["rows"]) == sorted([first, other])
+    assert client.get(f"/api/v1/companies/rows?release={release}&ids=x").status_code == 400

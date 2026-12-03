@@ -1475,6 +1475,21 @@ def test_default_cover_sync_skips_a_covered_immutable_accession(
     assert edgar.requests == []
 
 
+def test_a_cover_stored_without_a_title_is_read_again(tmp_path, monkeypatch):
+    conn, _, _ = _cover_sync_company(tmp_path, stored=True)
+    conn.execute("UPDATE security_cover SET title = ''")
+    conn.commit()
+    raw = (b"Title of 12(b) Security Common Shares, Without Par Value "
+           b"Trading Symbol ABT Security Exchange Name NYSE")
+    edgar = _CoverEdgar(tmp_path / "cache", raw)
+    monkeypatch.setattr(sync, "EdgarClient", lambda: edgar)
+
+    sync.cover_pages(conn, progress=lambda *_args: None)
+
+    assert edgar.requests
+    assert conn.execute("SELECT title FROM security_cover WHERE symbol = 'ABT'").fetchone()[0] == "Common Shares, Without Par Value"
+
+
 def test_cover_reparse_atomically_caches_exact_bytes_and_reuses_them(
     tmp_path, monkeypatch
 ):
@@ -2152,8 +2167,42 @@ def test_daily_stops_at_a_failed_business_day_instead_of_skipping_it(tmp_path, m
 
     sync.daily(conn, progress=lambda *_: None)
 
-    assert calls == ["20261119"]
+    assert [day for day in calls if day.isdigit()] == ["20261119"]
     assert store.get_state(conn, "last_daily_index") == "2026-11-18"
+
+
+def _quarter_listing(*days):
+    return json.dumps({"directory": {"item": [{"name": f"form.{day}.idx"} for day in days]}})
+
+
+def test_daily_skips_a_refused_day_that_sec_never_published(tmp_path, monkeypatch):
+    # SEC answers 403 for a weekend's index; its quarter listing omits the day.
+    conn = store.connect(tmp_path / "daily.db")
+    store.set_state(conn, "last_daily_index", "2026-11-20")
+    line = "10-Q   Example Corp   0000000042   2026-11-23   edgar/data/42/x.txt"
+    refused = sync.EdgarError("HTTP 403")
+    calls = _daily_harness(monkeypatch, conn, {
+        "20261121": refused, "20261122": refused, "20261123": line,
+        "gov/Archives/edgar/daily-index/2026/QTR4/index": _quarter_listing("20261120", "20261123")})
+
+    sync.daily(conn, progress=lambda *_: None)
+
+    assert [day for day in calls if day.isdigit()] == ["20261121", "20261122", "20261123"]
+    assert store.get_state(conn, "last_daily_index") == "2026-11-23"
+
+
+def test_daily_stops_at_a_refused_day_that_sec_lists(tmp_path, monkeypatch):
+    conn = store.connect(tmp_path / "daily.db")
+    store.set_state(conn, "last_daily_index", "2026-11-20")
+    line = "10-Q   Example Corp   0000000042   2026-11-23   edgar/data/42/x.txt"
+    calls = _daily_harness(monkeypatch, conn, {
+        "20261121": sync.EdgarError("HTTP 403"), "20261123": line,
+        "gov/Archives/edgar/daily-index/2026/QTR4/index": _quarter_listing("20261121", "20261123")})
+
+    sync.daily(conn, progress=lambda *_: None)
+
+    assert [day for day in calls if day.isdigit()] == ["20261121"]
+    assert store.get_state(conn, "last_daily_index") == "2026-11-20"
 
 
 def test_cancelled_scan_records_only_days_whose_filers_were_stored(tmp_path, monkeypatch):

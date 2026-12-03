@@ -38,6 +38,7 @@ product decisions.
 | P-19 | Japanese coverage is every company listed on the Tokyo Stock Exchange today, from EDINET annual reports, with the same research view as US companies. Corrections replace the numbers of the report they correct; withdrawn filings do not count. Funds, unlisted and delisted companies are excluded. | [Shared data](product/shared-data.md#japanese-coverage) |
 | P-20 | US companies enter the shared database and API only when SEC's current company ticker list maps the company to that ticker. Companies without a verified ticker identity are left out. | [Shared data](product/shared-data.md#us-ticker-identity) |
 | P-21 | A new listing with no annual report yet shows full-year revenue, profit, cash flow, P/S and P/E estimated from its year-to-date quarterly figures, scaled to 12 months and labeled as an estimate. Audited full-year figures tagged in an IPO prospectus count as an annual report. | [Shared data](product/shared-data.md#new-listings) |
+| P-22 | Market prices served by the API and shown in the UI update every minute, together with the figures computed from them. | This document |
 
 **P-14 — local-first delivery:** Build and test the new data, API, Next.js,
 workspace, and AI flows locally before testing a hosted deployment. Railway
@@ -78,6 +79,18 @@ Technical recommendations and proposed defaults are in
 unless explicitly identified above as accepted owner decisions.
 
 ## Decision history
+
+- 2026-12-03: Owner decided market prices served by the API and shown in the UI
+  update every minute, with the price-based figures (market cap, P/E, P/TBV,
+  dividend yield) that depend on them (P-22). A year without a report shows "-",
+  not $0. The daily refresh recomputes and checks only companies with new or
+  corrected filings since the last published refresh; the full check of every
+  company stays the check after an engine change. The MCP layer on the API is
+  deferred. Prices come from Yahoo's free multi-ticker requests while each market
+  is open; when Yahoo slows requests down, prices update less often and every
+  price shows its time. A paid feed can replace Yahoo later. The public company page
+  has no "Disclosed notes" or "Stored calculation assumptions" sections; those fields
+  stay out of the payload.
 
 - 2026-12-02: Owner decided the backend refreshes automatically every day:
   new filings, recompute, the full checks, then a new database release. Changes

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { fetchJson } from "./api.js";
 import { currencySymbol } from "./format.js";
 import { awardOverhang, totalCapitalisation, workingCapitalToDebt } from "./capital.js";
@@ -22,6 +22,7 @@ export default function Detail({ row: baseRow, onClose, tracked = false, onToggl
                                  loadAssumedRow, historyContext }) {
   const [assumedRow, setAssumedRow] = useState(null);
   const [companyRequest, setCompanyRequest] = useState("loading");
+  const shownCompany = useRef(null);
 
   useEffect(() => {
     const esc = (event) => event.key === "Escape" && !event.defaultPrevented && onClose();
@@ -34,8 +35,13 @@ export default function Detail({ row: baseRow, onClose, tracked = false, onToggl
   useEffect(() => {
     let cancelled = false;
     const controller = new AbortController();
-    setAssumedRow(null);
-    setCompanyRequest("loading");
+    // a minute's new prices reload the same company quietly; another company starts over
+    const company = `${baseRow.cik}:${baseRow.ticker}`;
+    if (shownCompany.current !== company) {
+      shownCompany.current = company;
+      setAssumedRow(null);
+      setCompanyRequest("loading");
+    }
     const pending = loadAssumedRow ? loadAssumedRow(baseRow, controller.signal) : fetchJson(
       `/company/${encodeURIComponent(baseRow.ticker)}/dashboard?assume_absent_zero=true`,
       { timeoutMs: 30_000 },

@@ -24,7 +24,8 @@ from . import assumed_view, auth, evidence, jobs, portfolio, profiles, store, sy
 from .automatic_ingestion import start_automatic_ingestion, stop_automatic_ingestion
 from .company_query_api import router as company_query_router
 from .captured_metadata import latest_quarterly_from_submissions
-from .postgres import create_postgres_engine
+from sqlalchemy import func, select
+from .postgres import company_snapshot, create_postgres_engine, release_company
 from .research_api import router as research_router
 from .research_run_api import router as research_run_router
 from .shared_companies import (
@@ -246,9 +247,27 @@ def _dashboard_payload() -> dict:
     return _dashboard_payload_cached(str(path), path.stat().st_mtime_ns)
 
 
-def _portfolio_rows() -> tuple[dict, dict[str, dict]]:
-    dashboard = _dashboard_payload()
-    return dashboard, {row["cik"]: row for row in dashboard.get("rows", [])}
+def _portfolio_rows(ciks) -> tuple[dict, dict[str, dict]]:
+    """The active release's rows for these companies, live prices included (P-22), so the
+    portfolio and the research table show one price; and the release they come from."""
+    from .company_query_schema import company_projection_live as view
+    from .postgres import active_data_release, data_release
+    wanted = sorted({str(cik) for cik in ciks if cik})
+    try:
+        with _shared_company_repository().engine.connect() as connection:
+            release = connection.execute(select(data_release.c.release_id, data_release.c.published_at).join(
+                active_data_release, active_data_release.c.release_id == data_release.c.release_id)).one_or_none()
+            if release is None:
+                raise HTTPException(503, "no published company release")
+            rows = [] if not wanted else connection.scalars(select(view.c.enriched_payload).where(
+                view.c.release_id == release.release_id, view.c.enriched_payload["cik"].astext.in_(wanted))).all()
+            engines = connection.scalar(select(func.max(company_snapshot.c.engine_revision)).join(
+                release_company, release_company.c.snapshot_id == company_snapshot.c.snapshot_id).where(
+                release_company.c.release_id == release.release_id))
+    except SQLAlchemyError as exc:
+        raise HTTPException(503, "PostgreSQL company release unavailable") from exc
+    meta = {"generated": release.published_at.isoformat(), "engine_version": engines, "release_id": release.release_id}
+    return meta, {row["cik"]: row for row in rows}
 
 
 # Each ratio's inputs, numerator first and denominator last, with the cell key
@@ -404,8 +423,8 @@ def company_dashboard(ticker: str):
 
 
 def _portfolio_response(conn, selected: dict) -> dict:
-    _, rows = _portfolio_rows()
     trades = store.portfolio_trades(conn, selected["id"])
+    _, rows = _portfolio_rows(trade["cik"] for trade in trades)
     try:
         result = portfolio.build_portfolio(
             selected,
@@ -444,10 +463,10 @@ def portfolio_trade_add(portfolio_id: int, req: PortfolioTradeRequest):
         raise HTTPException(422, str(exc))
 
     currency = req.currency.strip().upper()
-    dashboard, rows = _portfolio_rows()
+    dashboard, rows = _portfolio_rows([req.cik])
     row = rows.get(req.cik)
     if row is None:
-        raise HTTPException(404, f"CIK {req.cik} is not in the current dashboard")
+        raise HTTPException(404, f"CIK {req.cik} is not in the current data release")
     conn = store.connect()
     try:
         selected = store.portfolio_by_id(conn, portfolio_id)
@@ -529,8 +548,8 @@ def portfolio_trade_remove(portfolio_id: int, trade_id: int):
         trades = store.portfolio_trades(conn, portfolio_id)
         if not any(trade["id"] == trade_id for trade in trades):
             raise HTTPException(404, f"trade {trade_id} not found")
-        _, rows = _portfolio_rows()
         remaining = [trade for trade in trades if trade["id"] != trade_id]
+        _, rows = _portfolio_rows(trade["cik"] for trade in remaining)
         try:
             portfolio.build_portfolio(selected, remaining, rows)
         except portfolio.PortfolioError as exc:

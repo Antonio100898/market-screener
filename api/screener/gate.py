@@ -3,6 +3,7 @@
     python -m screener.gate                       # live prices
     python -m screener.gate --no-prices           # offline: check only, never ship
     python -m screener.gate --accept changes.json # changes explained by an engine change
+    python -m screener.gate --daily               # new filings only: stale or dirty snapshots
 
 Stages run one after another, each in its own process so its memory is returned:
 
@@ -90,24 +91,47 @@ def _mark_running(started: str | None) -> None:
 
 
 def run(*, prices: bool, accept: Path | None, report_dir: Path,
-        workers: int | None = None) -> int:
+        workers: int | None = None, daily: bool = False) -> int:
     """The stages in order; the hourly quote refresh waits while they run."""
     _mark_running(store._now())
     try:
-        return _run(prices=prices, accept=accept, report_dir=report_dir, workers=workers)
+        return _run(prices=prices, accept=accept, report_dir=report_dir, workers=workers, daily=daily)
     finally:
         _mark_running(None)
 
 
+def stale_tickers() -> list[str]:
+    """Tickers whose snapshots routine derive recomputes: older engine, or marked dirty."""
+    conn = store.connect()
+    try:
+        stale = set(store.needs_recompute(conn, eligible_only=True))
+        return sorted({ticker for cik, ticker in conn.execute(
+            "SELECT cik, ticker FROM company WHERE ticker IS NOT NULL") if cik in stale})
+    finally:
+        conn.close()
+
+
+def _ticker_args(path: Path, tickers) -> str:
+    """An argument file (`@path`): a busy filing day names more tickers than a command line holds."""
+    path.write_text(f"--ticker\n{','.join(tickers)}\n", encoding="utf-8")
+    return f"@{path}"
+
+
 def _run(*, prices: bool, accept: Path | None, report_dir: Path,
-         workers: int | None = None) -> int:
+         workers: int | None = None, daily: bool = False) -> int:
     report_dir.mkdir(parents=True, exist_ok=True)
     log = report_dir / "full-run.log"
     timings: dict[str, float] = {}
     accepted = json.loads(accept.read_text(encoding="utf-8")) if accept else []
     extra = ["--workers", str(workers)] if workers else []
     regress_json = report_dir / "regress.json"
-    print(f"full run, reports in {report_dir}", flush=True)
+    print(f"{'daily' if daily else 'full'} run, reports in {report_dir}", flush=True)
+    # Daily: same engine, so only snapshots whose evidence changed (marked dirty) or
+    # that predate the engine are recomputed, compared and audited; the rest are
+    # what the last checked run shipped. An engine bump makes every snapshot stale.
+    checked = stale_tickers() if daily else None
+    if daily:
+        print(f"  {len(checked)} companies to recompute", flush=True)
 
     def finish(passed: bool, why: str) -> int:
         summary = {"passed": passed, "why": why, "seconds": timings}
@@ -115,11 +139,15 @@ def _run(*, prices: bool, accept: Path | None, report_dir: Path,
         print(("PASSED: " if passed else "BLOCKED: ") + why, flush=True)
         return 0 if passed else 1
 
-    if _stage("derive", ["screener.sync", "derive", "--every", *extra], log, timings):
-        return finish(False, "derive failed")
-    if _stage("regress", ["screener.regress", "--all", "--json", str(regress_json), *extra],
-              log, timings):
-        return finish(False, "regress failed")
+    if daily and not checked:
+        regress_json.write_text(json.dumps({"companies": 0, "changes": {}}), encoding="utf-8")
+    else:
+        if _stage("derive", ["screener.sync", "derive", *([] if daily else ["--every"]), *extra], log, timings):
+            return finish(False, "derive failed")
+        scope = [_ticker_args(report_dir / "regress-tickers.txt", checked)] if daily else ["--all"]
+        if _stage("regress", ["screener.regress", *scope, "--json", str(regress_json), *extra],
+                  log, timings):
+            return finish(False, "regress failed")
     left = unexplained(json.loads(regress_json.read_text(encoding="utf-8"))["changes"], accepted)
     (report_dir / "unexplained.json").write_text(json.dumps(left, indent=1, default=str),
                                                  encoding="utf-8")
@@ -134,8 +162,15 @@ def _run(*, prices: bool, accept: Path | None, report_dir: Path,
     if left:
         (report_dir / "unexplained.json").write_text(json.dumps(left, indent=1), encoding="utf-8")
         return finish(False, f"rows added or removed: {left} (unexplained.json)")
-    if _stage("audit", ["screener.audit", "--all", "--quiet", "--dashboard",
-                        str(CANDIDATE_JSON), *extra], log, timings):
+    if daily:
+        shipped = set(PayloadRows(CANDIDATE_JSON).tickers)
+        added = {hit[0] for hit in rows.get("row_added", ())}
+        audited = sorted((set(checked) | added) & shipped)
+        scope = [_ticker_args(report_dir / "audit-tickers.txt", audited)] if audited else []
+    else:
+        scope = ["--all"]
+    if scope and _stage("audit", ["screener.audit", *scope, "--quiet", "--dashboard",
+                                  str(CANDIDATE_JSON), *extra], log, timings):
         return finish(False, f"audit found wrong or stale figures (full-run.log); "
                              f"candidate kept at {CANDIDATE_JSON}")
     if not prices:   # a payload without quotes would blank every price in the UI
@@ -155,9 +190,11 @@ def main(argv=None) -> int:
     ap.add_argument("--report-dir", type=Path,
                     default=_API.parent / "local" / f"full-run-{datetime.now():%Y-%m-%d-%H%M}")
     ap.add_argument("--workers", type=int, help="processes per stage (default: from free memory)")
+    ap.add_argument("--daily", action="store_true",
+                    help="only snapshots that are stale or marked dirty (no engine change)")
     args = ap.parse_args(argv)
     return run(prices=not args.no_prices, accept=args.accept, report_dir=args.report_dir,
-               workers=args.workers)
+               workers=args.workers, daily=args.daily)
 
 
 if __name__ == "__main__":

@@ -16,7 +16,7 @@ from test_publication_storage import storage, _claim, NOW, pytestmark
 def test_adapter_migration_and_bootstrap_require_actual_current_raw_lineage(storage):
     engine, raw = storage
     with engine.connect() as connection:
-        assert connection.scalar(text("SELECT version_num FROM alembic_version")) == "20261202_0024"
+        assert connection.scalar(text("SELECT version_num FROM alembic_version")) == "20261203_0025"
     settings = StorageSettings.from_env()
     objects = ImmutableObjectStore(create_s3_client(settings), settings.s3_bucket)
     generated = store_evidence(b'{"fixture":"generated adapter metadata"}', "application/json",

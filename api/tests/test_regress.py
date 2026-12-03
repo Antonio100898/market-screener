@@ -71,3 +71,20 @@ def test_regression_starts_from_the_fresh_derive_and_keeps_only_export_fields():
     assert merged["price"] == 10.0 and merged["listed"] == "y" and merged["fx"]
     # fields the engine stopped emitting show as removed, not unchanged
     assert "data_pending" not in merged and "reporting_currency" not in merged
+
+
+def test_pending_facts_with_nothing_recomputable_compare_the_stored_figures(tmp_path):
+    from screener import store
+    from screener.regress import _as_stored
+
+    conn = store.connect(tmp_path / "regress.db")
+    store.put_snapshot(conn, "1", "ok", {"cik": "1", "ticker": "TEST", "ttm_eps": 1.0})
+    pending = {"data_pending": {"filed": "2026-11-25", "accession": "new", "note": "facts pending."}}
+    store.put_snapshot(conn, "1", "pending_facts", pending)
+
+    kept = _as_stored(conn, "1", "pending_facts", pending)
+
+    assert kept["ttm_eps"] == 1.0 and kept["data_pending"]["accession"] == "new"
+    recomputed = {"cik": "1", "ticker": "TEST", "ttm_eps": 2.0}
+    assert _as_stored(conn, "1", "pending_facts", recomputed) is recomputed
+    assert _as_stored(conn, "2", "pending_facts", pending) is pending

@@ -11,7 +11,7 @@ export function queryFiltersActive(view) {
   return hasActiveFilters(view) || view.trackedOnly;
 }
 export const emptyQueryState = () => ({ phase: "loading", rows: [], release: null, facets: null,
-  overview: null, counts: {}, matched: 0, matchesAnywhere: 0, cursor: null, moreLoading: false, error: null, reload: false, refresh: null, generation: 0 });
+  overview: null, counts: {}, matched: 0, matchesAnywhere: 0, cursor: null, moreLoading: false, error: null, reload: false, refresh: null, generation: 0, live: null });
 
 export class QueryError extends Error {
   // `reload`: this page's code cannot read the server's contract; only a page reload can recover.
@@ -130,7 +130,30 @@ export async function negotiateQuery(read, signal) {
   }
   const release = checkQueryRelease(status);
   if (status.active_release_id !== release.release_id) fail();
-  return { release, refresh: lastRefresh(status.last_refresh) };
+  return { release, refresh: lastRefresh(status.last_refresh), live: liveGeneration(status.live_prices) };
+}
+
+/** The generation of the minute prices laid over the release (P-22), or null without them. */
+export function liveGeneration(value) {
+  return record(value) && integer(value.generation) ? value.generation : null;
+}
+
+const LIVE_ROWS = 500;
+
+/** The given release rows with their newest prices; rows the server no longer returns stay as they were. */
+export async function readLiveRows(rows, release, signal, read = readQueryApi) {
+  const fresh = new Map();
+  for (let start = 0; start < rows.length; start += LIVE_ROWS) {
+    const ids = rows.slice(start, start + LIVE_ROWS).map((row) => row.security_id);
+    const body = await read(`companies/rows?release=${release}&ids=${ids.join(",")}`, signal);
+    checkQueryRelease(body, release);
+    if (!Array.isArray(body.rows)) fail();
+    for (const row of body.rows) {
+      if (!record(row) || !integer(row.security_id)) fail();
+      fresh.set(row.security_id, row);
+    }
+  }
+  return rows.map((row) => { const next = fresh.get(row.security_id); return next && next.ticker === row.ticker ? next : row; });
 }
 
 /** The server's latest daily refresh attempt, or null when none is reported. An
@@ -192,7 +215,7 @@ export function createQuerySession(onChange, read = readQueryApi) {
     const signal = request.signal;
     emit({ ...emptyQueryState(), generation });
     try {
-      const { release, refresh } = await negotiateQuery(read, signal);
+      const { release, refresh, live } = await negotiateQuery(read, signal);
       if (!current(epoch)) return;
       const id = release.release_id;
       const [page, facets, overview] = await Promise.all([
@@ -201,7 +224,7 @@ export function createQuerySession(onChange, read = readQueryApi) {
         read(`overview?release=${id}`, signal).then((body) => checkOverview(body, id)),
       ]);
       if (!current(epoch)) return;
-      emit({ phase: "ready", view: nextView, refresh, release: page.release, rows: page.rows, counts: page.counts, matched: page.matched,
+      emit({ phase: "ready", view: nextView, refresh, live, release: page.release, rows: page.rows, counts: page.counts, matched: page.matched,
         matchesAnywhere: page.matches_anywhere, cursor: page.next_cursor, facets, overview });
     } catch (error) {
       if (!current(epoch)) return;
@@ -236,9 +259,19 @@ export function createQuerySession(onChange, read = readQueryApi) {
     const epoch = generation;
     const probe = new AbortController(); checking = probe;
     try {
-      const { release, refresh } = await negotiateQuery(read, probe.signal);
+      const { release, refresh, live } = await negotiateQuery(read, probe.signal);
       if (current(epoch) && (state.phase !== "ready" || state.release.release_id !== release.release_id)) await start(view);
-      else if (current(epoch)) emit({ refresh });
+      else if (current(epoch) && live !== state.live && !state.moreLoading) {
+        // new minute prices: the shown rows take them in place; the query and its order stay
+        let rows;
+        try { rows = await readLiveRows(state.rows, release.release_id, probe.signal, read); }
+        catch (error) {   // the shown prices stay, dated, and the next check tries again
+          if (error.status === 409 && current(epoch)) await start(view);
+          else if (current(epoch)) emit({ refresh });
+          return;
+        }
+        if (current(epoch)) emit({ refresh, live, rows });
+      } else if (current(epoch)) emit({ refresh });
     } catch (error) {
       if (current(epoch)) { request?.abort(); generation += 1; errorState(error); }
     } finally { if (checking === probe) checking = null; }

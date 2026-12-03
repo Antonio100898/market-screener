@@ -3,11 +3,15 @@
     python -m screener.refresh          # backend worker; runs each day at SCREENER_REFRESH_TIME
     python -m screener.refresh --now    # the same worker, with one run due immediately
 
+The worker also keeps prices current every minute while markets are open (screener.live_prices).
+
 One durable job a day (PostgreSQL leases survive restarts). Its steps:
 1. ingest: SEC daily index refetch (with filing share counts), missing Inline-XBRL
    statements of foreign filers, and EDINET reports, all since the last published run;
-2. gate: derive, regress, export a candidate, audit (screener.gate). Changes are accepted
-   only for companies whose retained filings changed in step 1;
+2. gate --daily: derive, regress and audit only the companies whose retained filings or
+   snapshots changed in step 1 (marked dirty) or that predate the engine, and export a
+   candidate (screener.gate). Changes are accepted only for the step-1 companies; a full
+   run (python -m screener.gate) remains the check after an engine change;
 3. publish: ship the export and publish a release with assumed-zero views.
 
 Any failure or unexplained change stops the run: nothing is published, the current release
@@ -17,6 +21,7 @@ stays served, and the job records the step, the reason and the report directory,
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -39,6 +44,7 @@ from .postgres import durable_job
 
 KIND = "daily-refresh"
 DAILY_TIME_STATE = "refresh_daily_time"
+UNPUBLISHED_STATE = "refresh_unpublished_issuers"
 DEFAULT_LOOKBACK_DAYS = 7
 MAX_LOOKBACK_DAYS = 30
 _API = Path(__file__).resolve().parents[1]
@@ -115,6 +121,17 @@ def evidence_fingerprints(cache_dir: Path) -> dict[str, tuple]:
     return {issuer: tuple(sorted(files)) for issuer, files in found.items()}
 
 
+def snapshot_fingerprints(sqlite_path: Path) -> dict[str, str]:
+    """Each stored snapshot, by content: ingest re-derives filers it refetches, and a
+    new filing can change a snapshot (a pending note) without changing a retained file."""
+    conn = sqlite3.connect(f"file:{sqlite_path.resolve()}?mode=ro", uri=True)
+    try:
+        return {cik: hashlib.sha256(f"{status}\0{data}".encode()).hexdigest()
+                for cik, status, data in conn.execute("SELECT cik, status, data FROM snapshot")}
+    finally:
+        conn.close()
+
+
 def changed_issuers(before: Mapping[str, tuple], after: Mapping[str, tuple]) -> set[str]:
     return {issuer for issuer in set(before) | set(after) if before.get(issuer) != after.get(issuer)}
 
@@ -136,7 +153,7 @@ def last_refresh(connection) -> dict | None:
     checkpoint = dict(row["checkpoint"] or {})
     result = {key: checkpoint.get(key) for key in (
         "status", "started_at", "finished_at", "failed_step", "reason", "unexplained_changes",
-        "report_path", "release_id", "changed_companies", "since")}
+        "report_path", "release_id", "changed_companies", "since", "filings_checked_through")}
     result["warnings"] = checkpoint.get("warnings") or []
     result["job_id"] = row["job_id"]
     if row["status"] in ("pending", "retry_wait"):
@@ -148,6 +165,18 @@ def last_refresh(connection) -> dict | None:
     elif row["status"] == "running":
         result.update(status="running", failed_step=None)
     return result
+
+
+def filings_checked(connection) -> dict | None:
+    """What the published data has checked: per source, the date through which new filings
+    were looked for, from the newest refresh that published a release."""
+    checkpoint = connection.scalar(select(durable_job.c.checkpoint).where(
+        durable_job.c.kind == KIND, durable_job.c.status == "succeeded",
+        durable_job.c.checkpoint["status"].astext == "published").order_by(durable_job.c.job_id.desc()).limit(1))
+    if not checkpoint:
+        return None
+    return {"through": checkpoint.get("filings_checked_through") or {}, "release_id": checkpoint.get("release_id"),
+            "checked_at": checkpoint.get("finished_at")}
 
 
 def _last_published_start(engine) -> date | None:
@@ -199,7 +228,7 @@ class Steps:
 
     def gate(self, accept: Path, report_dir: Path) -> int:
         from . import gate
-        return gate.run(prices=True, accept=accept, report_dir=report_dir, workers=self.workers)
+        return gate.run(prices=True, accept=accept, report_dir=report_dir, workers=self.workers, daily=True)
 
     def publish(self, report_dir: Path) -> int:
         from .sync import DASHBOARD_JSON
@@ -225,6 +254,39 @@ class DailyRefresh:
         finally:
             conn.close()
 
+    def _checked_through(self, today: date) -> dict:
+        """Per source, the last day whose new filings ingest looked for: SEC's daily index as
+        read, EDINET's document list up to today when it was read at all."""
+        conn = sqlite3.connect(f"file:{self.sqlite_path.resolve()}?mode=ro", uri=True)
+        try:
+            row = conn.execute("SELECT value FROM sync_state WHERE key = 'last_daily_index'").fetchone()
+        finally:
+            conn.close()
+        return {"SEC": row[0] if row else None, "EDINET": today.isoformat() if os.getenv("EDINET_API_KEY") else None}
+
+    def _unpublished(self, issuers: set[str] | None) -> set[str]:
+        """Issuers changed since the last published refresh, this run's included.
+
+        A blocked or failed run publishes nothing, so its issuers stay recorded and
+        are checked again until a release carries them. Each is marked dirty: the
+        daily gate recomputes, compares and audits exactly the dirty snapshots.
+        ``None`` clears the record after a publish.
+        """
+        conn = store.connect(self.sqlite_path)
+        try:
+            if issuers is None:
+                conn.execute("DELETE FROM sync_state WHERE key = ?", (UNPUBLISHED_STATE,))
+                conn.commit()
+                return set()
+            issuers = issuers | set(json.loads(store.get_state(conn, UNPUBLISHED_STATE) or "[]"))
+            store.set_state(conn, UNPUBLISHED_STATE, json.dumps(sorted(issuers)))
+            for cik in sorted(issuers):
+                store.mark_snapshot_dirty(conn, cik, "new or corrected filings retained by the daily refresh")
+            conn.commit()
+            return issuers
+        finally:
+            conn.close()
+
     def __call__(self, context: JobContext) -> dict:
         started = self.clock()
         today = started.astimezone().date()
@@ -244,12 +306,25 @@ class DailyRefresh:
             return outcome
 
         step("ingest")
-        before = evidence_fingerprints(self.cache_dir)
+        # A run stopped during ingest leaves its baseline behind; what it changed is unrecorded
+        # until a later run compares against that baseline rather than its own start.
+        baseline = self.report_root / "refresh-ingest-baseline.json"
+        if baseline.exists():
+            saved = json.loads(baseline.read_text(encoding="utf-8"))
+            before = {issuer: tuple(map(tuple, files)) for issuer, files in saved["evidence"].items()}
+            snapshots = saved["snapshots"]
+        else:
+            before, snapshots = evidence_fingerprints(self.cache_dir), snapshot_fingerprints(self.sqlite_path)
+            baseline.write_text(json.dumps({"evidence": before, "snapshots": snapshots}), encoding="utf-8")
         try:
             outcome["warnings"] = self.steps.ingest(since, today, report_dir)
         except Exception as error:
             return finish("failed", "ingest", str(error))
-        tickers = self._tickers(changed_issuers(before, evidence_fingerprints(self.cache_dir)))
+        issuers = (changed_issuers(before, evidence_fingerprints(self.cache_dir))
+                   | changed_issuers(snapshots, snapshot_fingerprints(self.sqlite_path)))
+        tickers = self._tickers(self._unpublished(issuers))
+        baseline.unlink()
+        outcome["filings_checked_through"] = self._checked_through(today)
         outcome["changed_companies"] = len(tickers)
         accept = report_dir / "accept.json"
         accept.write_text(json.dumps(accept_rules(tickers), indent=1), encoding="utf-8")
@@ -272,6 +347,7 @@ class DailyRefresh:
             release = self.steps.publish(report_dir)
         except Exception as error:
             return finish("failed", "publish", str(error))
+        self._unpublished(None)
         return finish("published", release_id=release)
 
 
@@ -317,8 +393,10 @@ def main(argv=None) -> int:
     for name in ("SIGINT", "SIGTERM", "SIGBREAK"):
         if hasattr(signal, name):
             signal.signal(getattr(signal, name), lambda *_: stop.set())
-    print(f"refresh worker: daily at {at:%H:%M} local", flush=True)
+    print(f"refresh worker: daily at {at:%H:%M} local; live prices every minute while markets are open", flush=True)
     runtime.start()
+    from . import live_prices
+    live_prices.start(engine, store.DEFAULT_DB, stop)
     try:
         while not stop.wait(5):
             pass

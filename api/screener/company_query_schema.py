@@ -1,5 +1,5 @@
 """Immutable release display fields; publication owns their insertion and sealing."""
-from sqlalchemy import (BigInteger, Boolean, CheckConstraint, Column, Double, ForeignKey,
+from sqlalchemy import (BigInteger, Boolean, CheckConstraint, Column, DateTime, Double, ForeignKey, MetaData,
                         ForeignKeyConstraint, Index, Integer, JSON, PrimaryKeyConstraint, SmallInteger, Table, Text)
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 
@@ -50,3 +50,45 @@ for name in ("pe", "pe3"):
           release_company_projection.c[name], release_company_projection.c.ticker,
           release_company_projection.c.security_id,
           postgresql_where=release_company_projection.c[name] > 0)
+
+# Prices every minute (P-22): the active release's market fields re-priced from the newest quote.
+MARKET_COLUMNS = ("market_cap", "price", "off_high", "pe", "pe3", "dividend_yield")
+live_market = Table(
+    "live_market", metadata,
+    Column("release_id", BigInteger, nullable=False),
+    Column("security_id", BigInteger, nullable=False),
+    Column("price_asof", DateTime(timezone=True), nullable=False),
+    Column("priced_at", DateTime(timezone=True), nullable=False),
+    *(Column(name, Double) for name in MARKET_COLUMNS),
+    Column("net_net", Boolean, nullable=False),
+    Column("patch", JSONB().with_variant(JSON(), "sqlite"), nullable=False),
+    Column("assumed_patch", JSONB().with_variant(JSON(), "sqlite"), nullable=False),
+    CheckConstraint("jsonb_typeof(patch) = 'object' AND jsonb_typeof(assumed_patch) = 'object'",
+                    name="ck_live_market_patch").ddl_if(dialect="postgresql"),
+    ForeignKeyConstraint(["release_id", "security_id"], ["release_company.release_id", "release_company.security_id"],
+                         name="fk_live_market_member", ondelete="CASCADE"),
+    PrimaryKeyConstraint("release_id", "security_id", name="pk_live_market"),
+)
+live_market_state = Table(
+    "live_market_state", metadata,
+    Column("singleton_id", SmallInteger, nullable=False),
+    Column("release_id", BigInteger),
+    Column("generation", BigInteger, nullable=False),
+    Column("updated_at", DateTime(timezone=True)),
+    Column("status", Text, nullable=False),
+    Column("interval_seconds", Integer, nullable=False),
+    Column("priced", Integer, nullable=False),
+    Column("excluded", Integer, nullable=False),
+    Column("note", Text),
+    CheckConstraint("singleton_id = 1", name="ck_live_market_state_singleton"),
+    CheckConstraint("generation >= 0 AND interval_seconds > 0 AND priced >= 0 AND excluded >= 0",
+                    name="ck_live_market_state_counts"),
+    PrimaryKeyConstraint("singleton_id", name="pk_live_market_state"),
+)
+
+# A database view (migration 20261203_0025), not a table: release rows with live market fields.
+# Its own MetaData, so schema creation never makes it a table.
+company_projection_live = Table(
+    "company_projection_live", MetaData(),
+    *(Column(column.name, column.type) for column in release_company_projection.columns),
+)

@@ -60,8 +60,7 @@ test("company outages, absent tickers and mismatched releases stay explicit", as
 test("unsupported null, primitive and consumed row shapes return unavailable", async () => {
   for (const body of [null, 1, "unsupported", []])
     await assert.rejects(readPublicCompany("ABT", async () => response(body)), (error) => error instanceof PublicDataError && error.status === 503);
-  for (const row of [null, "ABT", { ticker: "ABT", context_notes: [{}] },
-    { ticker: "ABT", sources: { cash: { tag: {} } } }, { ticker: "ABT", assumptions: [null] }])
+  for (const row of [null, "ABT", { ticker: "ABT", sources: { cash: { tag: {} } } }])
     await assert.rejects(readPublicCompany("ABT", async (url) => response(url.endsWith("/capabilities")
       ? { api_contract_major: 1 } : url.endsWith("/data-status") ? { projection_ready: true, release } : { release, row })),
     (error) => error instanceof PublicDataError && error.status === 503);
