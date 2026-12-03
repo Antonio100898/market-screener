@@ -106,18 +106,16 @@ def test_real_three_company_import_is_read_through_fastapi(monkeypatch):
             "0001104659-26-043468"
         )
         assert ntes["security"]["receipt_ratio"] == "5"
+        # The retained cache is refreshed over time; the API must name exactly the bytes the import retained.
+        retained = {
+            ticker: {item.role: item.artifact.content_sha256 for item in by_ticker[ticker].artifacts}
+            for ticker in responses
+        }
         assert {
             item["role"]: item["content_sha256"] for item in ntes["artifacts"]
-        } == {
-            "official_api_facts": (
-                "03ed93bf459aaa2aa101c99a9c39e89213e80f6d13a908c8fc72f7c4ac6b755c"
-            ),
-            "dimensioned_facts": (
-                "af730296ec376df2b356ab8b13a0f5c444db54b690789991cc9dda3219be1541"
-            ),
-            "structured_cover_identity": (
-                "6fe18bb3506dacb7907095d00967143d913ddcd39645b78b92407edaf0565152"
-            ),
+        } == retained["NTES"]
+        assert set(retained["NTES"]) == {
+            "official_api_facts", "dimensioned_facts", "structured_cover_identity",
         }
 
         panasonic = responses["6752.T"]
@@ -129,9 +127,7 @@ def test_real_three_company_import_is_read_through_fastapi(monkeypatch):
         assert {
             item["role"]: item["content_sha256"]
             for item in panasonic["artifacts"]
-        }["raw_filing"] == (
-            "95cc16e5afa261db468633743e8e46cf0be0b827b6fee5c4d625d87327cbc35f"
-        )
+        }["raw_filing"] == retained["6752.T"]["raw_filing"]
 
         api_repository = api._shared_company_repository()
         print(

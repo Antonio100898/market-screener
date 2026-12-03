@@ -747,7 +747,7 @@ def _annualized_checks(row, facts):
 
     The year-to-date fact must be in the filing it names, the months must be the
     length of that period, and the shown figure must be that fact times 12/months."""
-    for field in ("ttm_eps", "ttm_revenue"):
+    for field in ("ttm_eps", *_TRAILING_FLOWS):
         source = (row.get("sources") or {}).get(field)
         match = _ANNUALIZED.match((source or {}).get("concept") or "")
         shown = row.get(field)
@@ -770,6 +770,74 @@ def _annualized_checks(row, facts):
             yield "DERIVED-OK", field, shown, expected, formula
         else:
             yield "DERIVED", field, shown, expected, formula
+
+
+_TRAILING_FLOWS = ("ttm_revenue", "ttm_net_income", "ttm_operating_income",
+                   "ttm_operating_cash_flow", "ttm_capital_expenditure")
+
+
+_SCALED = re.compile(r"\(scaled ([0-9.e+-]+)x( and sign-corrected)?")
+_ROLLED = "Trailing twelve months"
+
+
+def _filed_values(facts, source) -> list[float]:
+    """The filed values a plain fact can stand for, with an engine presentation
+    correction named in its concept applied (FLYYQ files thousands as dollars)."""
+    scaled = _SCALED.search(source.get("concept") or "")
+    factor = (float(scaled.group(1)) * (-1 if scaled.group(2) else 1)) if scaled else 1.0
+    return [value * factor for value in _source_values(facts, source)]
+
+
+def _trailing_checks(row, facts):
+    """Trailing flows against the filings they name, and the figures built on them.
+
+    A rolled-forward figure must be its fiscal year plus the current year to date
+    less the prior year to date, each read from its own filing. One standing alone
+    is the company's newest annual figure: where the payload ships that annual
+    series with the identical source it must equal it, and the annual audit checks
+    that figure against the filing, derived and reconciled subtotals included.
+    Estimates are checked by _annualized_checks. Free cash flow is operating cash
+    flow less capital expenditure, and each margin is its figure over revenue."""
+    sources = row.get("sources") or {}
+    for field in _TRAILING_FLOWS:
+        source, shown = sources.get(field), row.get(field)
+        if shown is None or source is None or _ANNUALIZED.match(source.get("concept") or ""):
+            continue
+        metric = field.removeprefix("ttm_")
+        annual = row.get(f"annual_{metric}") or {}
+        if source == sources.get(metric) and annual:
+            newest = annual[max(annual, key=int)]
+            yield (("SOURCED-OK" if _close(shown, newest) else "SOURCED"), field, shown,
+                   newest, "the newest annual figure, audited as annual")
+            continue
+        rolled = (source.get("concept") or "").startswith(_ROLLED)
+        parts = (source.get("components") or []) if rolled else [source]
+        candidates = [_filed_values(facts, part) if part.get("accn") else [] for part in parts]
+        if not all(candidates) or (rolled and len(candidates) != 3):
+            yield "UNCHECKED", field, shown, None, "trailing inputs not in the cached filings"
+            continue
+        values = ([y + c - p for y in candidates[0] for c in candidates[1] for p in candidates[2]]
+                  if rolled else candidates[0])
+        matched = next((value for value in values if _close(shown, value)), None)
+        kind = ("DERIVED" if rolled else "SOURCED") + ("-OK" if matched is not None else "")
+        yield kind, field, shown, values[0] if matched is None else matched, source.get("tag")
+    ocf, capex, fcf = (row.get(k) for k in (
+        "ttm_operating_cash_flow", "ttm_capital_expenditure", "ttm_free_cash_flow"))
+    if fcf is not None:
+        expected = ocf - capex if ocf is not None and capex is not None else None
+        yield (("DERIVED-OK" if _close(fcf, expected) else "DERIVED"), "ttm_free_cash_flow",
+               fcf, expected, "trailing operating cash flow - capital expenditure")
+    revenue = row.get("ttm_revenue")
+    for margin, numerator in (("ttm_net_margin", "ttm_net_income"),
+                              ("ttm_operating_margin", "ttm_operating_income"),
+                              ("ttm_fcf_margin", "ttm_free_cash_flow")):
+        shown = row.get(margin)
+        if shown is None:
+            continue
+        value = row.get(numerator)
+        expected = value / revenue * 100 if value is not None and revenue else None
+        yield (("DERIVED-OK" if _close(shown, expected) else "DERIVED"), margin, shown,
+               expected, f"{numerator} / ttm_revenue x 100")
 
 
 def _edinet_cash_checks(row, facts):
@@ -2090,7 +2158,9 @@ def _one_moment(row: dict, facts: dict) -> list[tuple]:
     sheet = row.get("balance_sheet_date") or "9999"
     for name, source in (row.get("sources") or {}).items():
         parent = (source or {}).get("end")
-        if not parent:
+        # A trailing twelve months joins older periods by construction; its
+        # windows are checked by _trailing_checks, not as one balance-sheet moment.
+        if not parent or name in _TRAILING_FLOWS:
             continue
         parts = (source or {}).get("components") or ()
         signs = ["+", *re.findall(r" ([+-]) ", source.get("tag") or "")]
@@ -2655,7 +2725,8 @@ def _audit_row(row: dict, cache: Path, edgar=None) -> tuple[dict, list, list]:
             totals["derived_bad"] += 1
             lines.append(("DERIVED", name, shown, expected, formula))
     extra_checks = (list(_prior_history_checks(row, facts)) + list(_equity_checks(row, facts))
-                    + list(_annualized_checks(row, facts)))
+                    + list(_annualized_checks(row, facts))
+                    + list(_trailing_checks(row, facts)))
     if "_audit_edinet" in facts:
         extra_checks.extend(_edinet_cash_checks(row, facts))
     for line in extra_checks:

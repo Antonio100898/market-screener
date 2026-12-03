@@ -176,7 +176,7 @@ finally:client.close();engine.dispose()
 """)
         result=subprocess.run([sys.executable,str(script),str(job.job_id),str(job.occurrence_id),
             owner.NAMESPACE+job.parameters["operation_key"],job.parameters["operation_at"]],
-            cwd=os.getcwd(),env=os.environ.copy(),capture_output=True,text=True,timeout=20)
+            cwd=os.getcwd(),env={**os.environ,"PYTHONPATH":os.getcwd()},capture_output=True,text=True,timeout=20)
         assert result.returncode==0,result.stderr
         assert owner.load(owner.InventoryRoot,result.stdout.encode())==root
     finally:

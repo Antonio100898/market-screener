@@ -1,4 +1,4 @@
-import BrowserApiDashboard from "./api/BrowserApiDashboard.jsx";
+import BrowserApiDashboard from "./BrowserApiDashboard.jsx";
 
 export const metadata = {
   title: "Dashboard | Market Screener",

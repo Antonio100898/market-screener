@@ -1,6 +1,6 @@
 # Frontend runtimes
 
-Next.js is available alongside the existing Vite fallback. Both reuse the same React dashboard and proxy data requests to FastAPI.
+Next.js is the frontend. The Vite app remains as a fallback that reads `dashboard.json`; the Next.js app never requests that file. Both reuse the same React components and proxy data requests to FastAPI.
 
 ## Next.js locally
 
@@ -11,7 +11,7 @@ npm ci
 npm run dev:next
 ```
 
-Open http://127.0.0.1:3000 for the public introduction, or http://127.0.0.1:3000/dashboard for the existing screener and portfolio. The dashboard remains client-rendered and excluded from indexing. Its existing JSON read is preserved until the complete API migration is accepted.
+Open http://127.0.0.1:3000 for the public introduction, or http://127.0.0.1:3000/dashboard for the screener, tracked companies and portfolio. The dashboard is client-rendered and excluded from indexing.
 
 For a production build and server:
 
@@ -38,8 +38,10 @@ Set `SCREENER_SITE_ORIGIN` to the local frontend URL before building and startin
 
 `/blog`, `/guides`, and `/product` each include an authored local sample draft. Drafts and unverified company snapshots are noindex and excluded from the sitemap. The API currently reports source validity as NOT_ASSESSED. Company indexing awaits a verified publication-readiness contract; editorial indexing awaits publication approval. Robots rules do not replace access control on private routes.
 
-## Bounded screening preview
+## Dashboard data
 
-`/dashboard/api` is a separate, noindex preview. It reads the FastAPI `/api/v1` query contract and never reads `dashboard.json`. Python supplies filtering, ordering, Return Quality, full matching counts, global facets and the S&P 500 reference. The browser requests at most 100 rows per page. List, facets, reference and company detail use one published release. A new release resets the current query; checks run on focus, reconnect, visibility and once per minute while visible. This is release discovery, not an approved source freshness target.
+`/dashboard` keeps the Vite screen's layout: Research, Tracked and Portfolio pages, the S&P 500 reference, filters, sorting and the company panel. It reads companies only through the FastAPI `/api/v1` query contract. Python supplies filtering, ordering, Return Quality, matching counts, facets and the S&P 500 reference; the browser loads 100 rows at a time. List, facets, reference and company detail use one published release. A new release restarts the current query; checks run on focus, reconnect, visibility and once a minute while visible. An incompatible API contract shows a reload button.
 
-The preview shows unverified snapshot validity. It has no tracking or portfolio mutations, private filters, ingestion or derive controls. Those workflows remain in `/dashboard`. Company details reuse the existing disclosed default zero-assumption view and strict switch through pinned API detail requests. Private view persistence and figure revision history require their own backend contracts. Build, real API browser checks and financial release acceptance remain required before cutover.
+Tracked companies and the portfolio ledger come from FastAPI's `/tracked` and `/portfolio`. The Tracked page reads each tracked company from the shown release. Neither app offers manual ingestion controls: the server refreshes data on its own. Filters, search and sort are saved in this browser (`screener-view`, the same key as the Vite app) and survive a reload.
+
+The company panel shows the zero-assumption view when the release has one, and a "Strict view" notice when it does not. It lists published revisions of the company's stored figures (`/companies/{id}/revisions`) and the captured figure history. A new listing's P/E and P/S name their year-to-date estimate basis.

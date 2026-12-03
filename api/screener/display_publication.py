@@ -6,11 +6,13 @@ gate still own that proof. No source or mutable market reads occur at query time
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from concurrent.futures import ThreadPoolExecutor
+from itertools import islice
+from dataclasses import dataclass, field
 import hashlib
 import json
 from math import isfinite
-from typing import Mapping, Sequence
+from typing import Iterable, Mapping, Sequence
 
 from sqlalchemy import select
 
@@ -18,7 +20,30 @@ from .artifacts import SqlArtifactRepository, store_evidence
 from .company_projection import PROJECTION_REVISION, project_companies
 from .company_query_schema import release_company_projection
 from .complete_accounting import CompleteAccounting, load_accounting
-from .postgres import company_snapshot, company_snapshot_artifact, issuer, priced_security
+from .postgres import (company_snapshot, company_snapshot_artifact, data_release, evidence_artifact, issuer,
+                       priced_security, release_company)
+
+# Object reads and writes wait on the store, not the CPU; a few in flight hide that latency.
+IO_THREADS = 16
+# Bounds IN lists and the small captured objects held at once.
+BATCH = 2000
+
+
+def batches(values: Iterable, size: int = BATCH):
+    values = list(values)
+    for start in range(0, len(values), size):
+        yield values[start:start + size]
+
+
+def registered_artifacts(engine, hashes):
+    """Registry rows of the given artifacts, one query per batch. A registered artifact was read back when stored."""
+    registered = {}
+    with engine.connect() as connection:
+        for chunk in batches(set(hashes)):
+            registered.update((row.content_sha256, row) for row in connection.execute(select(
+                evidence_artifact.c.content_sha256, evidence_artifact.c.object_key, evidence_artifact.c.byte_size).where(
+                evidence_artifact.c.content_sha256.in_(chunk))))
+    return registered
 
 
 # Exact captured output fields. Raw provider inputs can also be retained in
@@ -37,10 +62,11 @@ CAPTURE_FIELDS = {
 class DisplayCompanyInput:
     security_id: int
     snapshot_id: int
-    strict_row: Mapping
+    # A row is a mapping or its JSON bytes; bytes keep a whole cohort small until preparation parses it.
+    strict_row: Mapping | bytes
     captures: Mapping[str, Mapping]
     source_observation_ids: tuple[int, ...] = ()
-    assumed_row: Mapping | None = None
+    assumed_row: Mapping | bytes | None = None
     assumption_unavailable_reason: str = "Pinned assumption inputs have not been assembled"
     exact_bundle_id: int | None = None
     expected_exact_run_key: str | None = None
@@ -52,7 +78,39 @@ class PreparedDisplayRelease:
     projection_revision: int
     input_bundle_sha256: str
     manifest_bytes: bytes
-    rows_bytes: bytes
+    # The canonical JSON array of projection rows, or that array's rows as a tuple of canonical
+    # objects; prepare() returns the tuple so no single buffer ever holds the whole release.
+    rows_bytes: bytes | tuple
+    # Artifacts this same preparation read back and hashed, or wrote and read back; verify() reads the rest.
+    verified_sha256s: frozenset = field(default=frozenset(), compare=False, repr=False)
+
+
+def joined_rows(prepared: PreparedDisplayRelease) -> bytes:
+    """The rows as one canonical JSON array."""
+    raw = prepared.rows_bytes
+    return b"[" + b",".join(raw) + b"]" if isinstance(raw, tuple) else raw
+
+
+class RowStream:
+    """The projection rows of a prepared release, parsed one at a time instead of all at once."""
+
+    def __init__(self, prepared: PreparedDisplayRelease):
+        raw = prepared.rows_bytes
+        self._parts = raw if isinstance(raw, tuple) else None
+        self._whole = json.loads(raw) if self._parts is None else None
+
+    def __len__(self):
+        return len(self._parts if self._whole is None else self._whole)
+
+    def __iter__(self):
+        if self._whole is not None:
+            yield from self._whole
+            return
+        for part in self._parts:
+            row = json.loads(part)
+            if not isinstance(row, dict):
+                raise ValueError("display row must be one JSON object")
+            yield row
 
 
 def canonical_bytes(value):
@@ -61,6 +119,22 @@ def canonical_bytes(value):
 
 def digest(value):
     return hashlib.sha256(canonical_bytes(value)).hexdigest()
+
+
+def projection_bytes(row, assumed: bytes | None) -> bytes:
+    """canonical_bytes of a typed projection row whose assumed payload is given as its own canonical bytes."""
+    raw = canonical_bytes(row)
+    if assumed is None:
+        return raw
+    head = b'{"assumed_payload":null'  # the first key of every projection row
+    if not raw.startswith(head):
+        raise ValueError("projection row must start with its assumed payload")
+    return b'{"assumed_payload":' + assumed + raw[len(head):]
+
+
+def _copy(row):
+    """A private parsed copy: caller mutation cannot change retained rows after preparation."""
+    return json.loads(row if isinstance(row, bytes) else canonical_bytes(row))
 
 
 def capture_fields(role, row):
@@ -103,6 +177,59 @@ class DisplayReleasePreparer:
     def _store(self, value):
         return store_evidence(canonical_bytes(value), "application/json", self.object_store, self.artifacts).content_sha256
 
+    def _store_many(self, values):
+        with ThreadPoolExecutor(IO_THREADS) as pool:
+            return list(pool.map(self._store, values))
+
+    def _read_many(self, hashes, *, keep=True):
+        """Verified bytes of each distinct artifact, read concurrently.
+
+        keep=False only proves the bytes exist with their hash and drops them."""
+        hashes = sorted(set(hashes))
+        registered = self._registered(hashes)
+        if len(registered) != len(hashes):
+            raise ValueError("verified evidence artifact does not exist")
+
+        def read(sha):
+            data = self.object_store.read_verified(registered[sha].object_key, sha, registered[sha].byte_size)
+            return data if keep else None
+        with ThreadPoolExecutor(IO_THREADS) as pool:
+            return dict(zip(hashes, pool.map(read, hashes)))
+
+    def _registered(self, hashes):
+        return registered_artifacts(self.engine, hashes)
+
+    def _published(self, snapshot_ids):
+        """Snapshots already selected by a published release, whose input bytes that publication verified.
+
+        Retained objects are immutable, so those inputs are not read again."""
+        published = set()
+        with self.engine.connect() as connection:
+            for chunk in batches(set(snapshot_ids)):
+                published.update(connection.scalars(select(release_company.c.snapshot_id).distinct().join(
+                    data_release, data_release.c.release_id == release_company.c.release_id).where(
+                    data_release.c.published_at.is_not(None), release_company.c.snapshot_id.in_(chunk))))
+        return published
+
+    @staticmethod
+    def _snapshot_inputs(connection, companies):
+        """Each company's canonical snapshot identity and its input artifacts, in two queries per batch."""
+        snapshots, inputs = {}, {}
+        for chunk in batches({company.snapshot_id for company in companies}):
+            for row in connection.execute(select(
+                    company_snapshot.c.snapshot_id, company_snapshot.c.security_id, company_snapshot.c.ticker,
+                    company_snapshot.c.snapshot_sha256, company_snapshot.c.payload_sha256,
+                    company_snapshot.c.canonical_payload["cik"].label("cik"), issuer.c.source_system,
+                    issuer.c.source_identifier).join(priced_security, priced_security.c.security_id == company_snapshot.c.security_id).join(
+                    issuer).where(company_snapshot.c.snapshot_id.in_(chunk))).mappings():
+                snapshots[row["snapshot_id"]] = row
+            for row in connection.execute(select(company_snapshot_artifact.c.snapshot_id, company_snapshot_artifact.c.content_sha256,
+                    company_snapshot_artifact.c.role).where(company_snapshot_artifact.c.snapshot_id.in_(chunk)).order_by(
+                    company_snapshot_artifact.c.snapshot_id, company_snapshot_artifact.c.role,
+                    company_snapshot_artifact.c.content_sha256)).mappings():
+                inputs.setdefault(row["snapshot_id"], []).append(dict(content_sha256=row["content_sha256"], role=row["role"]))
+        return snapshots, inputs
+
     def record_accounting(self, accounting: CompleteAccounting) -> str:
         """Retain diagnostic accounting without creating or activating a release."""
         accounting = self._verify_accounting(accounting)
@@ -131,126 +258,137 @@ class DisplayReleasePreparer:
             raise ValueError("display preparation requires a cohort and explicit financial verification limitations")
         # Copy first: caller mutation cannot change retained rows after preparation.
         # Copy row by row: one row of serialized bytes at a time, never the whole release.
-        strict = [json.loads(canonical_bytes(company.strict_row)) for company in companies]
-        projections = project_companies(strict)
-        rows, entries, tickers, ciks, securities = [], [], set(), set(), set()
-        for ordinal, (company, row, projection) in enumerate(zip(companies, strict, projections)):
-            with self.engine.connect() as connection:
-                snapshot = connection.execute(select(company_snapshot, issuer.c.source_system, issuer.c.source_identifier).join(
-                    priced_security, priced_security.c.security_id == company_snapshot.c.security_id).join(issuer).where(
-                    company_snapshot.c.snapshot_id == company.snapshot_id,
-                    company_snapshot.c.security_id == company.security_id)).mappings().one_or_none()
-                source_artifacts = [dict(artifact) for artifact in connection.execute(select(
-                    company_snapshot_artifact.c.content_sha256, company_snapshot_artifact.c.role,
-                ).where(company_snapshot_artifact.c.snapshot_id == company.snapshot_id).order_by(
-                    company_snapshot_artifact.c.role, company_snapshot_artifact.c.content_sha256,
-                )).mappings()]
-            if snapshot is None or row.get("ticker") != snapshot["ticker"]:
-                raise ValueError("display input must identify its exact canonical snapshot/security/ticker")
-            from .company_availability import validate_unavailable_row, validate_source_rows
-            unavailable = validate_unavailable_row(row)
-            if unavailable is not None:
-                assessment, diagnostic_sha256 = unavailable
-                if row != snapshot["canonical_payload"] or company.assumed_row is not None:
-                    raise ValueError("unavailable display must keep its exact diagnosis without assumptions")
-                if json.loads(self._read(diagnostic_sha256)) != assessment.json_record():
-                    raise ValueError("unavailable diagnostic artifact does not match the stored assessment")
-                from .publication import PublicationRepository
-                with self.engine.connect() as connection:
-                    actual = PublicationRepository._source_rows(connection, company.source_observation_ids)
-                validate_source_rows(assessment, diagnostic_sha256, actual)
-            sources = tuple(sorted(set(company.source_observation_ids)))
-            binding = None
-            if company.exact_bundle_id is None and company.expected_exact_run_key is not None:
-                raise ValueError("expected_exact_run_key requires exact_bundle_id")
-            if company.exact_bundle_id is not None:
-                from .figure_history import FigureHistoryRepository
-                with self.engine.connect() as connection:
+        # Projections rank the whole cohort from rows parsed one at a time; each row is parsed
+        # again on its own below, so the cohort is never held parsed at once.
+        projections = project_companies(_copy(company.strict_row) for company in companies)
+        from .company_availability import validate_unavailable_row, validate_source_rows
+        from .figure_history import FigureHistoryRepository
+        from .publication import PublicationRepository
+        publications = PublicationRepository(self.engine)
+        entries, parts, tickers, ciks, securities = [], [], set(), set(), set()
+        captured, unread_inputs = [], set()
+        published = self._published(company.snapshot_id for company in companies)
+        with self.engine.connect() as connection:
+            snapshots, snapshot_inputs = self._snapshot_inputs(connection, companies)
+            for ordinal, (company, projection) in enumerate(zip(companies, projections)):
+                row = _copy(company.strict_row)
+                snapshot = snapshots.get(company.snapshot_id)
+                source_artifacts = snapshot_inputs.get(company.snapshot_id, [])
+                if snapshot is None or snapshot["security_id"] != company.security_id or row.get("ticker") != snapshot["ticker"]:
+                    raise ValueError("display input must identify its exact canonical snapshot/security/ticker")
+                unavailable = validate_unavailable_row(row)
+                if unavailable is not None:
+                    assessment, diagnostic_sha256 = unavailable
+                    canonical = connection.scalar(select(company_snapshot.c.canonical_payload).where(
+                        company_snapshot.c.snapshot_id == company.snapshot_id))
+                    if row != canonical or company.assumed_row is not None:
+                        raise ValueError("unavailable display must keep its exact diagnosis without assumptions")
+                    if json.loads(self._read(diagnostic_sha256)) != assessment.json_record():
+                        raise ValueError("unavailable diagnostic artifact does not match the stored assessment")
+                    validate_source_rows(assessment, diagnostic_sha256,
+                                         PublicationRepository._source_rows(connection, company.source_observation_ids))
+                sources = tuple(sorted(set(company.source_observation_ids)))
+                binding = None
+                if company.exact_bundle_id is None and company.expected_exact_run_key is not None:
+                    raise ValueError("expected_exact_run_key requires exact_bundle_id")
+                if company.exact_bundle_id is not None:
                     binding = FigureHistoryRepository(self.engine).validate_publication_binding_on_connection(connection,
                         company.exact_bundle_id, security_id=company.security_id, snapshot_id=company.snapshot_id,
                         expected_run_key=company.expected_exact_run_key)
-                sources = tuple(sorted(set(sources) | set(binding["source_observation_ids"])))
-            if sources or capture_mode == "caller_captured_enrichment":
-                from .publication import PublicationRepository
-                with self.engine.connect() as connection:
-                    sources = PublicationRepository(self.engine)._bound_dependencies(connection, sources, company.security_id, company.snapshot_id)
-            for artifact in source_artifacts:
-                self._read(artifact["content_sha256"])
-            cik = row.get("cik")
-            canonical_cik = snapshot["canonical_payload"].get("cik")
-            if canonical_cik is None and snapshot["source_system"] == "SEC":
-                canonical_cik = snapshot["source_identifier"]
-            if cik != canonical_cik or not cik:
-                raise ValueError("display CIK must match canonical issuer identity")
-            if row["ticker"] in tickers or cik in ciks or company.security_id in securities:
-                raise ValueError("duplicate display ticker, CIK or security")
-            tickers.add(row["ticker"]); ciks.add(cik); securities.add(company.security_id)
-            if set(company.captures) != set(CAPTURE_FIELDS):
-                raise ValueError("every capture role must be present or explicitly absent")
-            captures = json.loads(canonical_bytes(company.captures))
-            for role, capture in captures.items():
-                expected = capture_fields(role, row)
-                if capture.get("status") == "ABSENT":
-                    if not capture.get("reason") or any(value not in (None, [], {}) for value in expected.values()):
-                        raise ValueError(f"absent {role} capture contradicts retained display fields")
-                elif capture.get("status") == "CAPTURED":
-                    content = json.loads(self._read(capture.get("artifact_sha256")))
-                    if content.get("role") != role or content.get("row_fields") != expected:
-                        raise ValueError(f"{role} capture does not match display inputs")
-                    if not content.get("provider") or not content.get("captured_at"):
-                        raise ValueError("captured inputs require provider and capture time")
-                    inputs = content.get("input_artifacts", [])
-                    if capture_mode == "caller_captured_enrichment" and not inputs:
-                        raise ValueError("caller captures require retained derivation input bytes")
-                    for artifact_hash in inputs:
-                        self._read(artifact_hash)
-                else:
-                    raise ValueError("unsupported input capture status")
-            enriched = {**row, **projection}
-            input_status = dict(capture_mode=capture_mode, financial_verification="REQUIRES_EXISTING_ENGINE_REGRESSION_GATE", limitations=list(limitations))
-            enriched["publication_inputs"] = input_status
-            assumed = None
-            if company.assumed_row is not None:
-                assumed = json.loads(canonical_bytes(company.assumed_row))
-                for role in CAPTURE_FIELDS:
-                    if role != "history" and capture_fields(role, assumed) != capture_fields(role, row):
-                        raise ValueError("assumed view must use the same captured market and metadata inputs")
-                if assumed.get("ticker") != row["ticker"] or assumed.get("cik") != cik or (assumed.get("assumption_mode") or {}).get("status") != "APPLIED":
-                    raise ValueError("assumed view requires pinned identity and explicit APPLIED disclosure")
-                assumed["publication_inputs"] = input_status
-            elif not company.assumption_unavailable_reason.strip():
-                raise ValueError("unavailable assumed view requires a reason")
-            entry = dict(security_id=company.security_id, snapshot_id=company.snapshot_id,
-                         snapshot_sha256=snapshot["snapshot_sha256"], canonical_payload_sha256=snapshot["payload_sha256"],
-                         canonical_input_artifacts=source_artifacts,
-                         strict_row_sha256=digest(enriched), assumed_row_sha256=digest(assumed) if assumed is not None else None,
-                         assumption_status="APPLIED" if assumed is not None else "UNAVAILABLE",
-                         assumption_unavailable_reason=company.assumption_unavailable_reason if assumed is None else None,
-                         source_observation_ids=list(sources), captures=captures,
-                         capture_mode=capture_mode, limitations=list(limitations))
-            if binding is not None:
-                entry.update({key: binding[key] for key in ("exact_bundle_id", "exact_bundle_sha256", "expected_exact_run_key")})
-            bundle = self._store(entry)
-            entries.append({**entry, "input_bundle_sha256": bundle})
-            rows.append(typed_projection(enriched, ordinal=ordinal, security_id=company.security_id, input_bundle_sha256=bundle, assumed_row=assumed))
+                    sources = tuple(sorted(set(sources) | set(binding["source_observation_ids"])))
+                if sources or capture_mode == "caller_captured_enrichment":
+                    sources = publications._bound_dependencies(connection, sources, company.security_id, company.snapshot_id)
+                if company.snapshot_id not in published:
+                    unread_inputs.update(artifact["content_sha256"] for artifact in source_artifacts)
+                cik = row.get("cik")
+                canonical_cik = snapshot["cik"]
+                if canonical_cik is None and snapshot["source_system"] == "SEC":
+                    canonical_cik = snapshot["source_identifier"]
+                if cik != canonical_cik or not cik:
+                    raise ValueError("display CIK must match canonical issuer identity")
+                if row["ticker"] in tickers or cik in ciks or company.security_id in securities:
+                    raise ValueError("duplicate display ticker, CIK or security")
+                tickers.add(row["ticker"]); ciks.add(cik); securities.add(company.security_id)
+                if set(company.captures) != set(CAPTURE_FIELDS):
+                    raise ValueError("every capture role must be present or explicitly absent")
+                captures = json.loads(canonical_bytes(company.captures))
+                for role, capture in captures.items():
+                    expected = capture_fields(role, row)
+                    if capture.get("status") == "ABSENT":
+                        if not capture.get("reason") or any(value not in (None, [], {}) for value in expected.values()):
+                            raise ValueError(f"absent {role} capture contradicts retained display fields")
+                    elif capture.get("status") == "CAPTURED":
+                        captured.append((role, capture.get("artifact_sha256"), expected))
+                    else:
+                        raise ValueError("unsupported input capture status")
+                enriched = {**row, **projection}
+                input_status = dict(capture_mode=capture_mode, financial_verification="REQUIRES_EXISTING_ENGINE_REGRESSION_GATE", limitations=list(limitations))
+                enriched["publication_inputs"] = input_status
+                assumed = None
+                if company.assumed_row is not None:
+                    assumed = _copy(company.assumed_row)
+                    for role in CAPTURE_FIELDS:
+                        if role != "history" and capture_fields(role, assumed) != capture_fields(role, row):
+                            raise ValueError("assumed view must use the same captured market and metadata inputs")
+                    if assumed.get("ticker") != row["ticker"] or assumed.get("cik") != cik or (assumed.get("assumption_mode") or {}).get("status") != "APPLIED":
+                        raise ValueError("assumed view requires pinned identity and explicit APPLIED disclosure")
+                    assumed["publication_inputs"] = input_status
+                    assumed = canonical_bytes(assumed)  # kept as bytes: the cohort's assumed views are never all parsed at once
+                elif not company.assumption_unavailable_reason.strip():
+                    raise ValueError("unavailable assumed view requires a reason")
+                entry = dict(security_id=company.security_id, snapshot_id=company.snapshot_id,
+                             snapshot_sha256=snapshot["snapshot_sha256"], canonical_payload_sha256=snapshot["payload_sha256"],
+                             canonical_input_artifacts=source_artifacts,
+                             strict_row_sha256=digest(enriched), assumed_row_sha256=hashlib.sha256(assumed).hexdigest() if assumed is not None else None,
+                             assumption_status="APPLIED" if assumed is not None else "UNAVAILABLE",
+                             assumption_unavailable_reason=company.assumption_unavailable_reason if assumed is None else None,
+                             source_observation_ids=list(sources), captures=captures,
+                             capture_mode=capture_mode, limitations=list(limitations))
+                if binding is not None:
+                    entry.update({key: binding[key] for key in ("exact_bundle_id", "exact_bundle_sha256", "expected_exact_run_key")})
+                # A bundle is the content address of its canonical entry; it is written after the checks below.
+                bundle = digest(entry)
+                entries.append({**entry, "input_bundle_sha256": bundle})
+                typed = typed_projection(enriched, ordinal=ordinal, security_id=company.security_id, input_bundle_sha256=bundle)
+                if assumed is not None:
+                    typed["assumption_status"] = "APPLIED"
+                parts.append(projection_bytes(typed, assumed))
+        for batch in batches(captured):
+            contents = self._read_many(sha for _, sha, _ in batch)
+            for role, sha, expected in batch:
+                content = json.loads(contents[sha])
+                if content.get("role") != role or content.get("row_fields") != expected:
+                    raise ValueError(f"{role} capture does not match display inputs")
+                if not content.get("provider") or not content.get("captured_at"):
+                    raise ValueError("captured inputs require provider and capture time")
+                inputs = content.get("input_artifacts", [])
+                if capture_mode == "caller_captured_enrichment" and not inputs:
+                    raise ValueError("caller captures require retained derivation input bytes")
+                unread_inputs.update(inputs)
+        self._read_many(unread_inputs, keep=False)
+        bundles = self._store_many({key: value for key, value in entry.items() if key != "input_bundle_sha256"} for entry in entries)
+        if bundles != [entry["input_bundle_sha256"] for entry in entries]:
+            raise ValueError("stored company input bundle differs from its content address")
+        verified = unread_inputs | {sha for _, sha, _ in captured} | set(bundles)
         manifest = dict(contract_revision=2 if any(company.exact_bundle_id is not None for company in companies) else 1, projection_revision=PROJECTION_REVISION,
                         financial_verification="REQUIRES_EXISTING_ENGINE_REGRESSION_GATE", members=entries)
         if _accounting is not None:
             _accounting.validate_artifacts(entries)
             manifest.update(contract_revision=3, complete_accounting=_accounting.model_dump(mode="json"))
         manifest_bytes = canonical_bytes(manifest)
-        return PreparedDisplayRelease(PROJECTION_REVISION, self._store(manifest), manifest_bytes, canonical_bytes(rows))
+        return PreparedDisplayRelease(PROJECTION_REVISION, self._store(manifest), manifest_bytes, tuple(parts),
+                                      verified_sha256s=frozenset(verified))
 
     def verify(self, prepared: PreparedDisplayRelease):
         if prepared.projection_revision != PROJECTION_REVISION or self._read(prepared.input_bundle_sha256) != prepared.manifest_bytes:
             raise ValueError("display release manifest/revision does not match verified bytes")
-        manifest, rows = json.loads(prepared.manifest_bytes), json.loads(prepared.rows_bytes)
+        manifest, rows = json.loads(prepared.manifest_bytes), RowStream(prepared)
         if manifest.get("contract_revision") not in (1, 2, 3) or manifest.get("projection_revision") != PROJECTION_REVISION:
             raise ValueError("unsupported display manifest contract")
         if manifest["contract_revision"] == 3:
             from .sources.sec_json import decode_object
             manifest = decode_object(prepared.manifest_bytes, "complete display manifest")
-            rows = decode_object(b'{"rows":' + prepared.rows_bytes + b'}', "complete display rows")["rows"]
+            rows = decode_object(b'{"rows":' + joined_rows(prepared) + b'}', "complete display rows")["rows"]
             if any(type(value) is not int for value in (manifest["contract_revision"],
                     manifest["projection_revision"], prepared.projection_revision)):
                 raise ValueError("complete display revisions require exact integers")
@@ -270,6 +408,8 @@ class DisplayReleasePreparer:
         members = manifest["members"]
         if len(rows) != len(members) or not rows:
             raise ValueError("display projection coverage differs from manifest")
+        published = self._published(entry["snapshot_id"] for entry in members)
+        unread_inputs = set()
         for ordinal, (entry, row) in enumerate(zip(members, rows)):
             keys = {"exact_bundle_id", "exact_bundle_sha256", "expected_exact_run_key"}
             present = keys.intersection(entry)
@@ -282,21 +422,31 @@ class DisplayReleasePreparer:
                         security_id=entry["security_id"], snapshot_id=entry["snapshot_id"], expected_run_key=entry["expected_exact_run_key"])
                 if identity["exact_bundle_sha256"] != entry["exact_bundle_sha256"]:
                     raise ValueError("display exact graph hash differs from sealed binding")
-            for artifact in entry["canonical_input_artifacts"]:
-                self._read(artifact["content_sha256"])
+            if entry["snapshot_id"] not in published:
+                unread_inputs.update(artifact["content_sha256"] for artifact in entry["canonical_input_artifacts"])
             bundle = row["input_bundle_sha256"]
-            if bundle != entry["input_bundle_sha256"] or json.loads(self._read(bundle)) != {key: value for key, value in entry.items() if key != "input_bundle_sha256"}:
+            # Bundles are content-addressed canonical entries: a changed entry cannot keep its bundle.
+            if bundle != entry["input_bundle_sha256"] or bundle != digest(
+                    {key: value for key, value in entry.items() if key != "input_bundle_sha256"}):
                 raise ValueError("company input manifest differs from retained bytes")
             if digest(row["enriched_payload"]) != entry["strict_row_sha256"] or (digest(row["assumed_payload"]) if row["assumed_payload"] is not None else None) != entry["assumed_row_sha256"]:
                 raise ValueError("display rows differ from retained hashes")
             expected = typed_projection(row["enriched_payload"], ordinal=ordinal, security_id=entry["security_id"], input_bundle_sha256=bundle, assumed_row=row["assumed_payload"])
             if row != expected:
                 raise ValueError("typed query values differ from the actual projected row")
-            for capture in entry["captures"].values():
-                if capture["status"] == "CAPTURED":
-                    content = json.loads(self._read(capture["artifact_sha256"]))
-                    for artifact_hash in content.get("input_artifacts", []):
-                        self._read(artifact_hash)
+        trusted = prepared.verified_sha256s
+        for batch in batches(members):
+            bundles = self._read_many(entry["input_bundle_sha256"] for entry in batch
+                                      if entry["input_bundle_sha256"] not in trusted)
+            for entry in batch:
+                if entry["input_bundle_sha256"] in bundles and json.loads(bundles[entry["input_bundle_sha256"]]) != {
+                        key: value for key, value in entry.items() if key != "input_bundle_sha256"}:
+                    raise ValueError("company input manifest differs from retained bytes")
+            contents = self._read_many(capture["artifact_sha256"] for entry in batch for capture in entry["captures"].values()
+                                       if capture["status"] == "CAPTURED" and capture["artifact_sha256"] not in trusted)
+            for content in contents.values():
+                unread_inputs.update(json.loads(content).get("input_artifacts", []))
+        self._read_many(unread_inputs - trusted, keep=False)
         return manifest, rows
 
     @staticmethod
@@ -313,7 +463,13 @@ class DisplayReleasePreparer:
                     expected_run_key=entry.get("expected_exact_run_key"))
                 if identity["exact_bundle_sha256"] != entry.get("exact_bundle_sha256"):
                     raise ValueError("display exact graph hash differs from sealed binding")
-            snapshot = connection.execute(select(company_snapshot).where(company_snapshot.c.snapshot_id == entry["snapshot_id"])).mappings().one()
-            if snapshot["snapshot_sha256"] != entry["snapshot_sha256"] or snapshot["payload_sha256"] != entry["canonical_payload_sha256"]:
-                raise ValueError("canonical display selection changed")
-        connection.execute(release_company_projection.insert(), [dict(release_id=release_id, **row) for row in rows])
+        for batch in batches(manifest["members"]):
+            stored = {row.snapshot_id: (row.snapshot_sha256, row.payload_sha256) for row in connection.execute(select(
+                company_snapshot.c.snapshot_id, company_snapshot.c.snapshot_sha256, company_snapshot.c.payload_sha256).where(
+                company_snapshot.c.snapshot_id.in_([entry["snapshot_id"] for entry in batch])))}
+            for entry in batch:
+                if stored.get(entry["snapshot_id"]) != (entry["snapshot_sha256"], entry["canonical_payload_sha256"]):
+                    raise ValueError("canonical display selection changed")
+        rows = iter(rows)
+        while batch := [dict(release_id=release_id, **row) for row in islice(rows, 500)]:
+            connection.execute(release_company_projection.insert(), batch)

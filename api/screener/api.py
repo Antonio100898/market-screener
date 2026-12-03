@@ -20,7 +20,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from sqlalchemy.exc import SQLAlchemyError
 
-from . import auth, evidence, jobs, portfolio, profiles, store, sync
+from . import assumed_view, auth, evidence, jobs, portfolio, profiles, store, sync
 from .automatic_ingestion import start_automatic_ingestion, stop_automatic_ingestion
 from .company_query_api import router as company_query_router
 from .captured_metadata import latest_quarterly_from_submissions
@@ -256,13 +256,12 @@ def _portfolio_rows() -> tuple[dict, dict[str, dict]]:
 _PRICE = ("fiscal-year-end market price", "price")
 _REVENUE = ("same-year revenue", "revenue")
 _NET_INCOME = ("same-year net income", None)
-_SHARES = ("same-year share count", ("bvps", "tbvps", "ncavps", "sps"))
+_SHARES = ("same-year share count", ("bvps", "tbvps", "sps"))
 _ANNUAL_RATIO_INPUTS = {
     "pe": (_PRICE, ("vintage trailing EPS", None)),
     "pe3": (_PRICE, ("three-year average EPS", None)),
     "pb": (_PRICE, ("common book value per share", "bvps")),
     "ptbv": (_PRICE, ("tangible book value per share", "tbvps")),
-    "pncav": (_PRICE, ("net current asset value per share", "ncavps")),
     "ps": (_PRICE, ("revenue per share", "sps")),
     "dividends_per_share": (("dividends per share as reported", "dividends_per_share"),),
     "current_ratio": (("same-year current assets", None),
@@ -395,39 +394,13 @@ def company_dashboard(ticker: str):
     if base is None:
         raise HTTPException(404, f"{wanted} is not in the current dashboard")
     latest_quarterly_filing = _latest_quarterly_filing(base["cik"])
-
     conn = store.connect()
     try:
-        try:
-            bundle = evidence.EvidenceLoader(conn, _edgar).load(
-                base["cik"], base.get("ticker"))
-            status, derived = sync._derive_evidence(
-                bundle, assume_absent_zero=True)
-        except Exception:
-            derived, status = None, "error"
-        if derived is None or status not in {"ok", "pending_facts"}:
-            # the strict shipped row is the panel's fallback
-            return _with_quarterly_filing(base, latest_quarterly_filing)
-        closes = store.price_history(conn, base["cik"])
-        fx_row = {**base, **derived}
-        fx_records = {pair: store.fx_history(conn, *pair)
-                      for pair in sync._fx_pairs(fx_row)}
+        shipped = assumed_view.assumed_row(conn, base, client=_edgar, captured_fx=False)
     finally:
         conn.close()
-
-    row = {**base, **derived}
-    sync._set_fx_records(row, fx_records)
-    sync.apply_price(row, row.get("price"))
-    sync._price_the_ratio_history(
-        row, closes, fx_records.get((sync._quote_currency(row), sync._reporting_currency(row))))
-    for key in _STRICT_KEYS:
-        row[key] = base.get(key)
-    filled = _fill_assumed_ratio_gaps(row)
-    assumed = _assumed_fields(row)
-    shipped = sync.ship_row(row)
-    # detail-only: which shown figures rest on a zero that was never reported
-    shipped["assumed_zero"] = {"fields": assumed, "ratios": filled}
-    return _with_quarterly_filing(shipped, latest_quarterly_filing)
+    # the strict shipped row is the panel's fallback
+    return _with_quarterly_filing(base if shipped is None else shipped, latest_quarterly_filing)
 
 
 def _portfolio_response(conn, selected: dict) -> dict:

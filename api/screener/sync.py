@@ -35,7 +35,7 @@ from itertools import islice
 from concurrent.futures import (FIRST_COMPLETED, Executor, ProcessPoolExecutor,
                                 ThreadPoolExecutor, as_completed, wait)
 from contextlib import contextmanager
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass, asdict, replace
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from math import isfinite
@@ -416,6 +416,9 @@ def _derive_result(cik: str, ticker: str, facts: dict,
             "paid": {str(y): _duration_source(
                 snap.annual_dividends_paid[y], snap.reporting_currency)
                 for y in dividend_years if y in snap.annual_dividends_paid},
+            **({"per_share_withheld": {str(y): why for y, why in sorted(
+                snap.withheld_dividends_per_share.items()) if y in dividend_years}}
+               if set(snap.withheld_dividends_per_share) & set(dividend_years) else {}),
         },
         # the yield is struck on the company's newest fiscal year, and only when
         # that year reported dividends per share
@@ -426,7 +429,6 @@ def _derive_result(cik: str, ticker: str, facts: dict,
         # income tag generally does not.
         "annual_preferred_dividends": {str(y): float(v) for y, v in
                                        sorted(snap.annual_preferred_dividends.items())} or None,
-        "ttm_net_income": float(snap.ttm_net_income) if snap.ttm_net_income is not None else None,
         "assumptions": sorted(snap.assumed_zero),
         # prose_gaps reads the share-conversion note at export
         "context_notes": list(snap.context_notes),
@@ -446,6 +448,7 @@ def _derive_result(cik: str, ticker: str, facts: dict,
         "annual_gross_profit": {str(y): float(f.value)
                                 for y, f in sorted(snap.annual_gross_profit.items())},
         "ttm_revenue": float(snap.ttm_revenue) if snap.ttm_revenue is not None else None,
+        **_trailing_fields(snap),
         "annual_operating_income": {str(y): float(f.value)
                                     for y, f in sorted(snap.annual_operating_income.items())},
         "profitability": _profitability(snap, computed_ratios),
@@ -542,7 +545,9 @@ def _derive_result(cik: str, ticker: str, facts: dict,
                 max(normalize._series_years(snap.annual_eps), default=None)))),
             # an annualized estimate names the year-to-date fact it scales
             ("ttm_eps", _annualized_source(snap.ttm_eps_inputs)),
-            ("ttm_revenue", _annualized_source(snap.ttm_revenue_inputs)),
+            ("ttm_revenue", _trailing_source(snap.ttm_revenue_inputs)),
+            *((f"ttm_{name}", _trailing_source(inputs))
+              for name, (_, inputs) in snap.trailing_flows.items()),
         ) if src is not None},
     }
     adapter = facts.get("_adapter") or {}
@@ -716,7 +721,7 @@ def _restate_historical_ratios(ratios: dict, receipt_ratio: Decimal) -> None:
     if receipt_ratio <= 0 or receipt_ratio == 1:
         return
     for values in ratios.values():
-        for key in ("bvps", "tbvps", "ncavps", "sps"):
+        for key in ("bvps", "tbvps", "sps"):
             if values.get(key) is not None:
                 values[key] *= float(receipt_ratio)
 
@@ -823,25 +828,90 @@ def _annualized_source(inputs) -> dict | None:
     return None
 
 
+def _trailing_source(inputs) -> dict | None:
+    """Where a trailing figure comes from: the year-to-date fact an estimate
+    scales, the audited year standing alone, or that year plus the current year
+    to date less the prior year's same months."""
+    if len(inputs) == 1:
+        return _source(inputs[0])
+    if len(inputs) != 3:
+        return None
+    year, current, prior = (fact.provenance for fact in inputs)
+    return _provenance_source(replace(
+        current,
+        concept="Trailing twelve months (fiscal year + year to date - prior year to date)",
+        tag=f"{year.tag} + {current.tag} - {prior.tag}",
+        period_start=prior.period_end + timedelta(days=1) if prior.period_end else None,
+        components=(year, current, prior)))
+
+
+def _trailing_window(inputs) -> tuple[str, date]:
+    return _trailing_basis(inputs, dated=True), normalize._newest_period_end(inputs)
+
+
+def _trailing_fields(snap) -> dict:
+    """Trailing flows and margins for display, each with the period it covers.
+
+    A margin is shown only when its numerator covers the same window as revenue;
+    a cash flow figure is free cash flow only when capital expenditure covers the
+    operating cash flow's window. Missing stays missing."""
+    flows = snap.trailing_flows
+    out: dict = {}
+    if snap.ttm_revenue is not None:
+        out["ttm_revenue_basis"] = _trailing_basis(snap.ttm_revenue_inputs, dated=True)
+    for name in ("net_income", "operating_income"):
+        if name in flows:
+            value, inputs = flows[name]
+            out[f"ttm_{name}"] = float(value)
+            out[f"ttm_{name}_basis"] = _trailing_basis(inputs, dated=True)
+    fcf = fcf_inputs = None
+    if "operating_cash_flow" in flows:
+        ocf, ocf_inputs = flows["operating_cash_flow"]
+        out["ttm_operating_cash_flow"] = float(ocf)
+        out["ttm_cash_flow_basis"] = _trailing_basis(ocf_inputs, dated=True)
+        if "capital_expenditure" in flows:
+            capex, capex_inputs = flows["capital_expenditure"]
+            if _trailing_window(capex_inputs) == _trailing_window(ocf_inputs):
+                out["ttm_capital_expenditure"] = float(capex)
+                fcf, fcf_inputs = ocf - capex, ocf_inputs
+                out["ttm_free_cash_flow"] = float(fcf)
+    revenue = snap.ttm_revenue
+    if revenue is not None and revenue >= _MARGIN_FLOOR:
+        window = _trailing_window(snap.ttm_revenue_inputs)
+        for key, value, inputs in (
+                ("ttm_net_margin", *flows.get("net_income", (None, ()))),
+                ("ttm_operating_margin", *flows.get("operating_income", (None, ()))),
+                ("ttm_fcf_margin", fcf, fcf_inputs)):
+            if value is not None and _trailing_window(inputs) == window:
+                out[key] = round(float(value / revenue * 100), 4)
+    return out
+
+
 def _ttm_basis(snap) -> str:
-    """The period behind the trailing EPS, named. One annual fact standing alone is
-    the audited year, not a trailing twelve months."""
-    inputs = snap.ttm_eps_inputs
+    """The period behind the trailing EPS, named."""
+    return _trailing_basis(snap.ttm_eps_inputs)
+
+
+def _trailing_basis(inputs, *, dated: bool = False) -> str:
+    """The period behind a trailing figure, named. One annual fact standing alone
+    is the audited year, not a trailing twelve months. `dated` names the end of a
+    rolled-forward window too, so figures on different windows read differently."""
     if len(inputs) == 1 and (estimate := normalize.annualized_basis(inputs[0])):
         return estimate
     if len(inputs) == 1:
         p = inputs[0].provenance
         if p.period_start and p.period_end and (p.period_end - p.period_start).days > 300:
             return f"fiscal year to {p.period_end.isoformat()}"
-    return "latest 12 months"
+    end = normalize._newest_period_end(inputs)
+    return f"12 months to {end.isoformat()}" if dated and inputs else "latest 12 months"
 
 
 def _asset_quality(snap, gaap: dict) -> tuple[dict, dict]:
     """Current asset-protection diagnostics with exact balance-sheet evidence.
 
-    Haircut-adjusted NCAV is deliberately absent: a liquidation haircut is an
-    investor assumption, not a filed fact. These ratios keep the reported book
-    and NCAV lenses factual and expose the composition that can weaken them.
+    A liquidation haircut is an investor assumption, not a filed fact, so none
+    is applied; these figures keep the reported book factual and expose what
+    can weaken it.
     """
     end = snap.balance_sheet_date
     inventory = normalize._at_period_end(
@@ -853,10 +923,6 @@ def _asset_quality(snap, gaap: dict) -> tuple[dict, dict]:
     investments = normalize._at_period_end(
         gaap, "ShortTermInvestments", normalize.SHORT_TERM_INVESTMENT_TAGS, end)
     common_equity = _common_equity(snap)
-    ncav = (
-        Decimal(str(_ncavps(snap))) * snap.shares_outstanding.value
-        if _ncavps(snap) is not None and snap.shares_outstanding is not None
-        else None)
 
     def pct(value: Decimal | None, base: Decimal | None) -> float | None:
         return (float(value / base * 100)
@@ -882,9 +948,7 @@ def _asset_quality(snap, gaap: dict) -> tuple[dict, dict]:
             pct(goodwill + intangibles, common_equity)
             if goodwill is not None and intangibles is not None else None),
         "inventory": float(inventory.value) if inventory is not None else None,
-        "inventory_to_ncav": pct(inventory.value if inventory else None, ncav),
         "receivables": float(receivables.value) if receivables is not None else None,
-        "receivables_to_ncav": pct(receivables.value if receivables else None, ncav),
         "cash": float(plain_cash.value) if plain_cash is not None else None,
         "short_term_investments": (
             float(investments.value) if investments is not None else None),
@@ -1231,6 +1295,10 @@ _DISPLAYED_FIELDS = frozenset({
     "price_history_warning", "data_pending",
     "currency", "quote_currency", "reporting_currency", "price_reporting_currency", "fx",
     "shares", "ttm_eps", "ttm_basis", "ttm_revenue", "bvps", "ncavps", "tbvps",
+    "ttm_revenue_basis", "ttm_net_income", "ttm_net_income_basis",
+    "ttm_operating_income", "ttm_operating_income_basis", "ttm_operating_cash_flow",
+    "ttm_capital_expenditure", "ttm_free_cash_flow", "ttm_cash_flow_basis",
+    "ttm_net_margin", "ttm_operating_margin", "ttm_fcf_margin",
     "pe", "ptbv", "annual_eps", "latest_fy", "annual_revenue", "annual_weighted_shares",
     "current_assets", "current_liabilities", "long_term_debt", "short_term_debt",
     "debt", "operating_lease_liability", "lease_adjusted_debt", "debt_to_equity",
@@ -1880,41 +1948,6 @@ def filing_shares_sync(conn, progress=_print_progress) -> None:
     progress(f"done: {changed} companies with new class counts", len(ciks), len(ciks))
 
 
-def listing_age(conn, progress=_print_progress) -> None:
-    """First-ever SEC filing date, for companies whose EPS record starts after
-    2011. The windowed defensive tests need this corroboration: a record that
-    begins late can mean a young company (LEVI, 2019) or an old company whose
-    tag is young (ARCC's BDC per-share element starts 2020, the company 2004) —
-    XBRL alone cannot tell the two apart."""
-    edgar = EdgarClient()
-    store.migrate(conn)
-    todo = []
-    for row in store.dashboard_rows(conn):
-        if row.get("first_filed"):
-            continue
-        years = [int(y) for y in (row.get("annual_eps") or {})]
-        if years and min(years) > 2011:
-            todo.append(row["cik"])
-    progress(f"{len(todo)} companies need a listing age")
-    for i, cik in enumerate(todo, 1):
-        try:
-            d = edgar.submissions(cik)
-        except (EdgarError, NoXbrlDataError):
-            continue
-        filings = d.get("filings") or {}
-        dates = [f["filingFrom"] for f in (filings.get("files") or []) if f.get("filingFrom")]
-        recent = (filings.get("recent") or {}).get("filingDate") or []
-        if recent:
-            dates.append(min(recent))
-        if dates:
-            store.set_first_filed(conn, cik, min(dates))
-        if i % 100 == 0:
-            conn.commit()
-            progress("listing ages", i, len(todo))
-    conn.commit()
-    progress("done", len(todo), len(todo))
-
-
 def insiders(conn, progress=_print_progress) -> None:
     """Current management holdings for every company (P-18).
 
@@ -2262,7 +2295,7 @@ def _retain_inline_annual(edgar: EdgarClient, cik: str) -> tuple[str, str]:
             "files": records,
         }
         try:
-            _verified_inline_manifest(manifest, edgar.cache_dir, cik)
+            supplement = _verified_inline_manifest(manifest, edgar.cache_dir, cik)
         except ValueError as exc:
             if str(exc) != "retained Inline-XBRL statement has no coherent annual balance":
                 raise
@@ -2336,7 +2369,12 @@ def _retain_inline_annual(edgar: EdgarClient, cik: str) -> tuple[str, str]:
     # Parsing all verified retained inputs is the publication gate. A partial or
     # unsupported filing remains only an inactive accession directory.
     if relationship is not None:
-        _verified_inline_manifest(manifest, edgar.cache_dir, cik)
+        supplement = _verified_inline_manifest(manifest, edgar.cache_dir, cik)
+    # A supplement that contradicts a retained Company Facts value would fail
+    # every derive of this filer; it stays inactive instead.
+    facts_path = edgar.cache_dir / f"companyfacts_{cik}.json"
+    if facts_path.exists():
+        inline_xbrl.merge_missing_facts(json.loads(facts_path.read_text()), supplement)
     encoded = inline_xbrl.manifest_bytes(manifest)
     manifest_path = inline_xbrl.current_manifest_path(edgar.cache_dir, cik)
     changed = not manifest_path.exists() or manifest_path.read_bytes() != encoded
@@ -3299,7 +3337,7 @@ def _per_share_reference(row: dict | None) -> dict:
     return {
         "annual_eps": dict(row.get("annual_eps") or {}),
         "annual_ratios": {
-            year: {field: values.get(field) for field in ("bvps", "tbvps", "ncavps")}
+            year: {field: values.get(field) for field in ("bvps", "tbvps")}
             for year, values in (row.get("annual_ratios") or {}).items()
         },
     }
@@ -3367,7 +3405,7 @@ def _per_share_restatement_factors(previous: dict | None, row: dict) -> tuple[De
     old_ratios = previous.get("annual_ratios") or {}
     new_ratios = row.get("annual_ratios") or {}
     for year in set(old_ratios) & set(new_ratios):
-        for field in ("bvps", "tbvps", "ncavps"):
+        for field in ("bvps", "tbvps"):
             observe(old_ratios[year].get(field), new_ratios[year].get(field))
     return tuple(factors)
 
@@ -3456,7 +3494,7 @@ def _price_the_ratio_history(row: dict, closes, fx_record=None) -> None:
         eps = vintage.get(cutoff)
         if eps and eps > 0:
             values["pe"] = round(price / float(eps), 2)
-        for key, book in (("pb", "bvps"), ("ptbv", "tbvps"), ("pncav", "ncavps"), ("ps", "sps")):
+        for key, book in (("pb", "bvps"), ("ptbv", "tbvps"), ("ps", "sps")):
             if values.get(book, 0) > 0:
                 values[key] = round(price / values[book], 2)
 
@@ -3908,7 +3946,7 @@ def quotes(conn, progress=_print_progress) -> None:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("command", choices=["bootstrap", "bulk", "metadata", "daily",
-                                        "derive", "export", "quotes", "listing-age", "insiders",
+                                        "derive", "export", "quotes", "insiders",
                                         "cover", "inline", "dera", "filing-shares",
                                         "ifrs-import", "edinet-import",
                                         "edinet-rebuild",
@@ -3947,8 +3985,6 @@ def main(argv=None) -> int:
         daily(conn, args.days)
     elif args.command == "derive":
         derive(conn, all_snapshots=args.all_snapshots, every=args.every, workers=args.workers)
-    elif args.command == "listing-age":
-        listing_age(conn)
     elif args.command == "insiders":
         insiders(conn)
     elif args.command == "cover":

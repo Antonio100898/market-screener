@@ -500,6 +500,8 @@ class FinancialSnapshot:
     # (and receipt) basis, and dividends paid from the cash-flow statement. A year
     # with no reported figure is absent, never zero.
     annual_dividends_per_share: dict[int, Fact] = field(default_factory=dict)
+    # Years whose reported full-year figure is a per-payment rate, with the reason.
+    withheld_dividends_per_share: dict[int, str] = field(default_factory=dict)
     annual_dividends_paid: dict[int, Fact] = field(default_factory=dict)
     # The weighted denominator each annual EPS was struck on. This is a reported
     # filing fact, unlike total net income / EPS, which is invalid when the two
@@ -523,6 +525,9 @@ class FinancialSnapshot:
     annual_revenue: dict[int, Fact] = field(default_factory=dict)
     ttm_revenue: Decimal | None = None
     ttm_revenue_inputs: tuple[Fact, ...] = ()
+    # Trailing net income, operating income, operating cash flow and capital
+    # expenditure for display: (value, the facts it was struck from).
+    trailing_flows: dict[str, tuple[Decimal, tuple[Fact, ...]]] = field(default_factory=dict)
     annual_gross_profit: dict[int, Fact] = field(default_factory=dict)
     annual_operating_income: dict[int, Fact] = field(default_factory=dict)
     # mezzanine (temporary) equity senior to common — set only when it must be

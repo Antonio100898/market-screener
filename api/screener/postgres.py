@@ -766,6 +766,19 @@ release_company_lineage = Table(
     CheckConstraint("assessment IN ('COMPLETE', 'NOT_ASSESSED')", name="ck_release_company_lineage"),
 )
 
+release_company_exit = Table(
+    "release_company_exit", metadata,
+    Column("release_id", BigInteger, ForeignKey("data_release.release_id", name="fk_release_exit_release"), nullable=False),
+    Column("security_id", BigInteger, nullable=False),
+    Column("parent_release_id", BigInteger, nullable=False),
+    Column("reason", Text, nullable=False),
+    PrimaryKeyConstraint("release_id", "security_id", name="pk_release_company_exit"),
+    ForeignKeyConstraint(["parent_release_id", "security_id"], ["release_company.release_id", "release_company.security_id"],
+                         name="fk_release_exit_parent_member"),
+    CheckConstraint("length(trim(reason)) > 0", name="ck_release_company_exit_reason"),
+    CheckConstraint("parent_release_id < release_id", name="ck_release_company_exit_parent"),
+)
+
 release_company_source = Table(
     "release_company_source", metadata,
     Column("release_id", BigInteger, nullable=False),

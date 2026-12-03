@@ -262,6 +262,13 @@
    ]
   },
   {
+   "cik": "0000200406",
+   "ticker": "JNJ",
+   "reasons": [
+    "audit-2026-12-02: operating income derived from pretax less nonoperating lines"
+   ]
+  },
+  {
    "cik": "0000275880",
    "ticker": "PSN",
    "reasons": [
@@ -329,6 +336,13 @@
    "ticker": "HNRG",
    "reasons": [
     "regress-flagged:refresh-2026-11-24-regress199.log"
+   ]
+  },
+  {
+   "cik": "0000797465",
+   "ticker": "STLY",
+   "reasons": [
+    "audit-2026-12-02: derived and reconciled operating income as trailing figure"
    ]
   },
   {
@@ -759,6 +773,13 @@
    "ticker": "APHD",
    "reasons": [
     "stale-facts"
+   ]
+  },
+  {
+   "cik": "0001498710",
+   "ticker": "FLYYQ",
+   "reasons": [
+    "audit-2026-12-02: presentation-scale corrected annual net income"
    ]
   },
   {

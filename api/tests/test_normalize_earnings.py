@@ -2302,6 +2302,20 @@ def test_revenue_takes_the_total_over_its_own_contract_component():
     assert float(_annual_revenue(gaap)[2025].value) == 8908e6
 
 
+def test_a_year_nobody_reported_stays_missing_and_older_years_stay():
+    """Creatd filed no FY2023 report, then tagged FY2024-FY2025 in its prospectus.
+    The missing year is a gap, not the end of its 2018-2022 revenue history; a
+    reported year more than three years away still cannot prove itself."""
+    years = {2014: 9e6, 2018: 1e6, 2019: 1.2e6, 2020: 1.1e6, 2021: 4.3e6,
+             2022: 4.8e6, 2024: 1.5e6, 2025: 1.3e6}
+    gaap = {"Revenues": tagdata("USD", [
+        dur(f"{y}-01-01", f"{y}-12-31", v, accn=f"k{y}", filed=f"{y+1}-02-15")
+        for y, v in years.items()])}
+    from screener.normalize import _annual_revenue
+    series = _annual_revenue(gaap)
+    assert sorted(series) == [2018, 2019, 2020, 2021, 2022, 2024, 2025]
+
+
 def test_regulated_utility_revenue_continues_after_generic_tag_stops():
     """ONE Gas stopped tagging `Revenues` after FY2022 and continued the same
     consolidated top line as `RegulatedOperatingRevenue`. The utility tag must

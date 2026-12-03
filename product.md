@@ -79,6 +79,23 @@ unless explicitly identified above as accepted owner decisions.
 
 ## Decision history
 
+- 2026-12-02: Owner decided the backend refreshes automatically every day:
+  new filings, recompute, the full checks, then a new database release. Changes
+  go live without review only on companies with new or corrected filings since
+  the last run; any other change stops the run, keeps the current release live
+  and shows the failure. Lost source files that companies need (e.g. SEC inline
+  filings for CNI and AERO) are downloaded again.
+
+- 2026-12-02: Owner decided the Next.js dashboard keeps the user's filters across
+  a page reload, and has no manual download controls: data refresh runs
+  automatically on the backend (P-05). Owner accepted lighter publish checks:
+  inputs verified in an earlier release are not re-read, and stored objects are
+  verified by content hash.
+
+- 2026-12-02: Owner decided that a company re-registered under a new SEC CIK
+  (for example a new holding company, as Exxon Mobil in 2026) keeps only the new
+  registration's history; the predecessor's years are not joined.
+
 - 2026-11-26: Owner decided that new listings without an annual report show
   full-year figures estimated from year-to-date quarters, labeled as estimates,
   and that tagged audited full years in an IPO prospectus count as annual (P-21).

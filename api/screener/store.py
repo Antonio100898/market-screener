@@ -17,7 +17,7 @@ from .sources import cover, insiders
 
 # Bump when normalisation changes meaning; snapshots below this are recomputed
 # from stored raw facts, with no refetching.
-ENGINE_VERSION = 200  # P-21: annualized estimates for filers with no annual report, prospectus full years as annual, class-summed share counts
+ENGINE_VERSION = 202  # trailing flows: a scale-corrected year is not rolled with its quarters
 
 DEFAULT_DB = Path.home() / ".cache" / "graham-screener" / "screener.db"
 _WRITE_ATTEMPTS = 5   # a recompute must not fail because the site was being read
@@ -36,7 +36,7 @@ CREATE TABLE IF NOT EXISTS company (
     sector        TEXT,   -- coarse, investor-facing grouping of the SIC code
     exchange      TEXT,
     filer_size    TEXT,
-    first_filed   TEXT,   -- the company's first-ever SEC filing date; gates windowed tests
+    first_filed   TEXT,   -- the company's first-ever SEC filing date
     events_from   TEXT,   -- oldest filing the event scan could see; the window it may claim
     incorporation TEXT,   -- SEC's state-or-country code; a digit in it means non-US
     listed        TEXT    -- 'y' from SEC, or 'external' for an explicitly imported primary listing

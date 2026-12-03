@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from bisect import bisect_right
 from math import isfinite
-from typing import Any, Mapping, Sequence
+from typing import Any, Iterable, Mapping, Sequence
 
 
 PROJECTION_REVISION = 1
@@ -249,7 +249,11 @@ def _quality_inputs(row: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def return_quality_percentiles(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    qualities = [_quality_inputs(row) for row in rows]
+    return _ranked([_quality_inputs(row) for row in rows])
+
+
+def _ranked(qualities: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Score each company's quality inputs against the whole cohort's."""
     cohorts = {key: sorted(quality[key] for quality in qualities if _finite(quality[key]))
                for key, _ in _METRICS}
     for quality in qualities:
@@ -277,14 +281,16 @@ def return_quality_percentiles(rows: Sequence[Mapping[str, Any]]) -> list[dict[s
     return qualities
 
 
-def project_companies(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    """Return aligned, persistable projections; pass the entire release, never a page."""
+def project_companies(rows: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Return aligned, persistable projections; pass the entire release, never a page.
+
+    Rows are read once, in order, so a caller may parse them one at a time: only the small
+    projections and quality inputs are kept until the cohort is ranked."""
     from .company_availability import validate_unavailable_row
+    projections, qualities = [], []
     for row in rows:
         validate_unavailable_row(row)
-    qualities = return_quality_percentiles(rows)
-    projections = []
-    for row, quality in zip(rows, qualities):
+        qualities.append(_quality_inputs(row))
         price = valuation_price(row)
         ncav = row.get("ncavps")
         usable_ncav = ncav is not None and price is not None and ncav > 0
@@ -299,10 +305,12 @@ def project_companies(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]
             "pncav": float(price) / float(ncav) if usable_ncav else None,
             "idx": _first(row.get("index_memberships"), []), "pe3": pe3(row),
             # settled once at export by sync.apply_price; never recomputed here
-            "pe": row.get("pe"), "returnQuality": quality,
+            "pe": row.get("pe"), "returnQuality": None,
             "dividendYield": row.get("dividend_yield"),
             "roic": (row.get("owner_earnings") or {}).get("all_capex_return"),
             "profile": _first(row.get("graham_profile"), "REVIEW"),
             "hay": " ".join(str(value) for value in fields if value).lower(),
         })
+    for projection, quality in zip(projections, _ranked(qualities)):
+        projection["returnQuality"] = quality
     return projections

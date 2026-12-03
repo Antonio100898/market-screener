@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Callable, Iterable
+from typing import Callable, Iterable, Mapping
 
 from sqlalchemy import BigInteger, exists, func, literal, select, update
 from sqlalchemy.dialects.postgresql import insert
@@ -15,7 +15,7 @@ from .figure_history import FigureHistoryRepository
 from .postgres import (
     active_data_release, company_snapshot, company_snapshot_artifact, current_company_snapshot, data_release,
     issuer, priced_security, publication_candidate, publication_candidate_source,
-    release_candidate, release_company, source_item, source_observation, source_item_current,
+    release_candidate, release_company, release_company_exit, source_item, source_observation, source_item_current,
 )
 
 
@@ -304,8 +304,11 @@ class PublicationRepository:
         return self._publish(lease, request_key=request_key, candidate_ids=candidate_ids,
                              expected_parent_release_id=expected_parent_release_id)
 
-    def _publish(self, lease, *, request_key, candidate_ids, expected_parent_release_id, _display=None):
+    def _publish(self, lease, *, request_key, candidate_ids, expected_parent_release_id, _display=None, _exits=None):
         key = _key(request_key)
+        exits = _exit_reasons(_exits or {})
+        if exits and (_display is None or expected_parent_release_id is None):
+            raise ValueError("a company can leave only a display release that has a parent")
         ids = tuple(sorted({_id("candidate_ids", value) for value in candidate_ids}))
         if not ids and _display is None:
             raise ValueError("candidate_ids must not be empty")
@@ -330,7 +333,7 @@ class PublicationRepository:
             self._jobs._lock_live_lease(connection, lease, self._clock)
             for (snapshot_id, _, _), admission in admissions.items():
                 self._require_primary_plan(connection, snapshot_id, admission)
-            existing = self._existing_release(connection, key, parent, ids, _display)
+            existing = self._existing_release(connection, key, parent, ids, _display, exits)
             if existing is not None:
                 return existing
             if active != parent:
@@ -384,6 +387,10 @@ class PublicationRepository:
                 accounting = load_accounting(canonical_bytes(_display[1]["complete_accounting"]))
                 accounting.validate_publication(parent, memberships, rows)
             merged = {row["security_id"]: dict(snapshot_id=row["snapshot_id"], exact_bundle_id=row["exact_bundle_id"]) for row in memberships}
+            if not set(exits) <= set(merged) or set(exits) & set(changed):
+                raise ValueError("a leaving company must be a parent member and cannot also be a candidate")
+            for security in exits:  # it leaves this release; earlier releases keep its rows
+                del merged[security]
             merged.update(changed)
             memberships = [dict(security_id=security, **binding) for security, binding in sorted(merged.items())]
             for row in rows:
@@ -406,10 +413,12 @@ class PublicationRepository:
                             primary_plan=admissions.get(plan_key))
                     elif entry["capture_mode"] != "regression_import":
                         raise PublicationSourceMismatch("captured display requires recorded canonical source lineage")
-            return self._activate(connection, lease, key, parent, memberships, ids, _display)
+            return self._activate(connection, lease, key, parent, memberships, ids, _display, exits)
 
     def publish_display(self, lease: LeaseToken, *, request_key: str, candidate_ids: Iterable[int] = (),
-                        expected_parent_release_id: int | None, prepared, object_store) -> DataReleaseRecord:
+                        expected_parent_release_id: int | None, prepared, object_store,
+                        exits: Mapping[int, str] | None = None) -> DataReleaseRecord:
+        """``exits`` names parent members that leave this release, each with its reason."""
         # S3 verification precedes the transaction and source/lease lock waits.
         from .display_publication import DisplayReleasePreparer
         preparer = DisplayReleasePreparer(self.engine, object_store)
@@ -418,7 +427,7 @@ class PublicationRepository:
             raise ValueError("complete display requires publish_complete_display")
         return self._publish(lease, request_key=request_key, candidate_ids=candidate_ids,
                             expected_parent_release_id=expected_parent_release_id,
-                            _display=(prepared, manifest, rows, preparer))
+                            _display=(prepared, manifest, rows, preparer), _exits=exits)
 
     def publish_complete_display(self, lease: LeaseToken, *, request_key: str,
                                  expected_parent_release_id: int | None, prepared, object_store) -> DataReleaseRecord:
@@ -435,7 +444,7 @@ class PublicationRepository:
             candidate_ids=[m.candidate_id for m in accounting.selected_members if m.candidate_id is not None],
             expected_parent_release_id=expected_parent_release_id, _display=(prepared, manifest, rows, preparer))
 
-    def _activate(self, connection, lease, key, parent, memberships, candidate_ids, display=None):
+    def _activate(self, connection, lease, key, parent, memberships, candidate_ids, display=None, exits=None):
         FigureHistoryRepository.require_membership_contract_on_connection(connection,
             [member["exact_bundle_id"] for member in memberships if member.get("exact_bundle_id") is not None])
         self._jobs._lock_live_lease(connection, lease, self._clock)
@@ -447,6 +456,9 @@ class PublicationRepository:
         ).returning(data_release)).mappings().one()
         release_id = row["release_id"]
         connection.execute(release_company.insert(), [dict(release_id=release_id, **member) for member in memberships])
+        if exits:
+            connection.execute(release_company_exit.insert(), [dict(release_id=release_id, security_id=security,
+                parent_release_id=parent, reason=reason) for security, reason in sorted(exits.items())])
         if candidate_ids:
             connection.execute(release_candidate.insert(), [dict(release_id=release_id, candidate_id=candidate) for candidate in candidate_ids])
         if display is not None:
@@ -502,7 +514,7 @@ class PublicationRepository:
             publication_candidate_source.c.candidate_id == candidate_id,
         ).order_by(publication_candidate_source.c.source_observation_id)))
 
-    def _existing_release(self, connection, key, parent, ids, display=None):
+    def _existing_release(self, connection, key, parent, ids, display=None, exits=None):
         row = connection.execute(select(data_release).where(data_release.c.request_key == key)).mappings().one_or_none()
         if row is None:
             return None
@@ -511,7 +523,10 @@ class PublicationRepository:
         ).order_by(release_candidate.c.candidate_id)))
         revision = None if display is None else display[0].projection_revision
         bundle = None if display is None else display[0].input_bundle_sha256
-        if row["published_at"] is None or row["parent_release_id"] != parent or recorded != ids or row["projection_revision"] != revision or row["input_bundle_sha256"] != bundle:
+        recorded_exits = dict(connection.execute(select(release_company_exit.c.security_id, release_company_exit.c.reason).where(
+            release_company_exit.c.release_id == row["release_id"])).all())
+        if (row["published_at"] is None or row["parent_release_id"] != parent or recorded != ids or row["projection_revision"] != revision
+                or row["input_bundle_sha256"] != bundle or recorded_exits != (exits or {})):
             raise PublicationIdentityConflict("publication request key identifies different inputs")
         FigureHistoryRepository.require_release_contract_on_connection(connection, row["release_id"])
         return self._release_record(connection, row)
@@ -644,6 +659,15 @@ class PublicationRepository:
             latest = current_observation_id(connection, row["source_item_id"])
             if row["source_observation_id"] != latest or row["state"] != "present":
                 raise StalePublicationSource("candidate source revision changed or is not present; revalidate")
+
+
+def _exit_reasons(exits: Mapping[int, str]) -> dict[int, str]:
+    result = {}
+    for security, reason in exits.items():
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValueError("a leaving company requires its reason")
+        result[_id("exit security_id", security)] = reason.strip()
+    return result
 
 
 def _id(name, value):

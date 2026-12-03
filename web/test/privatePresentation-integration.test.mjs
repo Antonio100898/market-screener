@@ -75,21 +75,28 @@ test("all supported columns reorder identical header and cell markup together; e
   assert.match(empty, /<tbody><tr/);
 });
 
-test("initial browser-component markup contains no unacknowledged private defaults or ownerless view import", async (t) => {
+test("the dashboard opens with this browser's saved filters, and unreadable storage starts unfiltered", async (t) => {
   const priorWindow = globalThis.window, priorStorage = globalThis.localStorage;
   globalThis.window = { location: { search: "" }, innerWidth: 1000, innerHeight: 800 };
-  globalThis.localStorage = { getItem(key) { assert.notEqual(key, "screener-view"); return null; } };
   t.after(() => {
     if (priorWindow === undefined) delete globalThis.window; else globalThis.window = priorWindow;
     if (priorStorage === undefined) delete globalThis.localStorage; else globalThis.localStorage = priorStorage;
   });
   const dashboard = new URL("../src/ApiDashboard.jsx", import.meta.url);
   const { default: Dashboard } = await import(await compile(await readFile(dashboard, "utf8"), dashboard.href));
+  const saved = { q: "pipeline", sectors: ["Energy"], venues: [], indexes: [], peMin: 5, peMax: null,
+    capMin: null, capMax: null, sort: [{ key: "mcap", dir: 1 }], scroll: 120 };
+  globalThis.localStorage = { getItem: (key) => key === "screener-view" ? JSON.stringify(saved) : null };
   const html = render(Dashboard, {});
-  assert.match(html, /Shared screening preview/);
+  assert.match(html, /Research<\/button>.*Tracked.*Portfolio/, "the dashboard keeps the Research, Tracked and Portfolio pages");
+  assert.match(html, /value="pipeline"/, "the saved search is restored");
   assert.match(html, /Loading published screening data/);
-  assert.doesNotMatch(html, /Saved revision|Visible columns|Presentation revisions/);
+  assert.doesNotMatch(html, /dashboard\.json|Saved revision|Visible columns|Presentation revisions/);
   assert.equal((html.match(/class="search"/g) ?? []).length, 1);
+  for (const storage of [{ getItem() { throw new Error("blocked"); } }, { getItem: () => "{not json" }, { getItem: () => null }]) {
+    globalThis.localStorage = storage;
+    assert.match(render(Dashboard, {}), /class="search" aria-label="Search companies" placeholder="Search…" value=""/);
+  }
 });
 
 test("existing manual move controls change ordered columns without changing a view", async () => {

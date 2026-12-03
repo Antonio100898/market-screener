@@ -24,7 +24,7 @@ from screener.company_query_schema import release_company_projection
 from screener.publication import PublicationRepository, PublicationIdentityConflict, StalePublicationSource
 from screener.source_observations import SourceObservationRepository, SourceItemIdentity
 from screener.source_validity import accepted_witnesses
-from screener.display_publication import DisplayReleasePreparer, PreparedDisplayRelease, canonical_bytes
+from screener.display_publication import DisplayReleasePreparer, PreparedDisplayRelease, canonical_bytes, joined_rows
 from test_publication_storage import storage, NOW, _claim, _source, _company, _metadata_and_document, pytestmark
 from test_figure_history_storage import bound_bundle
 from test_display_publication_storage import _input
@@ -365,7 +365,7 @@ def test_binding_rejects_another_actual_snapshot_and_unsealed_graph(storage):
 def test_manifest_two_immutable_graph_identity_forgery_is_rejected(storage,field,value):
     parts=setup(storage)
     preparer,objects,company,prepared=prepare_display(storage,parts)
-    manifest=json.loads(prepared.manifest_bytes);rows=json.loads(prepared.rows_bytes)
+    manifest=json.loads(prepared.manifest_bytes);rows=json.loads(joined_rows(prepared))
     entry=manifest["members"][0];entry[field]=value
     payload={k:v for k,v in entry.items() if k!="input_bundle_sha256"}
     entry["input_bundle_sha256"]=preparer._store(payload)

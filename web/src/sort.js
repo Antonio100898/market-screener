@@ -1,3 +1,5 @@
+import { tablePe } from "./screen.js";
+
 const DEFAULT_SORT = { key: "fit", dir: 1 };
 
 export function normalizeSort(value) {
@@ -56,4 +58,27 @@ export function tableSort(saved, allowed) {
     .map((item) => (LEGACY_SORT_KEYS.has(item.key) ? { ...DEFAULT_TABLE_SORT } : item))
     .filter((item) => allowed.has(item.key));
   return kept.length ? normalizeSort(kept) : [{ ...DEFAULT_TABLE_SORT }];
+}
+
+// null means "no value" — never a number. Returning Infinity here would park
+// those rows at the top as soon as the sort flipped to descending.
+/** A table row's value for a sort key, as compareRows reads it. */
+export function rowSortValue(r, key) {
+  if (key === "ticker") return r.ticker ?? "";
+  if (key === "sector") return r.sector ?? null;
+  if (key === "name") return r.name ?? "";
+  if (key === "pe") return tablePe(r);
+  if (key === "pe3") return r.pe3 ?? null;
+  if (key === "dividend") return r.dividendYield == null ? null : -r.dividendYield;
+  // the interesting end is the most beaten-down, so sort those to the top
+  if (key === "offhigh")
+    return r.price_stats?.pct_below_52w_high == null
+      ? null : -r.price_stats.pct_below_52w_high;
+  if (key === "price") return r.priceUsd;
+  if (key === "mcap") return r.mcapUsd == null ? null : -r.mcapUsd;
+  // sorted by the visible positive-year count; negative puts the most first
+  if (key === "eps10") return r.eps10 ? -r.eps10.positive : null;
+  if (key === "returns")
+    return r.returnQuality.score == null ? null : -r.returnQuality.score;
+  return 0;
 }

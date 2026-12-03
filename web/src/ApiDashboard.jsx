@@ -1,16 +1,21 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import AppHeader from "./AppHeader.jsx";
 import CompanyTable from "./CompanyTable.jsx";
 import DashboardFilters from "./DashboardFilters.jsx";
 import MarketReference from "./MarketReference.jsx";
 import Detail from "./Detail.jsx";
 import IntrinsicValueTool from "./IntrinsicValueTool.jsx";
-import { updateSort } from "./sort.js";
+import { compareRows, rowSortValue, updateSort } from "./sort.js";
+import { matcher, readSavedBrowserView, saveView } from "./view.js";
+import Portfolio from "./Portfolio.jsx";
+import TradeModal from "./TradeModal.jsx";
+import { usePage, usePortfolio, useTracked } from "./privateLedger.js";
 import { payloadWarnings } from "./warnings.js";
-import { createQuerySession, emptyQueryState, initialQueryView, queryFiltersActive, readPinnedDetail } from "./querySession.js";
+import { createQuerySession, emptyQueryState, initialQueryView, queryFiltersActive, readPinnedDetail, readTrackedRows, refreshNotice } from "./querySession.js";
 import WorkspacePresentation from "./WorkspacePresentation.jsx";
 import { createWorkspaceSession } from "./workspaceSession.js";
 
-function PinnedDetail({ selected, release, onClose, onRestart }) {
+function PinnedDetail({ selected, release, onClose, onRestart, ...ledger }) {
   const [row, setRow] = useState(null);
   const [error, setError] = useState(null);
   const [attempt, setAttempt] = useState(0);
@@ -28,7 +33,7 @@ function PinnedDetail({ selected, release, onClose, onRestart }) {
     });
     return () => controller.abort();
   }, [selected, load, attempt]);
-  if (row) return <Detail row={row} onClose={onClose} loadAssumedRow={load} historyContext={{ security_id: selected.security_id, release_id: release }} />;
+  if (row) return <Detail row={row} onClose={onClose} loadAssumedRow={load} historyContext={{ security_id: selected.security_id, release_id: release }} {...ledger} />;
   return <><div className="scrim" onClick={onClose} /><aside className="detail clean-detail">
     <button className="close-btn" onClick={onClose} aria-label="Close company details">×</button>
     <h2>{selected.ticker}</h2>
@@ -37,8 +42,36 @@ function PinnedDetail({ selected, release, onClose, onRestart }) {
   </aside></>;
 }
 
+/** The tracked companies' rows in the shown release. */
+// ponytail: one detail request per tracked company; use a server tracked-only query once private queries exist.
+function useTrackedRows(list, release, enabled) {
+  const [state, setState] = useState({ rows: [], missing: [], loading: true, error: null });
+  useEffect(() => {
+    if (!enabled || release == null) return undefined;
+    const controller = new AbortController();
+    setState((old) => ({ ...old, loading: true, error: null }));
+    readTrackedRows(list, release, controller.signal)
+      .then((result) => setState({ ...result, rows: result.rows.map((row) => ({ ...row, warnings: payloadWarnings(row) })), loading: false, error: null }))
+      .catch((error) => { if (!controller.signal.aborted) setState({ rows: [], missing: [], loading: false, error: error.message }); });
+    return () => controller.abort();
+  }, [list, release, enabled]);
+  return state;
+}
+
+const dataAsOf = (published) => {
+  const date = new Date(published);
+  return Number.isNaN(date.getTime()) ? published : date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+};
+
+/** The filters, search and sort this browser saved, in the Vite app's format and key;
+ * an unreadable or absent saved view starts unfiltered. */
+function savedQueryView() {
+  try { return readSavedBrowserView().view; }
+  catch { return initialQueryView(); }
+}
+
 export default function ApiDashboard({ accountContext = null }) {
-  const [view, setView] = useState(initialQueryView);
+  const [view, setView] = useState(savedQueryView);
   const [state, setState] = useState(emptyQueryState);
   const [session] = useState(() => createQuerySession(setState));
   const [selected, setSelected] = useState(null);
@@ -84,6 +117,12 @@ export default function ApiDashboard({ accountContext = null }) {
   }, [session, view, applicationBlocked, accountContext]);
   useEffect(() => { setSelected(null); }, [state.generation]);
   useEffect(() => {
+    // a private workspace draft is that account's view, not this browser's
+    if (!contextCurrent || workspace.getState().draft) return;
+    const { q, sectors, venues, indexes, peMin, peMax, capMin, capMax, sort } = view;
+    saveView({ q, sectors, venues, indexes, peMin, peMax, capMin, capMax, sort });
+  }, [view, contextCurrent]);
+  useEffect(() => {
     const check = () => {
       if (!blocked.current && sessionContext.current === requestedContext.current && document.visibilityState !== "hidden") session.check();
     };
@@ -105,41 +144,106 @@ export default function ApiDashboard({ accountContext = null }) {
     else applyView({ ...viewRef.current, ...(typeof patch === "function" ? patch(viewRef.current) : patch) });
   };
   const clear = () => changeView((current) => ({ ...initialQueryView(), q: current.q, sort: current.sort }));
+  const [page, navigate] = usePage();
+  const [portfolioQ, setPortfolioQ] = useState("");
+  const [trackedQ, setTrackedQ] = useState("");
+  const [tradeTarget, setTradeTarget] = useState(null);
+  const { tracked, trackedList, trackingError, toggleTracked } = useTracked();
+  const { portfolioData, setPortfolioData, portfolioError, portfolioLoading, loadPortfolio,
+    deleteTrade, portfolioCiks, portfolioMatches } = usePortfolio(page, portfolioQ);
+  const ready = !applicationBlocked && state.phase === "ready" && state.view === view;
+  const notice = refreshNotice(state.refresh);
+  const release = ready ? state.release : null;
+  const trackedRows = useTrackedRows(trackedList, release?.release_id, page === "tracked");
+  const trackedView = useMemo(() => {
+    const match = matcher(trackedQ);
+    return (match ? match(trackedRows.rows) : [...trackedRows.rows])
+      .sort((a, b) => compareRows(a, b, view.sort, rowSortValue));
+  }, [trackedRows.rows, trackedQ, view.sort]);
   const rows = state.rows.map((row) => ({ ...row, warnings: payloadWarnings(row) }));
+  const more = () => {
+    if (!blocked.current && sessionContext.current === requestedContext.current) session.more();
+  };
+  // As in the file-based screen, the next page loads when the reader nears the end.
+  const loadMoreRef = useRef(null);
+  const moreRef = useRef(more);
+  moreRef.current = more;
+  useEffect(() => {
+    const node = loadMoreRef.current;
+    if (!node || typeof IntersectionObserver === "undefined") return undefined;
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) moreRef.current();
+    }, { rootMargin: "600px" });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [state.cursor, page]);
+  const sortBy = (key, additive) => changeView((current) => ({ sort: updateSort(current.sort, key, additive) }));
+  const recordTrade = (row) => setTradeTarget(row ?? {});
+  const ledger = { tracked, portfolioCiks, onToggleTracked: toggleTracked };
+  const header = <AppHeader page={page} onNavigate={navigate} portfolioData={portfolioData} trackedCount={tracked.size}
+    summary={release ? `${release.total.toLocaleString()} companies · engine v${release.engine_revisions.join(", ")}` : "Published screening data"}
+    q={page === "tracked" ? trackedQ : visibleView.q}
+    setQ={page === "tracked" ? setTrackedQ : (q) => changeView({ q })}
+    matches={page === "tracked" ? trackedView.length : state.matched}
+    portfolioQ={portfolioQ} setPortfolioQ={setPortfolioQ} portfolioMatches={portfolioMatches} />;
+  const tradeModal = tradeTarget !== null && portfolioData && (
+    // ponytail: the company picker lists loaded and tracked rows only; a search-backed picker can replace it.
+    <TradeModal portfolio={portfolioData.portfolio} rows={[...rows, ...trackedRows.rows]}
+                initialRow={tradeTarget.cik ? tradeTarget : null}
+                onClose={() => setTradeTarget(null)}
+                onSaved={(next) => { setPortfolioData(next); setTradeTarget(null); loadPortfolio(); }} />);
+  if (page === "portfolio") return <><div className="app">
+    {header}
+    <Portfolio data={portfolioData} loading={portfolioLoading} error={portfolioError} query={portfolioQ}
+               onRecordTrade={recordTrade} onDeleteTrade={deleteTrade} onDataChange={setPortfolioData} />
+    {tradeModal}
+  </div><IntrinsicValueTool /></>;
   return <><div className="app">
-    <header className="app-header"><div>
-      <h1>Market Screener</h1><p className="sub">Shared screening preview</p>
-      <nav className="app-nav"><a href="/dashboard">Current dashboard and portfolios</a><a href="/">Public pages</a></nav>
-    </div><div className="searchwrap">
-      <input className="search" aria-label="Search companies" placeholder="Search…" maxLength={1000}
-        value={visibleView.q} onChange={(event) => changeView({ q: event.target.value })} />
-    </div></header>
-    <p className="sub">Snapshot validity is unverified. Tracking and portfolios are available in the current dashboard.</p>
-    {contextCurrent && presentation && <WorkspacePresentation state={presentation} session={workspace} />}
+    {header}
+    {contextCurrent && presentation && presentation.phase !== "denied" && <WorkspacePresentation state={presentation} session={workspace} />}
     {!applicationBlocked && state.phase === "loading" && <p className="msg" role="status">Loading published screening data…</p>}
-    {!applicationBlocked && state.phase === "error" && <p className="msg err" role="alert">{state.error} <button onClick={restart}>Retry</button></p>}
-    {!applicationBlocked && state.phase === "ready" && state.view === view && <>
-      <p className="sub">Data release {state.release.release_id} · published {state.release.published_at}
-        {" · "}{state.release.total.toLocaleString()} companies · engine {state.release.engine_revisions.join(", ")}
+    {!applicationBlocked && state.phase === "error" && <p className="msg err" role="alert">{state.error}{" "}
+      {state.reload ? <button onClick={() => window.location.reload()}>Reload page</button> : <button onClick={restart}>Retry</button>}</p>}
+    {trackingError && <div className="msg err">{trackingError}</div>}
+    {release && <>
+      <p className="sub release-line">Data as of {dataAsOf(release.published_at)}, release {release.release_id}
         {" · "}<button className="linkish" onClick={restart}>Refresh snapshot</button></p>
-      <MarketReference overview={state.overview} />
-      <DashboardFilters view={view} onChange={changeView}
-        facets={state.facets} total={state.release.total} matched={state.matched}
-        activeFilters={queryFiltersActive(view)} onClear={clear} />
-      <CompanyTable rows={rows} sort={view.sort} columns={columns}
-        onSort={(key, additive) => changeView((current) => ({ sort: updateSort(current.sort, key, additive) }))}
-        onSelect={setSelected} />
-      <p className="sub">Loaded {rows.length.toLocaleString()} of {state.matched.toLocaleString()} matching companies.</p>
-      {state.error && <p className="msg err" role="alert">{state.error}</p>}
-      {state.cursor && <div className="load-more"><button className="linkish" disabled={state.moreLoading} onClick={() => {
-        if (!blocked.current && sessionContext.current === requestedContext.current) session.more();
-      }}>
-        {state.moreLoading ? "Loading…" : "Load more"}</button></div>}
-      {state.matched === 0 && <p className="msg">{state.matchesAnywhere > 0
-        ? <>{state.matchesAnywhere.toLocaleString()} companies match outside these filters. <button className="linkish" onClick={clear}>Search everything</button></>
-        : view.q.trim() ? `Nothing matches “${view.q.trim()}”.` : "No companies match these filters."}</p>}
-      {selected && <PinnedDetail key={`${state.release.release_id}:${selected.security_id}`} selected={selected}
-        release={state.release.release_id} onClose={() => setSelected(null)} onRestart={restart} />}
+      {notice.failure && <p className="msg err refresh-failure" role="alert">{notice.failure}</p>}
+      {notice.warnings.map((warning) => <p key={warning} className="msg refresh-warning" role="status">{warning}</p>)}
+      {page === "screener" ? <>
+        <MarketReference overview={state.overview} />
+        <DashboardFilters view={view} onChange={changeView}
+          facets={state.facets} total={release.total} matched={state.matched}
+          activeFilters={queryFiltersActive(view)} onClear={clear} />
+        <CompanyTable rows={rows} sort={view.sort} columns={columns} onSort={sortBy} onSelect={setSelected} {...ledger} />
+        {state.error && <p className="msg err" role="alert">{state.error}</p>}
+        {state.cursor && <div ref={loadMoreRef} className="load-more" aria-live="polite"><button className="linkish" disabled={state.moreLoading} onClick={more}>
+          {state.moreLoading ? "Loading…" : `Load more (${Math.min(100, state.matched - rows.length).toLocaleString()})`}</button></div>}
+        {state.matched === 0 && state.matchesAnywhere > 0 && <p className="msg">
+          No match inside the current filters, but <b>{state.matchesAnywhere.toLocaleString()}</b> elsewhere.{" "}
+          <button className="linkish" onClick={clear}>search everything</button></p>}
+        {state.matched === 0 && state.matchesAnywhere === 0 && visibleView.q.trim() &&
+          <p className="msg dim">Nothing matches “{visibleView.q.trim()}”.</p>}
+      </> : <>
+        <div className="filters graham-controls">
+          <span className="showing">
+            {trackedQ.trim() ? `showing ${trackedView.length.toLocaleString()} of ` : ""}{trackedRows.rows.length.toLocaleString()} tracked compan{trackedRows.rows.length === 1 ? "y" : "ies"} · Research filters do not apply here
+          </span>
+          <span className="sort-help">Shift-click headers to add sort</span>
+        </div>
+        {trackedRows.loading && <p className="msg" role="status">Loading tracked companies…</p>}
+        {trackedRows.error && <p className="msg err" role="alert">{trackedRows.error}</p>}
+        <CompanyTable rows={trackedView} sort={view.sort} columns={columns} onSort={sortBy} onSelect={setSelected} {...ledger} />
+        {trackedRows.missing.length > 0 && <p className="msg dim">Not in data release {release.release_id}:{" "}
+          {trackedRows.missing.map((item) => item.ticker ?? item.cik).join(", ")}</p>}
+        {!trackedRows.loading && trackedList.length === 0 &&
+          <p className="msg dim">No tracked companies yet. Click ☆ next to a company in Research to track it.</p>}
+      </>}
+      {selected && <PinnedDetail key={`${release.release_id}:${selected.security_id}`} selected={selected}
+        release={release.release_id} onClose={() => setSelected(null)} onRestart={restart}
+        tracked={tracked.has(selected.cik)} onToggleTracked={() => toggleTracked(selected)}
+        onRecordTrade={(detailRow) => recordTrade(detailRow ?? selected)} />}
+      {tradeModal}
     </>}
   </div><IntrinsicValueTool /></>;
 }

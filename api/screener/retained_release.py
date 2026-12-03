@@ -17,6 +17,7 @@ import hashlib
 import json
 import sqlite3
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -24,17 +25,20 @@ from typing import Iterable, Mapping
 
 from sqlalchemy import func, select
 
-from . import store
+from . import assumed_view, store
 from .artifacts import SqlArtifactRepository, store_evidence
 from .company_availability import ARTIFACT_ROLE, read_snapshot_info
 from .company_import import CompanyImporter, ImportedCompany, _read_only_sqlite
-from .display_publication import CAPTURE_FIELDS, DisplayCompanyInput, DisplayReleasePreparer, canonical_bytes, capture_fields
+from .display_publication import (CAPTURE_FIELDS, IO_THREADS, DisplayCompanyInput, DisplayReleasePreparer, batches,
+                                  canonical_bytes, capture_fields, registered_artifacts)
 from .durable_jobs import DurableJobRepository, JobIdentityConflict, LeaseToken
 from .object_store import ImmutableObjectStore, create_s3_client
-from .postgres import (company_snapshot, company_snapshot_artifact, create_postgres_engine, durable_job,
-                       release_company, release_company_source, source_observation)
+from .company_query_schema import release_company_projection
+from .postgres import (company_snapshot, company_snapshot_artifact, create_postgres_engine, durable_job, issuer,
+                       priced_security, release_company, release_company_source, source_observation)
 from .publication import PublicationRepository
 from .shared_companies import SharedCompanyRepository
+from .sources import filing_shares
 from .source_validity import current_observation_id
 from .source_observations import SourceItemIdentity, SourceObservationRepository
 from .storage_config import StorageSettings
@@ -51,6 +55,7 @@ _SEC_AGGREGATES = {
 }
 _SEC_FILING_RESOURCES = frozenset({"structured_cover_identity", "raw_cover_filing", "raw_cover_primary_document"})
 _SEC_ARCHIVE = "https://www.sec.gov/Archives/edgar/data/{cik}/{accession}/"
+_SEC_SUBMISSIONS = "https://data.sec.gov/submissions/CIK{cik}.json"
 _EDINET_DOCUMENT = "https://api.edinet-fsa.go.jp/api/v2/documents/{document}"
 NOTE = "Observed from bytes already retained in object storage; no new source request was made."
 
@@ -76,17 +81,28 @@ class Changes:
         return tuple(sorted(set(self.changed) | set(self.new)))
 
 
-def detect_changes(sqlite_connection: sqlite3.Connection, engine, release_id: int) -> Changes:
-    """Compare SQLite's derived snapshots with the release's: only differences need work."""
+def detect_changes(sqlite_connection: sqlite3.Connection, engine, release_id: int, cache_dir: Path | None = None) -> Changes:
+    """Compare SQLite's derived snapshots with the release's: only differences need work.
+
+    A released snapshot that lacks the retained filing share counts its company now derives from
+    is changed too, so the next release rests on stored bytes."""
     eligible = set(store.dashboard_ciks(sqlite_connection))
-    derived = {row["ticker"]: payload_sha256(json.loads(row["data"])) for row in sqlite_connection.execute(
-        "SELECT c.cik, c.ticker, s.data FROM snapshot s JOIN company c USING (cik) "
-        "WHERE s.data IS NOT NULL AND c.ticker IS NOT NULL") if row["cik"] in eligible}
+    derived, ciks = {}, {}
+    for row in sqlite_connection.execute("SELECT c.cik, c.ticker, s.data FROM snapshot s JOIN company c USING (cik) "
+                                         "WHERE s.data IS NOT NULL AND c.ticker IS NOT NULL"):
+        if row["cik"] in eligible:
+            derived[row["ticker"]], ciks[row["ticker"]] = payload_sha256(json.loads(row["data"])), row["cik"]
     with engine.connect() as connection:
         released = dict(connection.execute(select(company_snapshot.c.ticker, company_snapshot.c.payload_sha256).join(
             release_company, release_company.c.snapshot_id == company_snapshot.c.snapshot_id).where(
             release_company.c.release_id == release_id)).all())
-    return Changes(tuple(sorted(t for t, sha in derived.items() if t in released and released[t] != sha)),
+        with_shares = set(connection.scalars(select(company_snapshot.c.ticker).join(
+            release_company, release_company.c.snapshot_id == company_snapshot.c.snapshot_id).join(
+            company_snapshot_artifact, company_snapshot_artifact.c.snapshot_id == company_snapshot.c.snapshot_id).where(
+            release_company.c.release_id == release_id, company_snapshot_artifact.c.role == "sec_filing_shares_records")))
+    unretained = set() if cache_dir is None else {ticker for ticker in released if ticker in ciks and ticker not in with_shares
+                                                  and filing_shares.retained_path(cache_dir, ciks[ticker]).exists()}
+    return Changes(tuple(sorted(t for t, sha in derived.items() if t in released and (released[t] != sha or t in unretained))),
                    tuple(sorted(t for t in derived if t not in released)),
                    tuple(sorted(t for t in released if t not in derived)))
 
@@ -116,6 +132,16 @@ def source_records(company: ImportedCompany, *, accession: str | None):
         elif role in _SEC_AGGREGATES:
             records.append((SourceItemIdentity("SEC", "aggregate", f"retained/{role}/{issuer}", issuer),
                             _SEC_AGGREGATES[role].format(cik=issuer), dict(base, role=role), digest, False))
+        elif role == "sec_filing_shares_records":  # class counts read from filings listed in the issuer's submissions
+            records.append((SourceItemIdentity("SEC", "aggregate", f"retained/{role}/{issuer}", issuer),
+                            _SEC_SUBMISSIONS.format(cik=issuer), dict(base, role=role), digest, False))
+        elif role == "sec_filing_shares_instance":  # the periodic filing's own XBRL instance, by its own accession
+            if not retained.locator or "/" not in retained.locator:
+                raise RetainedReleaseError(f"{company.ticker}: filing share instance has no accession and document")
+            filing, document = retained.locator.split("/", 1)
+            records.append((SourceItemIdentity("SEC", "resource", f"retained/{filing}/{role}/{document}", issuer),
+                            _SEC_ARCHIVE.format(cik=int(issuer), accession=filing.replace("-", "")) + document,
+                            dict(base, role=role, accession=filing, document=document), digest, False))
         elif role in _SEC_FILING_RESOURCES or role.startswith("sec_inline_"):
             if not accession:
                 raise RetainedReleaseError(f"{company.ticker}: filing input {role} has no filing accession")
@@ -239,49 +265,130 @@ class RetainedReleaseStep:
 
 def display_inputs(engine, objects, artifacts, *, memberships, dashboard: Mapping, provider: str,
                    candidate_sources: Mapping[int, tuple[int, ...]], unavailable_reason: str,
-                   parent_sources: Mapping[int, tuple[int, ...]] = {}):
-    """One display row per release member: the exported row, or the stored diagnosis."""
+                   parent_sources: Mapping[int, tuple[int, ...]] = {}, sqlite_path: Path | None = None,
+                   reusable_assumed: Mapping[int, str] = {}, load_assumed=lambda security_ids: {},
+                   workers: int | None = None, progress=lambda message: None):
+    """One display row per release member: the exported row, or the stored diagnosis.
+
+    With the retained SQLite store, each exported row also gets its assumed-zero detail view."""
     generated = dashboard["generated"]
     rows = {row["ticker"]: (index, row) for index, row in enumerate(dashboard["rows"])}
 
     def captures(row, inputs):
+        """Each role's captured bytes, or None when the row carries no value for it."""
         result = {}
         for role in CAPTURE_FIELDS:
             fields = capture_fields(role, row)
-            if any(value not in (None, [], {}) for value in fields.values()):
-                content = dict(role=role, row_fields=fields, provider=provider, captured_at=generated,
-                               input_artifacts=list(inputs))
-                stored = store_evidence(canonical_bytes(content), "application/json", objects, artifacts)
-                result[role] = dict(status="CAPTURED", artifact_sha256=stored.content_sha256)
-            else:
-                result[role] = dict(status="ABSENT", reason="The exported row carries no value for these fields")
+            result[role] = canonical_bytes(dict(role=role, row_fields=fields, provider=provider, captured_at=generated,
+                input_artifacts=list(inputs))) if any(value not in (None, [], {}) for value in fields.values()) else None
         return result
 
+    def store_captures(batch):
+        """Capture records for a batch of rows; bytes already registered are not written again."""
+        contents = [captures(row, inputs) for _, _, row, inputs, _ in batch]
+        written = {hashlib.sha256(raw).hexdigest(): raw for content in contents for raw in content.values() if raw is not None}
+        registered = registered_artifacts(engine, written)
+        missing = [raw for sha, raw in written.items() if sha not in registered]
+        with ThreadPoolExecutor(IO_THREADS) as pool:
+            list(pool.map(lambda raw: store_evidence(raw, "application/json", objects, artifacts), missing))
+        return [{role: dict(status="CAPTURED", artifact_sha256=hashlib.sha256(raw).hexdigest()) if raw is not None else
+                 dict(status="ABSENT", reason="The exported row carries no value for these fields")
+                 for role, raw in content.items()} for content in contents]
+
+    snapshot_ids = [member["snapshot_id"] for member in memberships]
+    tickers, payload_hashes, diagnosed = {}, {}, set()
+    with engine.connect() as connection:
+        for chunk in batches(snapshot_ids):
+            for row in connection.execute(select(company_snapshot.c.snapshot_id, company_snapshot.c.ticker,
+                    company_snapshot.c.payload_sha256, company_snapshot.c.canonical_payload.has_key("data_availability")).where(
+                    company_snapshot.c.snapshot_id.in_(chunk))):
+                tickers[row[0]], payload_hashes[row[0]] = row[1], row[2]
+                if row[3]:
+                    diagnosed.add(row[0])
+        # Only a stored diagnosis is displayed from the snapshot itself; every other row is exported.
+        diagnoses = {}
+        for snapshot in diagnosed:
+            if read_snapshot_info(connection, snapshot) is not None:
+                diagnoses[snapshot] = connection.scalar(select(company_snapshot.c.canonical_payload).where(
+                    company_snapshot.c.snapshot_id == snapshot))
     companies, missing = [], []
     for member in memberships:
-        with engine.connect() as connection:
-            ticker = connection.scalar(select(company_snapshot.c.ticker).where(
-                company_snapshot.c.snapshot_id == member["snapshot_id"]))
-            info = read_snapshot_info(connection, member["snapshot_id"])
-            payload = connection.scalar(select(company_snapshot.c.canonical_payload).where(
-                company_snapshot.c.snapshot_id == member["snapshot_id"])) if info is not None else None
+        ticker = tickers.get(member["snapshot_id"])
+        payload = diagnoses.get(member["snapshot_id"])
         sources = tuple(candidate_sources.get(member["security_id"], ()))
-        if info is not None:
+        if payload is not None:
             if not sources:  # an unchanged diagnosis keeps the lineage its release recorded
                 sources = tuple(parent_sources.get(member["security_id"], ()))
             order = rows.get(ticker, (len(rows),))[0]
-            companies.append((order, DisplayCompanyInput(member["security_id"], member["snapshot_id"], payload,
-                captures(payload, [payload["data_availability"]["evidence_sha256"]]), sources,
-                assumption_unavailable_reason=unavailable_reason)))
+            companies.append((order, member, payload, [payload["data_availability"]["evidence_sha256"]], sources))
         elif ticker not in rows:
             missing.append(ticker)
         else:
             order, row = rows[ticker]
-            companies.append((order, DisplayCompanyInput(member["security_id"], member["snapshot_id"], row,
-                captures(row, ()), sources, assumption_unavailable_reason=unavailable_reason)))
+            companies.append((order, member, row, (), sources))
     if missing:
         raise RetainedReleaseError(f"release members without an exported row: {missing[:20]} ({len(missing)})")
-    return [company for _, company in sorted(companies, key=lambda item: item[0])]
+    companies.sort(key=lambda item: item[0])
+    assumed = {} if sqlite_path is None else assumed_view.build(
+        [(member["security_id"], payload_hashes[member["snapshot_id"]], row)
+         for _, member, row, inputs, _ in companies if member["snapshot_id"] not in diagnoses],
+        sqlite_path, reusable=reusable_assumed, load=load_assumed, workers=workers, progress=progress)
+    stored = [capture for batch in batches(companies) for capture in store_captures(batch)]
+    result = []
+    for (_, member, row, _, sources), capture in zip(companies, stored):
+        view, reason = assumed.pop(member["security_id"], (None, unavailable_reason))
+        # As bytes, the cohort's rows cost a fraction of their parsed size until preparation reads them.
+        result.append(DisplayCompanyInput(member["security_id"], member["snapshot_id"], canonical_bytes(row), capture, sources,
+                                          assumed_row=view,
+                                          assumption_unavailable_reason=reason or unavailable_reason))
+    return result
+
+
+def exit_reasons(sqlite_connection: sqlite3.Connection, engine, release_id: int, tickers) -> dict[int, str]:
+    """Why each released ticker is no longer in the export, by its security."""
+    if not tickers:
+        return {}
+    with engine.connect() as connection:
+        members = connection.execute(select(company_snapshot.c.ticker, company_snapshot.c.security_id, issuer.c.source_identifier).join(
+            release_company, release_company.c.snapshot_id == company_snapshot.c.snapshot_id).join(
+            priced_security, priced_security.c.security_id == company_snapshot.c.security_id).join(issuer).where(
+            release_company.c.release_id == release_id, company_snapshot.c.ticker.in_(list(tickers)))).all()
+    result = {}
+    for ticker, security, cik in members:
+        company = sqlite_connection.execute("SELECT c.ticker, s.status FROM company c LEFT JOIN snapshot s USING (cik) "
+                                            "WHERE c.cik = ?", (cik,)).fetchone()
+        if company is None:
+            detail = "the issuer is no longer in the SEC or Tokyo Stock Exchange listings used for coverage"
+        elif company["ticker"] is None:
+            detail = "SEC's current ticker list no longer maps the issuer to a ticker (P-20)"
+        elif company["ticker"] != ticker:
+            detail = f"the issuer is now listed as {company['ticker']}, which is not in the export"
+        elif company["status"] != "ok":
+            detail = f"its retained filings now derive as '{company['status']}', not a supported company"
+        else:
+            detail = "it no longer meets the export's coverage rules"
+        result[security] = f"{ticker} left the export: {detail}."
+    return result
+
+
+def parent_views(engine, release_id: int, *, exclude=frozenset()):
+    """The parent release's assumed views that unchanged members may keep: each one's exported-row
+    basis, and a reader of their canonical bytes in batches."""
+    view = release_company_projection
+    with engine.connect() as connection:
+        basis = {security: sha for security, sha in connection.execute(select(view.c.security_id,
+            view.c.assumed_payload["assumption_mode"]["basis_sha256"].astext).where(
+            view.c.release_id == release_id, view.c.assumption_status == "APPLIED")) if sha and security not in exclude}
+
+    def load(security_ids):
+        result = {}
+        with engine.connect() as connection:
+            for chunk in batches(security_ids):
+                for security, payload in connection.execute(select(view.c.security_id, view.c.assumed_payload).where(
+                        view.c.release_id == release_id, view.c.security_id.in_(chunk))):
+                    result[security] = canonical_bytes({key: value for key, value in payload.items() if key != "publication_inputs"})
+        return result
+    return basis, load
 
 
 def _lease(jobs: DurableJobRepository, engine, key: str) -> LeaseToken:
@@ -311,6 +418,7 @@ def main(argv=None) -> int:
     parser.add_argument("--sqlite", type=Path, default=store.DEFAULT_DB)
     parser.add_argument("--report", type=Path, help="write a JSON summary here")
     parser.add_argument("--dry-run", action="store_true", help="only list the companies that would be staged")
+    parser.add_argument("--workers", type=int, help="assumed-view processes (default: what free memory allows)")
     args = parser.parse_args(argv)
 
     log = lambda message: print(f"{datetime.now().isoformat(timespec='seconds')} {message}", flush=True)
@@ -323,13 +431,11 @@ def main(argv=None) -> int:
     parent = publications.active()
     if parent is None:
         raise RetainedReleaseError("no active release; publish the first release with bootstrap")
-    changes = detect_changes(sqlite_connection, engine, parent.release_id)
+    changes = detect_changes(sqlite_connection, engine, parent.release_id, args.sqlite.parent)
     log(f"parent release {parent.release_id}: {len(changes.changed)} changed, {len(changes.new)} new, "
         f"{len(changes.no_longer_eligible)} no longer eligible")
-    if changes.no_longer_eligible:
-        raise RetainedReleaseError(f"retiring members is not supported by this step: {list(changes.no_longer_eligible)[:20]}")
     if args.dry_run:
-        print(json.dumps({"changed": changes.changed, "new": changes.new}, indent=1))
+        print(json.dumps({"changed": changes.changed, "new": changes.new, "leaving": changes.no_longer_eligible}, indent=1))
         return 0
     raw = args.dashboard.read_bytes()
     dashboard_sha256 = hashlib.sha256(raw).hexdigest()
@@ -361,17 +467,27 @@ def main(argv=None) -> int:
         for row in connection.execute(select(release_company_source.c.security_id, release_company_source.c.source_observation_id)
                                       .where(release_company_source.c.release_id == parent.release_id)):
             parent_sources.setdefault(row.security_id, []).append(row.source_observation_id)
+    reusable, load_assumed = parent_views(engine, parent.release_id, exclude={c.security_id for c in staged.candidates})
     for candidate in staged.candidates:
         memberships[candidate.security_id] = dict(security_id=candidate.security_id, snapshot_id=candidate.snapshot_id)
+    # A member whose ticker left the export leaves the release, unless its security was just staged
+    # under another ticker; earlier releases keep its rows and the reason is recorded.
+    staged_securities = {candidate.security_id for candidate in staged.candidates}
+    exits = {security: reason for security, reason in exit_reasons(sqlite_connection, engine, parent.release_id,
+             changes.no_longer_eligible).items() if security not in staged_securities}
+    for security in exits:
+        del memberships[security]
+    log(f"leaving the release: {len(exits)}")
     dashboard = json.loads(raw)
     del raw
     provider = f"dashboard.json export, engine {dashboard['engine_version']}, sha256 {dashboard_sha256}"
-    reason = "The assumed-zero detail view is built with increment 7; strict filing values are shown."
+    reason = "A company without available filing data has no assumed-zero view; its stored diagnosis is shown."
+    sqlite_connection.close()
     inputs = display_inputs(engine, objects, artifacts, memberships=list(memberships.values()), dashboard=dashboard,
         provider=provider, unavailable_reason=reason, parent_sources=parent_sources,
-        candidate_sources={c.security_id: c.source_observation_ids for c in staged.candidates})
-    del dashboard
-    sqlite_connection.close()
+        candidate_sources={c.security_id: c.source_observation_ids for c in staged.candidates},
+        sqlite_path=args.sqlite, reusable_assumed=reusable, load_assumed=load_assumed, workers=args.workers, progress=log)
+    del dashboard, reusable
     del importer, step
     gc.collect()
     log(f"display inputs {len(inputs)}")
@@ -379,11 +495,14 @@ def main(argv=None) -> int:
         "Display rows are the exported dashboard.json rows; their financial values are certified by the "
         "engine regression gate (regress/audit), not by this publication.",
         f"Market, FX and metadata inputs were captured by that export at {provider}; raw provider responses "
-        "were not retained.", reason])
+        "were not retained.",
+        "Assumed-zero detail views were derived at publication from the local retained filings and stored price "
+        "and FX history that derived each released snapshot; any other company shows its strict view with the reason.",
+        reason])
     del inputs
     gc.collect()
     log(f"prepared {prepared.input_bundle_sha256}")
-    release = publications.publish_display(lease, request_key=f"{key}:display",
+    release = publications.publish_display(lease, request_key=f"{key}:display", exits=exits,
         candidate_ids=[c.candidate_id for c in staged.candidates], expected_parent_release_id=parent.release_id,
         prepared=prepared, object_store=objects)
     stop.set()
@@ -392,7 +511,8 @@ def main(argv=None) -> int:
     summary = {"parent_release_id": parent.release_id, "release_id": release.release_id, "members": release.member_count,
                "dashboard_sha256": dashboard_sha256,
                "candidates": [dict(ticker=c.ticker, cause_type=c.cause_type, snapshot_id=c.snapshot_id) for c in staged.candidates],
-               "unchanged": staged.unchanged, "failed": staged.failed}
+               "unchanged": staged.unchanged, "failed": staged.failed,
+               "leaving": [dict(security_id=security, reason=reason) for security, reason in sorted(exits.items())]}
     if args.report:
         args.report.write_text(json.dumps(summary, indent=1))
     log(f"release {release.release_id} members={release.member_count}")

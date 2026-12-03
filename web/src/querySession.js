@@ -11,10 +11,11 @@ export function queryFiltersActive(view) {
   return hasActiveFilters(view) || view.trackedOnly;
 }
 export const emptyQueryState = () => ({ phase: "loading", rows: [], release: null, facets: null,
-  overview: null, counts: {}, matched: 0, matchesAnywhere: 0, cursor: null, moreLoading: false, error: null, generation: 0 });
+  overview: null, counts: {}, matched: 0, matchesAnywhere: 0, cursor: null, moreLoading: false, error: null, reload: false, refresh: null, generation: 0 });
 
 export class QueryError extends Error {
-  constructor(message, status = 503) { super(message); this.status = status; }
+  // `reload`: this page's code cannot read the server's contract; only a page reload can recover.
+  constructor(message, status = 503, reload = false) { super(message); this.status = status; this.reload = reload; }
 }
 
 const record = (value) => value != null && typeof value === "object" && !Array.isArray(value);
@@ -122,14 +123,34 @@ export async function negotiateQuery(read, signal) {
   if (capabilities?.api_contract_major !== 1 || capabilities.projection_revision !== 1
     || !integer(capabilities.max_page_size) || capabilities.max_page_size < PAGE_SIZE
     || !Array.isArray(capabilities.row_fields) || !capabilities.row_fields.includes("full")) {
-    throw new QueryError("This dashboard and server are incompatible. Reload or upgrade the application.");
+    throw new QueryError("This page is older than the data service. Reload the page to continue.", 503, true);
   }
   if (status?.projection_ready !== true || status.query_configuration_ready !== true) {
     throw new QueryError("Published screening data is unavailable. Try again later.");
   }
   const release = checkQueryRelease(status);
   if (status.active_release_id !== release.release_id) fail();
-  return release;
+  return { release, refresh: lastRefresh(status.last_refresh) };
+}
+
+/** The server's latest daily refresh attempt, or null when none is reported. An
+ * unreadable record is dropped: it never blocks the published data. */
+export function lastRefresh(value) {
+  if (!record(value) || typeof value.status !== "string") return null;
+  const text = (item) => (typeof item === "string" && item ? item : null);
+  return { status: value.status, step: text(value.failed_step), reason: text(value.reason),
+    at: text(value.finished_at) ?? text(value.started_at),
+    warnings: Array.isArray(value.warnings) ? value.warnings.filter((item) => text(item)) : [] };
+}
+
+/** What the screen says about the daily refresh: a failure while the current release
+ * stays live, and any warnings (such as filings that were not refreshed). */
+export function refreshNotice(refresh) {
+  if (!refresh) return { failure: null, warnings: [] };
+  const failure = ["blocked", "failed"].includes(refresh.status)
+    ? `Daily data refresh ${refresh.status}${refresh.step ? ` at the ${refresh.step} step` : ""}${refresh.at ? ` (${refresh.at})` : ""}: ${refresh.reason ?? "no reason given"}. The current release stays live.`
+    : null;
+  return { failure, warnings: refresh.warnings };
 }
 
 export async function readPinnedDetail(row, release, assumed, signal, read = readQueryApi) {
@@ -139,11 +160,29 @@ export async function readPinnedDetail(row, release, assumed, signal, read = rea
   return { ...body.row, security_id: body.security_id };
 }
 
+/** Tracked companies' rows in one release, read one company at a time. A company
+ * that is absent, or whose ticker now names another company, is returned as missing. */
+export async function readTrackedRows(items, release, signal, read = readQueryApi) {
+  const results = await Promise.all(items.map(async (item) => {
+    if (!item.ticker) return { missing: item };
+    try {
+      const body = await read(`companies/by-ticker/${encodeURIComponent(item.ticker)}?release=${release}&assume_absent_zero=false`, signal);
+      checkQueryRelease(body, release);
+      if (!integer(body.security_id) || !record(body.row) || typeof body.row.ticker !== "string") fail();
+      return body.row.cik === item.cik ? { row: { ...body.row, security_id: body.security_id } } : { missing: item };
+    } catch (error) {
+      if (error.status === 404) return { missing: item };
+      throw error;
+    }
+  }));
+  return { rows: results.flatMap((r) => r.row ? [r.row] : []), missing: results.flatMap((r) => r.missing ? [r.missing] : []) };
+}
+
 export function createQuerySession(onChange, read = readQueryApi) {
   let state = emptyQueryState(), view, generation = 0, request, checking;
   const emit = (patch) => { state = { ...state, ...patch }; onChange(state); };
   const current = (epoch) => epoch === generation;
-  const errorState = (error) => emit({ ...emptyQueryState(), generation, phase: "error", error: error.message });
+  const errorState = (error) => emit({ ...emptyQueryState(), generation, phase: "error", error: error.message, reload: !!error.reload });
   const cancel = () => { generation += 1; request?.abort(); checking?.abort(); };
 
   const start = async (nextView, mayRestart = true) => {
@@ -153,7 +192,7 @@ export function createQuerySession(onChange, read = readQueryApi) {
     const signal = request.signal;
     emit({ ...emptyQueryState(), generation });
     try {
-      const release = await negotiateQuery(read, signal);
+      const { release, refresh } = await negotiateQuery(read, signal);
       if (!current(epoch)) return;
       const id = release.release_id;
       const [page, facets, overview] = await Promise.all([
@@ -162,7 +201,7 @@ export function createQuerySession(onChange, read = readQueryApi) {
         read(`overview?release=${id}`, signal).then((body) => checkOverview(body, id)),
       ]);
       if (!current(epoch)) return;
-      emit({ phase: "ready", view: nextView, release: page.release, rows: page.rows, counts: page.counts, matched: page.matched,
+      emit({ phase: "ready", view: nextView, refresh, release: page.release, rows: page.rows, counts: page.counts, matched: page.matched,
         matchesAnywhere: page.matches_anywhere, cursor: page.next_cursor, facets, overview });
     } catch (error) {
       if (!current(epoch)) return;
@@ -197,8 +236,9 @@ export function createQuerySession(onChange, read = readQueryApi) {
     const epoch = generation;
     const probe = new AbortController(); checking = probe;
     try {
-      const release = await negotiateQuery(read, probe.signal);
+      const { release, refresh } = await negotiateQuery(read, probe.signal);
       if (current(epoch) && (state.phase !== "ready" || state.release.release_id !== release.release_id)) await start(view);
+      else if (current(epoch)) emit({ refresh });
     } catch (error) {
       if (current(epoch)) { request?.abort(); generation += 1; errorState(error); }
     } finally { if (checking === probe) checking = null; }

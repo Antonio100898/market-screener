@@ -18,7 +18,7 @@ test("public server HTML escapes source text, retains missing evidence and retur
     return Response.json({ release, row: { ticker: "ABT", name: "<script>private()</script>", cik: "0001806777",
       total_assets: 0, current_assets: null, asset_quality: { cash: 6803000000 },
       long_term_debt: 29638000000, short_term_debt: 4409000000, debt: 34047000000,
-      pe: 12.5,
+      pe: 12.5, ...(mode === "estimate" ? { ttm_basis: "estimate: 9 months to 2026-09-30 scaled to 12" } : {}),
       context_notes: [{ kind: "test", text: "Source unavailable" }], sources: { total_assets: {
         tag: "<script>source()</script>", form: "10-K", accn: "0001806777-24-000020", end: "2025-12-31", unit: "USD",
       } } } });
@@ -43,6 +43,9 @@ test("public server HTML escapes source text, retains missing evidence and retur
   assert.ok(!html.includes("<script>private()"));
   assert.ok(html.includes("Source unavailable"));
   assert.ok(html.includes("0001806777-24-000020-index.htm"));
+  mode = "estimate";
+  const estimated = renderToStaticMarkup(createElement(CompanyPage, (await getServerSideProps(context)).props));
+  assert.ok(estimated.includes("P/E: 12.5 (estimate: earnings are 9 months to 2026-09-30 scaled to 12)."), "a new listing's P/E names its estimate basis");
   for (const [failure, status] of [["absent", 404], ["unsupported", 503], ["outage", 503]]) {
     mode = failure;
     const result = await getServerSideProps(context);

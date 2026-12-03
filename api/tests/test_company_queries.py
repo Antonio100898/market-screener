@@ -89,18 +89,44 @@ def test_mounted_query_contract_preserves_private_and_legacy_routes():
     assert not any(route.startswith(("/screen", "/fundamentals")) for route in routes)
 
 
+# The browser screen's row enrichment and facet counts are App.jsx callbacks; its
+# filter, search and sort live in web/src/view.js (screenRows) and sort.js.
+APP_ORACLE = r"""
+import fs from "node:fs";
+import { pathToFileURL } from "node:url";
+const [web, baselinePath] = process.argv.slice(1);
+const load = (file) => import(pathToFileURL(`${web}/src/${file}`).href);
+const { pe3, returnQualityPercentiles, toUsd, valuationPrice } = await load("screen.js");
+const { epsEvidence } = await load("earningsEvidence.js");
+const { payloadWarnings } = await load("warnings.js");
+const { screenRows } = await load("view.js");
+const source = fs.readFileSync(`${web}/src/App.jsx`, "utf8");
+const between = (start, end) => {
+  if (source.split(start).length !== 2) throw new Error(`App callback marker changed: ${start}`);
+  return source.split(start)[1].split(end)[0];
+};
+const enrich = new Function("data", "returnQualityPercentiles", "valuationPrice", "toUsd", "epsEvidence", "pe3", "payloadWarnings",
+  between("  const rows = useMemo(() => {", "  }, [data]);"));
+const data = JSON.parse(fs.readFileSync(baselinePath, "utf8"));
+const rows = enrich(data, returnQualityPercentiles, valuationPrice, toUsd, epsEvidence, pe3, payloadWarnings);
+const sectors = new Function("rows", between("  const sectorCounts = useMemo(() => {", "  }, [rows]);"))(rows);
+const pe = screenRows([...rows], { q: "", sort: [{ key: "ticker", dir: 1 }], sectors: new Set(), venues: new Set(),
+  indexes: new Set(), peMin: null, peMax: 5, capMin: null, capMax: null });
+process.stdout.write(JSON.stringify({ rows: rows.length, tickers: pe.map((r) => r.ticker), sectors }));
+"""
+
+
 def test_sql_oracle_executes_actual_app_callbacks_on_small_payload(tmp_path):
     root = Path(__file__).parents[2]
     rows = [{"ticker": ticker, "name": ticker, "pe": pe,
              "annual_eps": {"2025": 1}, "graham_profile": "OPERATING"} for ticker, pe in (("A", 2), ("B", 8))]
-    baseline, cases = tmp_path / "baseline.json", tmp_path / "cases.json"
+    baseline = tmp_path / "baseline.json"
     baseline.write_text(json.dumps({"engine_version": 181, "rows": rows}), encoding="utf-8")
-    cases.write_text(json.dumps([{"name": "pe", "query": {"pe_max": 5}}]), encoding="utf-8")
-    result = subprocess.run(["node", str(root / "local/query-sql-parity-2026-10-04/oracle.mjs"),
-                             str(baseline), str(cases), str(root / "web/src/App.jsx")], capture_output=True, text=True, check=True)
+    result = subprocess.run(["node", "--input-type=module", "-e", APP_ORACLE, str(root / "web"), str(baseline)],
+                            capture_output=True, text=True, check=True)
     oracle = json.loads(result.stdout)
-    assert oracle["rows"] == 2 and oracle["cases"][0]["tickers"] == ["A"]
-    assert oracle["facets"]["sectors"] == [["Unclassified", 2]]
+    assert oracle["rows"] == 2 and oracle["tickers"] == ["A"]
+    assert oracle["sectors"] == [["Unclassified", 2]]
 
 
 @pytest.mark.parametrize("bounds,expected", [

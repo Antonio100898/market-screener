@@ -26,6 +26,9 @@ from screener.sources.cover import depositary_ratio
      Decimal("2.5")),
     ("ADSs, each ADS representing 3 Class A ordinary shares, par value US$0.0001", 3),
     ("American Depositary Shares, each representing one (1) ordinary share", 1),
+    # PDD's cover as filed: its layout fused the words at line breaks
+    ("American Depositary Shares (one Americandepositary share representing four "
+     "Class Aordinary shares, par value US$0.000005 per share)", 4),
     ("American Depositary Shares, each representing one thousand two hundred "
      "ordinary shares", 1200),
 ])

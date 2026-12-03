@@ -715,7 +715,7 @@ def historical_claim_ratios(taxo):
 
 def test_unknown_preferred_cannot_be_zero_in_historical_common_equity():
  row=historical_claim_ratios(historical_claim_taxonomy('PreferredStockValue'))[2024]
- assert 'bvps' not in row and 'return_on_book' not in row and 'ncavps' not in row
+ assert 'bvps' not in row and 'return_on_book' not in row
 
 def test_unknown_parent_equity_cannot_be_replaced_by_group_identity():
  row=historical_claim_ratios(historical_claim_taxonomy('StockholdersEquity'))[2024]
@@ -724,7 +724,7 @@ def test_unknown_parent_equity_cannot_be_replaced_by_group_identity():
 def test_unknown_minority_cannot_be_zero_for_group_equity_fallback():
  taxo=historical_claim_taxonomy('MinorityInterest');taxo.pop('StockholdersEquity')
  row=historical_claim_ratios(taxo)[2024]
- assert 'bvps' not in row and 'return_on_book' not in row and 'ncavps' not in row
+ assert 'bvps' not in row and 'return_on_book' not in row
 
 @pytest.mark.parametrize('unused_target',['MinorityInterest',
     'StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest'])
@@ -733,8 +733,6 @@ def test_historical_known_direct_parent_ignores_unused_uncertain_equity(unused_t
     row=historical_claim_ratios(taxo)[2024]
     assert row['bvps']==9 and row['return_on_book']==10
     assert row['current_ratio']==3
-    if unused_target=='MinorityInterest':
-        assert 'ncavps' not in row
 
 
 def test_historical_unknown_claim_keeps_independent_measurable_fields_and_reason():
@@ -754,7 +752,7 @@ def test_historical_known_zero_and_ordinary_missing_claim_keep_existing_arithmet
             taxo['PreferredStockValue']=tagdata('USD',[historical_instant(0)])
             taxo['MinorityInterest']=tagdata('USD',[historical_instant(0)])
         row=historical_claim_ratios(taxo)[2024]
-        assert row['bvps']==10 and row['ncavps']==5 and row['return_on_book']==9
+        assert row['bvps']==10 and row['return_on_book']==9
         assert 'unavailable_inputs' not in row
 
 def test_actual_native_fact_public_source_and_repr_do_not_leak_private_carriers():

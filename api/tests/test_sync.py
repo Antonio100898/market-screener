@@ -67,17 +67,17 @@ def row(ttm=5.0, tbvps=10.0):
 
 
 def test_receipt_rebases_historical_per_share_books_only():
-    ratios = {2025: {"bvps": 4.0, "tbvps": 3.0, "ncavps": 1.0,
+    ratios = {2025: {"bvps": 4.0, "tbvps": 3.0,
                      "return_on_book": 12.0, "award_pct": 5.0}}
     _restate_historical_ratios(ratios, Decimal("3"))
-    assert ratios[2025] == {"bvps": 12.0, "tbvps": 9.0, "ncavps": 3.0,
+    assert ratios[2025] == {"bvps": 12.0, "tbvps": 9.0,
                             "return_on_book": 12.0, "award_pct": 5.0}
 
 
 def test_fractional_receipt_rebases_historical_books_too():
-    ratios = {2025: {"bvps": 4.0, "tbvps": 3.0, "ncavps": 1.0, "sps": 2.0}}
+    ratios = {2025: {"bvps": 4.0, "tbvps": 3.0, "sps": 2.0}}
     _restate_historical_ratios(ratios, Decimal("0.4"))
-    assert ratios[2025] == pytest.approx({"bvps": 1.6, "tbvps": 1.2, "ncavps": 0.4, "sps": 0.8})
+    assert ratios[2025] == pytest.approx({"bvps": 1.6, "tbvps": 1.2, "sps": 0.8})
 
 
 def test_statement_namespace_survives_a_withheld_ifrs_asset_total():
@@ -502,7 +502,7 @@ def test_historical_multiples_use_the_exchange_rate_at_each_fiscal_end():
         "ttm_eps_vintage": {"2025-12-31": 300.0},
         "annual_ratios": {2025: {
             "end": "2025-12-31", "bvps": 2000.0,
-            "tbvps": 1800.0, "ncavps": 1000.0, "sps": 600.0,
+            "tbvps": 1800.0, "sps": 600.0,
         }},
     }
 
@@ -973,8 +973,8 @@ def test_asset_quality_and_lease_metrics_are_payload_evidence_not_assumptions():
     status, row = _derive("0000000001", "TEST", facts_doc(gaap))
     assert status == "ok"
     quality = row["asset_quality"]
-    assert quality["inventory"] == 50e9 and quality["inventory_to_ncav"] == 25
-    assert quality["receivables"] == 60e9 and quality["receivables_to_ncav"] == 30
+    assert quality["inventory"] == 50e9 and quality["receivables"] == 60e9
+    assert "inventory_to_ncav" not in quality and "receivables_to_ncav" not in quality
     assert quality["net_cash"] == 30e9
     assert row["operating_lease_liability"] == 30e9
     assert row["lease_adjusted_debt"] == 50e9
@@ -2523,6 +2523,25 @@ def test_inline_acquisition_publishes_after_all_bytes_and_is_idempotent(
     )
     assert second["0000000001"]["state"] == "reused"
     assert conn.execute("SELECT * FROM snapshot_dirty").fetchone() is None
+
+
+def test_inline_supplement_contradicting_company_facts_stays_inactive(tmp_path, monkeypatch):
+    conn = store.connect(tmp_path / "store.db")
+    edgar = _InlineEdgar(tmp_path)
+    fact = {"accn": "0000000001-26-000001", "end": "2025-12-31", "fy": 2025, "fp": "FY",
+            "form": "20-F", "filed": "2026-03-01"}
+    concept = lambda val: {"us-gaap": {"CommonStockParOrStatedValuePerShare": {
+        "units": {"USD/shares": [{**fact, "val": val}]}}}}
+    (edgar.cache_dir / "companyfacts_0000000001.json").write_text(
+        json.dumps({"cik": 1, "facts": concept(0.01)}))
+    monkeypatch.setattr(sync, "_verified_inline_manifest",
+                        lambda *args, **kwargs: {"cik": "1", "facts": concept(0.0001)})
+
+    result = sync.retain_inline_statements(conn, {"1"}, progress=lambda *args: None, edgar=edgar)
+
+    assert result["0000000001"]["state"] == "error"
+    assert "conflicting" in result["0000000001"]["error"]
+    assert not inline_xbrl.current_manifest_path(edgar.cache_dir, "1").exists()
 
 
 def test_direct_annual_instance_wins_over_unrelated_incorporation_text(

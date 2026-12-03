@@ -7,20 +7,21 @@ import config from "../vite.config.js";
 import nextConfig from "../next.config.js";
 
 
-test("development server proxies detail, persistent and sync API routes to FastAPI", () => {
+test("development server proxies detail and persistent API routes to FastAPI; no manual ingestion route", () => {
   const proxy = config.server.proxy;
-  for (const route of ["/company", "/tracked", "/portfolio", "/portfolios", "/crypto", "/sync", "/config", "/research"])
+  assert.equal(proxy["/sync"], undefined, "data refresh is automatic on the server; the UI offers no ingestion controls");
+  for (const route of ["/company", "/tracked", "/portfolio", "/portfolios", "/crypto", "/config", "/research"])
     assert.equal(proxy[route], "http://127.0.0.1:8000", `${route} must not hit Vite's SPA fallback`);
 });
 
 test("Next routes data reads and persistent writes to the same FastAPI owner", async () => {
   const rewrites = await nextConfig.rewrites();
-  for (const route of ["/company", "/companies", "/tracked", "/portfolio", "/portfolios", "/crypto", "/sync", "/config", "/api", "/research"])
+  for (const route of ["/company", "/companies", "/tracked", "/portfolio", "/portfolios", "/crypto", "/config", "/api", "/research"])
     assert.ok(rewrites.some((rewrite) => rewrite.source === `${route}/:path*`
       && rewrite.destination === `http://127.0.0.1:8000${route}/:path*`),
     `${route} must not return frontend HTML or bypass FastAPI`);
-  assert.ok(rewrites.some((rewrite) => rewrite.source === "/dashboard.json"
-    && rewrite.destination === "http://127.0.0.1:8000/dashboard.json"));
+  assert.ok(!rewrites.some((rewrite) => rewrite.source.startsWith("/dashboard.json")),
+    "Next.js must not serve the dashboard JSON file");
 });
 
 test("research proxy preserves private HTTP denials for reads and writes", { timeout: 10_000 }, async () => {

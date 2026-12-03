@@ -39,3 +39,12 @@ export function assumedInYear(row, year, key) {
     return any(row.annual_ratios?.[year]?.operating_return_assumptions);
   return (row.assumed_zero?.ratios?.[String(year)] ?? []).includes(key);
 }
+
+/** Says when the company panel shows strict values instead of the zero-assumption
+ * view: the release has none for this company, or the view could not be loaded. */
+export function strictViewNotice(assumedRow, request) {
+  const mode = assumedRow?.assumption_mode;
+  if (mode?.status === "UNAVAILABLE") return `Strict view: ${mode.note ?? "this release has no zero-assumption view."}`;
+  if (request === "failed") return "Strict view: the zero-assumption view could not be loaded; strict filing values are shown.";
+  return null;
+}

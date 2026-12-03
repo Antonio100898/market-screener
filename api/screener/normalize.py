@@ -1352,8 +1352,13 @@ def build_snapshot(
     # class slice states the priced security's own dividends per share. Dividends
     # paid is the company's cash-flow line.
     security_gaap = classed if verified_security_dimensions and classed else gaap
+    reported_dividends_per_share = _annual_union(
+        security_gaap, DIVIDEND_PER_SHARE_TAGS, unit=("USD/shares",))
+    withheld_dividends_per_share = _repeated_quarterly_dividend_rates(
+        security_gaap, reported_dividends_per_share)
     annual_dividends_per_share = _split_rebase(
-        _annual_union(security_gaap, DIVIDEND_PER_SHARE_TAGS, unit=("USD/shares",)),
+        {y: f for y, f in reported_dividends_per_share.items()
+         if y not in withheld_dividends_per_share},
         _split_evidence(security_gaap), cik)
     annual_dividends_paid = _annual_union(gaap, DIVIDENDS_PAID_TAGS)
 
@@ -1459,6 +1464,13 @@ def build_snapshot(
     # every other per-share history. Build it only after the reported annual
     # denominator has gone through the security-class restatement above.
     annual_operating_income = _annual_operating_income(gaap)
+    trailing_flows = _trailing_flows(gaap, balance_sheet_date, {
+        "net_income": (annual_net_income, NET_INCOME_TAGS),
+        "operating_income": (annual_operating_income, OPERATING_INCOME_TAGS),
+        "operating_cash_flow": (_annual_union(gaap, OPERATING_CASH_FLOW_TAGS),
+                                OPERATING_CASH_FLOW_TAGS),
+        "capital_expenditure": (_annual_union(gaap, CAPEX_TAGS), CAPEX_TAGS),
+    })
     annual_operating_returns = _annual_operating_returns(
         gaap, annual_operating_income,
         cik=cik,
@@ -1508,6 +1520,7 @@ def build_snapshot(
         annual_revenue=annual_revenue,
         ttm_revenue=ttm_revenue,
         ttm_revenue_inputs=ttm_revenue_inputs,
+        trailing_flows=trailing_flows,
         annual_gross_profit=annual_gross_profit,
         annual_operating_income=annual_operating_income,
         current_assets=current_assets,
@@ -1528,6 +1541,7 @@ def build_snapshot(
                                      ("EntityCommonStockSharesOutstanding",),
                                      ns="dei", unit=("shares",), not_before=fresh),
         annual_dividends_per_share=annual_dividends_per_share,
+        withheld_dividends_per_share=withheld_dividends_per_share,
         annual_dividends_paid=annual_dividends_paid,
         balance_sheet_date=balance_sheet_date,
         operating_lease_liability=operating_lease_liability,
@@ -3430,7 +3444,8 @@ def _annual_revenue(gaap: dict) -> dict[int, Fact]:
     $13B of true sales; Westlake's own `Revenues` changes meaning mid-history), so
     every year must prove continuity with the year it joins. The walk starts from
     the top line's latest year and extends one year at a time; a year no element
-    can prove is where the series honestly ends."""
+    can prove is where the series honestly ends. A year no element reports at all
+    is a gap that stays missing; older years still have to prove themselves."""
     candidates = []
     for tag in REVENUE_TAGS:
         series = _annual_series(gaap, tag, unit=("USD",))
@@ -3488,6 +3503,12 @@ def _annual_revenue(gaap: dict) -> dict[int, Fact]:
                 if unknown is not None:
                     chosen.unavailable[y] = unknown
                     break
+                if all(y not in s for _, s in candidates):
+                    # A year nobody reported (CRTD filed no FY2023 report) is a gap,
+                    # not a failed proof: it stays missing and the next reported year
+                    # is proved against the last kept one, within the distances above.
+                    y += step
+                    continue
                 for tag, s in candidates:
                     f = s.get(y)
                     if tag != cur and f is not None and abs(ref_fy - y) <= 2 \
@@ -3815,6 +3836,34 @@ def _ttm_eps(gaap: dict, annual_eps: dict[int, Fact],
         return latest.value, (latest,)
     value = latest.value + delta
     return value, (latest, _fact(tag, tag, cur), _fact(tag, tag, prior))
+
+
+def _trailing_flows(gaap: dict, balance_sheet_date: date | None,
+                    chains: dict[str, tuple[dict, tuple[str, ...]]],
+                    ) -> dict[str, tuple[Decimal, tuple[Fact, ...]]]:
+    """Trailing twelve months of each flow, for display only.
+
+    A flow with an annual series rolls its newest year forward with the interim
+    quarters, as revenue does; a flow with no annual series at all is the P-21
+    year-to-date estimate. A figure ending more than _STALE_DAYS before the
+    balance sheet is not trailing and is left out. Nothing here feeds an annual
+    series or Return Quality."""
+    out = {}
+    for name, (annual, tags) in chains.items():
+        value, inputs = _ttm_eps(gaap, annual, unit=("USD",), per_share=False)
+        if len(inputs) == 3 and "(scaled " in inputs[0].provenance.concept:
+            # The year carries a presentation-scale correction its quarters were
+            # never checked for; rolling would add two scales. The year stands.
+            value, inputs = inputs[0].value, inputs[:1]
+        if not _series_years(annual):
+            value, inputs = _annualized_estimate(gaap, tags, ("USD",))
+        if value is None or not inputs:
+            continue
+        if (balance_sheet_date is not None and _newest_period_end(inputs)
+                < balance_sheet_date - timedelta(days=_STALE_DAYS)):
+            continue
+        out[name] = (value, inputs)
+    return out
 
 
 ANNUALIZED_CONCEPT = "Annualized estimate"
@@ -5496,6 +5545,57 @@ NONCURRENT_INVESTMENT_TAGS = (
     "EquityMethodInvestments",
     "EquitySecuritiesFVNINoncurrent",
 )
+
+
+_FIRST_QUARTER_DAYS = range(80, 100)
+# Common dividends declared for the year in dollars, the same basis as a declared
+# per-share figure. Cash paid is the fallback and differs by payment timing.
+_COMMON_DIVIDENDS_DECLARED_TAGS = (
+    "DividendsCommonStockCash", "DividendsCommonStock", "DividendsCash")
+
+
+def _repeated_quarterly_dividend_rates(gaap: dict, series: dict[int, Fact]) -> dict[int, str]:
+    """Years whose full-year dividend per share is one payment's rate, with why.
+
+    Booking tags its $9.60 quarterly dividend in every FY2025 context — first
+    quarter, half year, nine months and full year — while the same 10-K pays
+    $1,248M of dividends on 32.6M weighted shares, $38.24 a share. A full-year
+    figure equal to that year's first-quarter figure is a per-payment rate when
+    the same filing's dividends over its weighted shares come to at least 1.5x
+    it (declared dollars) or 2.5x (cash paid, which shifts a payment across a
+    year end: Southwest declared $0.18 in 2020 and paid twice). A company that
+    pays once a year repeats its first-quarter figure too, and its dollars agree.
+    Above 13x (monthly payments) the dollars or the share count are on another
+    scale, and nothing is concluded.
+    """
+    declared = _by_accession(gaap, _COMMON_DIVIDENDS_DECLARED_TAGS, ("USD",))
+    paid = _by_accession(gaap, DIVIDENDS_PAID_TAGS, ("USD",))
+    counts = _by_accession(gaap, ("WeightedAverageNumberOfSharesOutstandingBasic",), ("shares",))
+    out: dict[int, str] = {}
+    for year, fact in series.items():
+        p = fact.provenance
+        if p.period_start is None or p.period_end is None or fact.value <= 0:
+            continue
+        start = p.period_start.isoformat()
+        repeated = any(
+            e.get("start") == start and _days(e) in _FIRST_QUARTER_DAYS
+            and _dec(e["val"]) == fact.value
+            for e in _entries(gaap, p.tag.rpartition(":")[2], ("USD/shares",)))
+        key = (p.accession, p.period_end.isoformat())
+        count = counts.get(key)
+        dollars, floor, basis = declared.get(key), Decimal("1.5"), "dividends declared"
+        if not dollars:
+            dollars, floor, basis = paid.get(key), Decimal("2.5"), "dividends paid"
+        if not (repeated and dollars and count and count > 0):
+            continue
+        multiple = dollars / count / fact.value
+        if floor <= multiple <= 13:
+            out[year] = (
+                f"{p.tag} in {p.accession} states {fact.value} per share for the year, the "
+                f"same as its first quarter, while the filing's {basis} over its weighted "
+                f"shares come to {dollars / count:.2f}: a per-payment rate, not the year's "
+                "dividends per share")
+    return out
 
 
 def _annual_union(gaap: dict, tags: tuple[str, ...],
@@ -9243,10 +9343,6 @@ def annual_ratios(gaap: dict, annual_ni: dict[int, Fact], annual_revenue: dict[i
                 row["bvps"] = float(equity / shares)
                 if tangible is not None:
                     row["tbvps"] = float(tangible / shares)
-            if (ca_v is not None and l_v is not None
-                    and not unavailable(preferred, year) and not unavailable(minority, year)):
-                row["ncavps"] = float((ca_v - l_v - (at(preferred, year) or 0)
-                                       - (at(minority, year) or 0)) / shares)
         if row:
             out[year] = row
             # the date this year's figures were struck at, so export prices them

@@ -80,7 +80,9 @@ def test_retained_changes_publish_through_candidates_with_lineage_and_history(st
     importer = FakeImporter(engine, objects)
     importer.retain("ABT", [("official_api_facts", b'{"facts": 1}', None), ("dimensioned_facts", b'{"dera": 1}', None),
                             ("structured_cover_identity", b'{"accn": "cover"}', None),
-                            ("official_sec_ticker_mapping", b'{"0": "ABT"}', None)])
+                            ("official_sec_ticker_mapping", b'{"0": "ABT"}', None),
+                            ("sec_filing_shares_records", b'{"filings": []}', None),
+                            ("sec_filing_shares_instance", b"<xbrl>class counts</xbrl>", "0000001800-26-000077/abt-q3.xml")])
     importer.retain("1234.T", [("raw_filing", b"zip-2025", "S100AAAA")])
     importer.payloads = {"ABT": {"ticker": "ABT", "cik": "0000001800", "debt": 10.0},
                          "1234.T": {"ticker": "1234.T", "cik": "E00001", "debt": 5.0}}
@@ -128,7 +130,8 @@ def test_retained_changes_publish_through_candidates_with_lineage_and_history(st
             release_company_source.c.release_id == release.release_id)).all()
         assert {(kind, key) for kind, key, _ in cited} >= {
             ("filing", f"retained/{ACCESSION}"), ("aggregate", "retained/official_api_facts/0000001800"),
-            ("filing", "retained/S100BBBB")}
+            ("filing", "retained/S100BBBB"), ("aggregate", "retained/sec_filing_shares_records/0000001800"),
+            ("resource", "retained/0000001800-26-000077/sec_filing_shares_instance/abt-q3.xml")}
         assert all(metadata["retrieval"] == RETRIEVAL for *_, metadata in cited)
         assert set(connection.scalars(select(publication_candidate.c.cause_type))) == {"calculation_change", "source_change"}
 
@@ -143,3 +146,99 @@ def test_retained_changes_publish_through_candidates_with_lineage_and_history(st
     # Rerun against the new release: nothing changed, so nothing is staged.
     again = step.stage(lease, ["ABT", "1234.T"], parent_release_id=release.release_id, progress=lambda _: None)
     assert again.candidates == [] and sorted(again.unchanged) == ["1234.T", "ABT"]
+
+
+def test_release_serves_assumed_detail_and_says_when_it_shows_strict(storage, monkeypatch):
+    from fastapi.testclient import TestClient
+    from screener import api, company_query_api, retained_release
+    engine, _ = storage
+    objects = _objects()
+    importer = FakeImporter(engine, objects)
+    importer.retain("ABT", [("official_api_facts", b'{"facts": 2}', None)])
+    importer.retain("1234.T", [("raw_filing", b"zip-assumed", "S100CCCC")])
+    importer.payloads = {"ABT": {"ticker": "ABT", "cik": "0000001800"}, "1234.T": {"ticker": "1234.T", "cik": "E00001"}}
+    for ticker in importer.payloads:
+        importer.companies.store_and_select(**importer.values(ticker, 199))
+    lease = _claim(engine)
+    publications = PublicationRepository(engine)
+    first = publications.bootstrap(lease, request_key="initial")
+    with engine.connect() as connection:
+        memberships = [dict(row) for row in connection.execute(select(release_company.c.security_id, release_company.c.snapshot_id)
+                                                               .where(release_company.c.release_id == first.release_id)).mappings()]
+    abt, japanese = _row("ABT", "0000001800", 10), _row("1234.T", "E00001", 20)
+    assumed = {**abt, "assumed_zero": {"fields": ["long_term_debt"], "ratios": {"2025": ["debt_to_equity"]}},
+               "assumption_mode": {"requested": True, "status": "APPLIED", "applied": ["long_term_debt"], "details": [],
+                                   "note": "fixture", "basis_sha256": "0" * 64}}
+    reason = "The local retained evidence no longer derives the released snapshot."
+    built = {}
+
+    def build(items, sqlite_path, **_):
+        built.update({security: base["ticker"] for security, _, base in items})
+        return {security: (assumed, None) if ticker == "ABT" else (None, reason) for security, ticker in built.items()}
+    monkeypatch.setattr(retained_release.assumed_view, "build", build)
+    inputs = display_inputs(engine, objects, importer.artifacts, memberships=memberships, sqlite_path="screener.db",
+        dashboard={"generated": "2026-12-02T10:00:00+00:00", "engine_version": 199, "rows": [abt, japanese]},
+        provider="test export", unavailable_reason="no diagnosis here", candidate_sources={})
+    assert sorted(built.values()) == ["1234.T", "ABT"]
+    prepared = DisplayReleasePreparer(engine, objects).prepare(inputs, capture_mode="regression_import", limitations=["fixture"])
+    release = publications.publish_display(lease, request_key="assumed-display", expected_parent_release_id=first.release_id,
+                                           prepared=prepared, object_store=objects)
+
+    repository = CompanyQueryRepository(engine, cursor_secret=b"retained-release-test-cursor-secret-123")
+    monkeypatch.setattr(company_query_api, "query_repository", lambda: repository)
+    client = TestClient(api.app)
+    detail = client.get(f"/api/v1/companies/by-ticker/ABT?release={release.release_id}").json()
+    assert detail["row"]["assumption_mode"]["status"] == "APPLIED"
+    assert detail["row"]["assumed_zero"] == {"fields": ["long_term_debt"], "ratios": {"2025": ["debt_to_equity"]}}
+    strict = client.get(f"/api/v1/companies/by-ticker/ABT?release={release.release_id}&assume_absent_zero=false").json()
+    assert set(strict) == set(detail) and "assumption_mode" not in strict["row"] and "assumed_zero" not in strict["row"]
+    fallback = client.get(f"/api/v1/companies/by-ticker/1234.T?release={release.release_id}").json()["row"]
+    assert fallback["assumption_mode"]["status"] == "UNAVAILABLE" and "strict filing values are shown" in fallback["assumption_mode"]["note"]
+    assert "assumed_zero" not in fallback and fallback["price"] == 20
+
+
+def test_company_leaving_the_export_leaves_the_release_with_its_reason_and_history(storage):
+    from screener.postgres import release_company_exit
+    from screener.publication import PublicationIdentityConflict
+    engine, _ = storage
+    objects = _objects()
+    importer = FakeImporter(engine, objects)
+    importer.retain("ABT", [("official_api_facts", b'{"facts": 3}', None)])
+    importer.retain("1234.T", [("raw_filing", b"zip-leaving", "S100DDDD")])
+    importer.payloads = {"ABT": {"ticker": "ABT", "cik": "0000001800"}, "1234.T": {"ticker": "1234.T", "cik": "E00001"}}
+    for ticker in importer.payloads:
+        importer.companies.store_and_select(**importer.values(ticker, 199))
+    lease = _claim(engine)
+    publications = PublicationRepository(engine)
+    first = publications.bootstrap(lease, request_key="initial")
+    with engine.connect() as connection:
+        members = {row.security_id: row.snapshot_id for row in connection.execute(select(
+            release_company.c.security_id, release_company.c.snapshot_id).where(release_company.c.release_id == first.release_id))}
+    leaving = next(security for security in members if importer.companies.snapshot(members[security]).snapshot.ticker == "1234.T")
+    staying = [dict(security_id=security, snapshot_id=snapshot) for security, snapshot in members.items() if security != leaving]
+    inputs = display_inputs(engine, objects, importer.artifacts, memberships=staying, candidate_sources={},
+        dashboard={"generated": "2026-12-02T10:00:00+00:00", "engine_version": 201, "rows": [_row("ABT", "0000001800", 10)]},
+        provider="test export", unavailable_reason="not built here")
+    prepared = DisplayReleasePreparer(engine, objects).prepare(inputs, capture_mode="regression_import", limitations=["fixture"])
+    reason = "1234.T left the export: the issuer is no longer in the SEC or Tokyo Stock Exchange listings used for coverage."
+    publish = lambda **kwargs: publications.publish_display(lease, request_key="leaving", expected_parent_release_id=first.release_id,
+                                                            prepared=prepared, object_store=objects, **kwargs)
+    with pytest.raises(ValueError, match="parent member"):
+        publish(exits={leaving: reason, 999999: "not a member"})
+    with pytest.raises(ValueError, match="selected snapshot"):
+        publish()  # the release would silently drop the company without recording why
+    release = publish(exits={leaving: reason})
+    assert publish(exits={leaving: reason}) == release
+    with pytest.raises(PublicationIdentityConflict):
+        publish(exits={leaving: "another reason"})
+    with engine.connect() as connection:
+        assert set(connection.scalars(select(release_company.c.security_id).where(release_company.c.release_id == release.release_id))) == {
+            security for security in members if security != leaving}
+        assert connection.execute(select(release_company_exit.c.security_id, release_company_exit.c.parent_release_id,
+            release_company_exit.c.reason)).all() == [(leaving, first.release_id, reason)]
+        # the earlier release keeps the company
+        assert connection.scalar(select(release_company.c.snapshot_id).where(
+            release_company.c.release_id == first.release_id, release_company.c.security_id == leaving)) == members[leaving]
+    history = CompanyQueryRepository(engine, cursor_secret=b"retained-release-test-cursor-secret-123").revisions(security_id=leaving)
+    assert [r["release_id"] for r in history["revisions"]] == [first.release_id]
+    assert [(e["release_id"], e["reason"]) for e in history["exits"]] == [(release.release_id, reason)]

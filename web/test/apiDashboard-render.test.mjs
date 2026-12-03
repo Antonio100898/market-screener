@@ -25,6 +25,10 @@ test("shared presentation retains stored financial projections and full-cohort s
   assert.ok(html.includes("Missing OCF/FCF"));
   assert.ok(html.includes("sort-priority"));
   assert.ok(!html.includes("star-btn"));
+  assert.ok(!html.includes("estimate-mark"));
+  const estimated = renderToStaticMarkup(createElement(Table, { rows: [{ ...row, ttm_basis: "estimate: 9 months to 2026-09-30 scaled to 12" }],
+    sort: [], onSort() {}, onSelect() {} }));
+  assert.match(estimated, /22\.7<span class="estimate-mark" title="P\/E on estimate: 9 months to 2026-09-30 scaled to 12">est\.<\/span>/);
   const privateHtml = renderToStaticMarkup(createElement(Table, { rows: [row], sort: [], onSort() {}, onSelect() {},
     tracked: new Set([row.cik]), portfolioCiks: new Set([row.cik]), onToggleTracked() {} }));
   assert.ok(privateHtml.includes("istracked inportfolio"));

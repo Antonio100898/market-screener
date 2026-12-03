@@ -1,6 +1,7 @@
 import FigureHistory from "../src/FigureHistory.jsx";
 import { figureText } from "./publicData.js";
 import { filingUrl } from "../src/sourceLink.js";
+import { ttmEstimate } from "../src/screen.js";
 
 const fields = [
   ["total_assets", "Total assets"], ["total_liabilities", "Total liabilities"], ["current_assets", "Current assets"],
@@ -36,7 +37,8 @@ export default function CompanySnapshot({ result }) {
         <td>{figureText(parent ? row[parent]?.[key] : row[key])}</td><td><Source cik={row.cik} source={row.sources?.[key]} /></td></tr>)}
     </tbody></table></div>
     <h2>Stored valuation</h2>
-    <p>P/E: {figureText(row.pe)}. P/TBV: {figureText(row.ptbv)}. These use the strict stored evidence; no zero assumption is applied here.</p>
+    <p>P/E: {figureText(row.pe)}{ttmEstimate(row) && <> (estimate: earnings are {ttmEstimate(row).replace(/^estimate:\s*/, "")})</>}.
+      P/TBV: {figureText(row.ptbv)}. These use the strict stored evidence; no zero assumption is applied here.</p>
     <p>Calculated debt: {figureText(row.debt)}. The reported debt components and their sources are shown above.</p>
     {(row.context_notes || []).length > 0 && <section><h2>Disclosed notes</h2><ul>
       {row.context_notes.map((note, index) => <li key={index}>{note.text ?? note}</li>)}

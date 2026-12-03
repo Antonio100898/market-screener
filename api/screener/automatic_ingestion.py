@@ -43,7 +43,7 @@ PRODUCER_KINDS = frozenset({
 # 0022 admits the explicit company adapter and 0023 drops display-only criteria
 # columns; neither changes a table ingestion reads or writes.
 SUPPORTED_SCHEMA_REVISIONS = frozenset({"20261004_0018", "20261004_0019", "20261004_0020", "20261009_0021",
-                                        "20261013_0022", "20261123_0023"})
+                                        "20261013_0022", "20261123_0023", "20261202_0024"})
 MAX_PLAN_BYTES = 1024 * 1024
 MAX_SCHEDULE_KEY_BYTES = 1024
 

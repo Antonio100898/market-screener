@@ -21,7 +21,8 @@ from .postgres import (active_data_release, company_snapshot, data_release, rele
                        release_company_lineage, source_validity_generation, exact_figure_bundle,
                        figure_activation_transition, figure_dependency, figure_observation,
                        release_company_source, source_observation, source_check_occurrence,
-                       release_candidate, publication_candidate, source_item)
+                       release_candidate, release_company_exit, publication_candidate, source_item)
+from .refresh import last_refresh
 from .source_validity import SourceValidityRepository
 from .figure_history import (FigureHistoryRepository, FigureHistoryConflict, Period,
     history_name_digest, history_selection_record, history_observation_record, public_history_record)
@@ -389,7 +390,7 @@ class CompanyQueryRepository:
             payload = dict(payload)
             if assume_absent_zero and row["assumption_status"] == "UNAVAILABLE":
                 payload["assumption_mode"] = {"requested": True, "status": "UNAVAILABLE", "applied": [], "details": [],
-                                              "note": "No validated assumed view exists for this release; strict filing values are shown."}
+                                              "note": "This release has no assumed-zero view for this company; strict filing values are shown."}
             return {"release": release, "security_id": row["security_id"], "row": payload,
                     "input_bundle_sha256": row["input_bundle_sha256"],
                     "source_validity": self._assessment(connection, release["release_id"], [row["security_id"]], generation)}
@@ -437,7 +438,11 @@ class CompanyQueryRepository:
                                  changes_truncated=len(changes) > max_changes)
                 result.append(entry)
                 previous = row
-            return {"security_id": security_id, "revisions": result}
+            exits = [dict(row) for row in connection.execute(select(release_company_exit.c.release_id, data_release.c.published_at,
+                release_company_exit.c.reason).join(data_release, data_release.c.release_id == release_company_exit.c.release_id).where(
+                release_company_exit.c.security_id == security_id, data_release.c.published_at.is_not(None)).order_by(
+                release_company_exit.c.release_id)).mappings()]
+            return {"security_id": security_id, "revisions": result, "exits": exits}
 
     def status(self):
         with self._read_snapshot() as connection:
@@ -462,7 +467,8 @@ class CompanyQueryRepository:
                     "validity_generation": generation, "lineage_counts": lineage,
                     "source_validity_scope": "CAPTURED_DEPENDENCIES_ONLY", "newest_filings_assessed": False,
                     "numeric_invalidation_assessed": False, "official_financial_readiness": "NOT_ASSESSED",
-                    "note": "Captured dependency assessment does not establish newest filings, financial currentness, or numerical invalidation."}
+                    "note": "Captured dependency assessment does not establish newest filings, financial currentness, or numerical invalidation.",
+                    "last_refresh": last_refresh(connection)}
 
     @staticmethod
     def _history_release(connection, release_id, security_id):

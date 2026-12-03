@@ -51,14 +51,14 @@ def storage(monkeypatch, request):
         config = Config(str(Path(__file__).parents[2] / "alembic.ini"))
         start = getattr(request, "param", "base")
         command.upgrade(config, start)
-        if start == "20261004_0010":
+        if start == "20261013_0022":
             prior = WorkspaceRepository(engine)
             prior_owner = prior.resolve_identity(VerifiedPrincipal("migration-fixture", "existing"))
             prior_workspace = prior.default(prior_owner)
             prior.replace(prior_owner, prior_workspace["workspace_id"], expected_revision=1, request_key="saved",
                 configuration={"view": {"q": "retained private config"}})
         command.upgrade(config, "head")
-        if start == "20261004_0010":
+        if start == "20261013_0022":
             assert prior.get(prior_owner, prior_workspace["workspace_id"])["configuration"]["view"]["q"] == "retained private config"
         jobs = DurableJobRepository(engine)
         now = datetime.now(timezone.utc)
@@ -101,7 +101,7 @@ def _app(engine, subject="a", *, dispatch=True):
     return app
 
 
-@pytest.mark.parametrize("storage", ["base", "20261004_0010"], indirect=True)
+@pytest.mark.parametrize("storage", ["base", "20261013_0022"], indirect=True)
 def test_empty_and_previous_head_upgrade_have_no_metadata_drift(storage):
     engine, _, config, *_ = storage
     command.current(config); command.heads(config); command.check(config)

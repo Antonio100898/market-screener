@@ -137,6 +137,8 @@ def complete_prepared():
         return PreparedDisplayRelease(revision, sha, raw, canonical_bytes(rows or [projected]))
 
     preparer._read = retained.__getitem__
+    preparer._published = lambda snapshot_ids: set()
+    preparer._read_many = lambda hashes, keep=True: {sha: retained[sha] for sha in set(hashes)}
     return preparer, manifest, projected, prepared_for
 
 

@@ -1,4 +1,5 @@
-import { tableSort } from "./sort.js";
+import { compareRows, rowSortValue, tableSort } from "./sort.js";
+import { tablePe } from "./screen.js";
 import { initialQueryView } from "./querySession.js";
 
 // Filters, sort and scroll position survive a refresh. Kept in localStorage rather
@@ -127,4 +128,41 @@ export function saveView(patch) {
 /** Browsers restore scroll before the rows exist, which lands in the wrong place. */
 export function takeOverScrollRestoration() {
   if ("scrollRestoration" in history) history.scrollRestoration = "manual";
+}
+
+// OR semantics: any typed word matching any field keeps the row. Short and
+// common words are dropped first, or "pays no dividend" would match half the
+// market on "no". The whole phrase is always tried too, so exact wording wins.
+const STOPWORDS = new Set(["the", "and", "for", "with", "not", "are", "was", "its", "inc", "corp"]);
+
+export function matcher(query) {
+  const phrase = query.trim().toLowerCase();
+  if (!phrase) return null;
+  const words = phrase
+    .split(/[\s,]+/)
+    .filter((w) => w.length > 2 && !STOPWORDS.has(w));
+  const needles = words.length ? [phrase, ...words] : [phrase];
+  return (rows) => rows.filter((r) => needles.some((n) => r.hay.includes(n)));
+}
+
+/** The Research list as the browser-side screen computes it: filters, search, then sort.
+ * Sets hold the selected sectors, venues and indexes ("Outside" means no index). */
+export function screenRows(rows, { q, sort, sectors, venues, indexes, peMin, peMax, capMin, capMax }) {
+  const match = matcher(q);
+  let out = rows;
+  if (sectors.size) out = out.filter((r) => sectors.has(r.sector ?? "Unclassified"));
+  if (venues.size) out = out.filter((r) => venues.has(r.exchange));
+  if (indexes.size)
+    out = out.filter((r) =>
+      r.idx.some((m) => indexes.has(m)) || (indexes.has("Outside") && r.idx.length === 0));
+  // Market cap is compared in USD; a company that cannot be sized in USD is
+  // excluded by any bound. A P/E bound is meaningful only for positive
+  // earnings, so missing or non-positive multiples never fall inside it.
+  out = out.filter((r) => inRange(r.mcapUsd == null ? null : r.mcapUsd / 1e9, capMin, capMax));
+  if (peMin != null || peMax != null) out = out.filter((r) => {
+    const value = tablePe(r);
+    return value != null && value > 0 && inRange(value, peMin, peMax);
+  });
+  if (match) out = match(out);
+  return out.sort((a, b) => compareRows(a, b, sort, rowSortValue));
 }

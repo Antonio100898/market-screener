@@ -47,6 +47,48 @@ def test_dividends_per_share_are_on_todays_split_basis_like_eps():
     assert _provenance_source(dps[2023].provenance)["split_divisor"] == 2.0
 
 
+def _quarter_and_year(year, rate, paid):
+    """One 10-K and its first-quarter 10-Q tagging the same per-share rate."""
+    gaap = dict(GAAP)
+    gaap["CommonStockDividendsPerShareDeclared"] = tagdata("USD/shares", [
+        dur(f"{year}-01-01", f"{year}-03-31", rate, form="10-Q", accn="q1",
+            filed=f"{year}-05-01"),
+        _year(year, rate)])
+    gaap["PaymentsOfDividends"] = tagdata("USD", [_year(year, paid)])
+    gaap["WeightedAverageNumberOfSharesOutstandingBasic"] = tagdata("shares", [
+        _year(year, 100e6)])
+    return gaap
+
+
+def test_a_quarterly_rate_repeated_as_the_years_figure_is_withheld():
+    """Booking tags its $9.60 quarterly dividend in the full-year context while
+    the same 10-K pays $38 a share in cash: the figure is not the year's total."""
+    snap = build(_quarter_and_year(2025, 9.6, 3840e6))
+    assert 2025 not in snap.annual_dividends_per_share
+    assert "per-payment rate" in snap.withheld_dividends_per_share[2025]
+
+
+def test_a_once_a_year_dividend_repeats_its_quarter_and_stands():
+    snap = build(_quarter_and_year(2025, 9.6, 960e6))
+    assert snap.annual_dividends_per_share[2025].value == Decimal("9.6")
+    assert snap.withheld_dividends_per_share == {}
+
+
+def test_cash_paid_across_a_year_end_does_not_withhold_a_declared_figure():
+    """Southwest declared $0.18 in 2020 and paid twice: once for a 2019 declaration.
+    Its declared dollars agree with the figure; cash paid alone stays under 2.5x."""
+    gaap = _quarter_and_year(2020, 0.18, 36e6)
+    assert 2020 in build(gaap).annual_dividends_per_share
+    gaap["DividendsCash"] = tagdata("USD", [_year(2020, 18e6)])
+    assert 2020 in build(gaap).annual_dividends_per_share
+
+
+def test_declared_dollars_expose_a_semiannual_rate():
+    gaap = _quarter_and_year(2025, 0.03, 6e6)
+    gaap["DividendsCommonStock"] = tagdata("USD", [_year(2025, 6e6)])
+    assert 2025 in build(gaap).withheld_dividends_per_share
+
+
 def test_dividends_paid_come_from_the_cash_flow_statement():
     gaap = {k: v for k, v in GAAP.items() if k != "PaymentsOfDividendsCommonStock"}
     gaap["PaymentsOfDividends"] = tagdata("USD", [_year(2024, 8e9), _year(2025, 9e9)])

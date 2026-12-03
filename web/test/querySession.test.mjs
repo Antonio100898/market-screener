@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
-import { createQuerySession, initialQueryView, queryParameters, QueryError, readPinnedDetail, readQueryApi } from "../src/querySession.js";
+import { createQuerySession, initialQueryView, queryParameters, QueryError, readPinnedDetail, readQueryApi, readTrackedRows } from "../src/querySession.js";
 
 const release = (id = 1) => ({ release_id: id, projection_revision: 1, total: 6676,
   published_at: "2026-10-04T10:00:00Z", engine_revisions: [181] });
@@ -13,19 +13,20 @@ const counts = { matched: 426, unjudged: 1, inapplicable: 1, net_net: 20, judged
 const page = (id = 1, cursor = "second", rows = [row(1)]) => ({ release: release(id), rows,
   matched: counts.matched, counts, matches_anywhere: 667, next_cursor: cursor });
 const fixture = () => {
-  let active = 1, major = 1;
+  let active = 1, major = 1, refresh = null;
   const paths = [];
   const read = async (path) => {
     paths.push(path);
     if (path === "capabilities") return { api_contract_major: major, projection_revision: 1, max_page_size: 300, row_fields: ["full"] };
-    if (path === "data-status") return { release: release(active), active_release_id: active, projection_ready: true, query_configuration_ready: true };
+    if (path === "data-status") return { release: release(active), active_release_id: active, projection_ready: true, query_configuration_ready: true,
+      last_refresh: refresh };
     const id = Number(new URLSearchParams(path.split("?")[1]).get("release"));
     if (path.startsWith("facets")) return { release: release(id), sectors: [["Energy", 900]], venues: [], profiles: [], indexes: [["S&P 500", 500]] };
     if (path.startsWith("overview")) return { release: release(id), members: 500, pe: { median: 24.3, count: 426 }, pe3: { median: 26.1, count: 400 } };
     if (path.startsWith("companies?")) return path.includes("cursor=") ? page(id, null, [row(2)]) : page(id);
     return { release: release(id), security_id: 1, row: { ticker: "T1", assumption_mode: { status: path.endsWith("true") ? "APPLIED" : "STRICT" } } };
   };
-  return { read, paths, active: (id) => { active = id; }, major: (id) => { major = id; } };
+  return { read, paths, active: (id) => { active = id; }, major: (id) => { major = id; }, refresh: (value) => { refresh = value; } };
 };
 const deferred = () => { let resolve; const promise = new Promise((next) => { resolve = next; }); return { promise, resolve }; };
 
@@ -110,7 +111,8 @@ test("publication refresh replaces all release-dependent state and renegotiates 
   api.major(2); await session.check();
   assert.equal(state.phase, "error");
   assert.equal(state.rows.length, 0);
-  assert.match(state.error, /incompatible/);
+  assert.match(state.error, /Reload the page/);
+  assert.equal(state.reload, true, "an incompatible contract offers a page reload, not a retry");
   api.major(1); await session.check(); assert.equal(state.phase, "ready");
   session.cancel();
 });
@@ -215,4 +217,39 @@ test("an obsolete detail response canceled while consuming409 cannot restart the
     await assert.rejects(defensiveCallback(row(1), aborted.signal));
     assert.equal(restarts, 0);
   } finally { globalThis.fetch = originalFetch; }
+});
+
+test("tracked rows come from one release; absent or reassigned tickers are listed as missing", async () => {
+  const paths = [];
+  const read = async (path) => {
+    paths.push(path);
+    if (path.startsWith("companies/by-ticker/GONE")) throw new QueryError("absent", 404);
+    const ticker = decodeURIComponent(path.split("/")[2].split("?")[0]);
+    return { release: release(7), security_id: ticker === "ABT" ? 11 : 12,
+      row: { ticker, cik: ticker === "ABT" ? "0000001800" : "0000009999" } };
+  };
+  const result = await readTrackedRows([
+    { cik: "0000001800", ticker: "ABT" }, { cik: "0000000001", ticker: "GONE" },
+    { cik: "0000000002", ticker: "NEW" }, { cik: "0000000003", ticker: null },
+  ], 7, undefined, read);
+  assert.deepEqual(result.rows.map((r) => [r.ticker, r.security_id]), [["ABT", 11]]);
+  assert.deepEqual(result.missing.map((m) => m.cik), ["0000000001", "0000000002", "0000000003"]);
+  assert.ok(paths.every((path) => path.includes("release=7") && path.includes("assume_absent_zero=false")));
+  await assert.rejects(readTrackedRows([{ cik: "1", ticker: "ABT" }], 8, undefined, read), /unsupported/);
+  await assert.rejects(readTrackedRows([{ cik: "1", ticker: "ABT" }], 7, undefined, async () => { throw new QueryError("down", 503); }), /down/);
+});
+
+test("a refresh failure reported on the same release updates the notice without restarting the list", async () => {
+  const api = fixture(); let state;
+  const session = createQuerySession((next) => { state = next; }, api.read);
+  await session.start(initialQueryView());
+  assert.equal(state.refresh, null);
+  const reads = api.paths.length;
+  api.refresh({ status: "failed", failed_step: "ingest", reason: "SEC unavailable", finished_at: "2026-12-02T04:00:00Z", warnings: [] });
+  await session.check();
+  assert.equal(state.phase, "ready");
+  assert.equal(state.refresh.status, "failed");
+  assert.equal(state.refresh.step, "ingest");
+  assert.ok(api.paths.slice(reads).every((path) => path === "capabilities" || path === "data-status"), "the list is not re-read");
+  session.cancel();
 });

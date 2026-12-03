@@ -132,3 +132,48 @@ def test_award_percentage_is_zero_only_against_a_share_count():
     assert row["annual_ratios"][2025]["award_pct"] == 0
     assert "award_pct" not in row["annual_ratios"][2024]
     assert "share count" in row["annual_ratios"][2024]["award_pct_undefined"]
+
+
+def test_route_response_equals_the_previous_inline_overlay(monkeypatch):
+    """The route now calls assumed_view.assumed_row; its response is the overlay it built inline before."""
+    import json
+    from datetime import date
+    from screener import sync
+    base = {"ticker": "TEST", "cik": "0000000001", "price": 20.0, "quote_currency": "USD", "currency": "JPY",
+            "reporting_currency": "JPY", "pe": 9.0, "ptbv": None, "annual_ratios": {"2025": {"revenue": 3.0e9}}}
+    derived = {"cik": "0000000001", "ticker": "TEST", "currency": "JPY", "reporting_currency": "JPY",
+               "annual_ratios": {"2024": {"common_equity": 50.0e9}, "2025": {"revenue": 3.0e9, "common_equity": 60.0e9}},
+               "ttm_eps": 300.0, "tbvps": 2000.0, "assumptions": ["debt", "goodwill"], "long_term_debt": 0.0,
+               "short_term_debt": 0.0, "sources": {}}
+    closes = [(date(2025, 3, 31), 18.0), (date(2024, 3, 29), 15.0)]
+    fx = {"base": "USD", "counter": "JPY", "fetched_at": "2026-12-01", "asof": "2026-12-01", "rate": 150.0,
+          "source": "yahoo-fx:USDJPY=X", "closes": [(date(2025, 3, 31), 149.0), (date(2024, 3, 29), 151.0)]}
+
+    class Connection:
+        def close(self):
+            pass
+    monkeypatch.setattr(api, "_dashboard_payload", lambda: {"rows": [base]})
+    monkeypatch.setattr(api, "_latest_quarterly_filing", lambda cik: None)
+    monkeypatch.setattr(api.store, "connect", Connection)
+    monkeypatch.setattr(api.evidence, "EvidenceLoader", lambda conn, edgar: SimpleNamespace(load=lambda cik, ticker: None))
+    monkeypatch.setattr(api.sync, "_derive_evidence", lambda bundle, assume_absent_zero: ("ok", json.loads(json.dumps(derived))))
+    monkeypatch.setattr(api.store, "price_history", lambda conn, cik: list(closes))
+    monkeypatch.setattr(api.store, "fx_history", lambda conn, base_currency, counter: dict(fx) if base_currency == "USD" else None)
+
+    # the overlay exactly as the route built it before the shared builder
+    row = {**base, **json.loads(json.dumps(derived))}
+    records = {pair: (dict(fx) if pair[0] == "USD" else None) for pair in sync._fx_pairs(row)}
+    sync._set_fx_records(row, records)
+    sync.apply_price(row, row.get("price"))
+    sync._price_the_ratio_history(row, list(closes), records.get((sync._quote_currency(row), sync._reporting_currency(row))))
+    for key in api._STRICT_KEYS:
+        row[key] = base.get(key)
+    filled = api._fill_assumed_ratio_gaps(row)
+    assumed = api._assumed_fields(row)
+    expected = sync.ship_row(row)
+    expected["assumed_zero"] = {"fields": assumed, "ratios": filled}
+    expected["latest_quarterly_filing"] = None
+
+    response = TestClient(api.app).get("/company/TEST/dashboard").json()
+    assert response == json.loads(json.dumps(expected))
+    assert response["assumed_zero"]["fields"] and response["fx"]["rate"] == 150.0 and response["pe"] == 9.0

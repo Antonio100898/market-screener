@@ -15,7 +15,7 @@ import pytest
 from sqlalchemy import func, select, text, update
 
 from screener.artifacts import SqlArtifactRepository, store_evidence
-from screener.display_publication import DisplayReleasePreparer
+from screener.display_publication import DisplayReleasePreparer, joined_rows
 from screener.durable_jobs import LeaseLost
 from screener.postgres import (active_data_release, company_snapshot, current_company_snapshot, data_release,
     durable_job, publication_candidate, release_company, source_item, source_observation, source_item_current)
@@ -161,7 +161,7 @@ def test_identical_first_publication_replays_after_process_restart(storage, tmp_
     path = tmp_path / "first-publication-replay.json"
     path.write_text(json.dumps({"lease": asdict(parts[1]), "candidate_id": parts[5].candidate_id,
         "prepared": {"projection_revision": prepared.projection_revision, "input_bundle_sha256": prepared.input_bundle_sha256,
-            "manifest_bytes": prepared.manifest_bytes.decode(), "rows_bytes": prepared.rows_bytes.decode()}, "clock": NOW.isoformat()}))
+            "manifest_bytes": prepared.manifest_bytes.decode(), "rows_bytes": joined_rows(prepared).decode()}, "clock": NOW.isoformat()}))
     process = subprocess.run([sys.executable, "-c", """
 import json, sys
 from datetime import datetime

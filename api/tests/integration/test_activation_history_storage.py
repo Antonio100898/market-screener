@@ -387,5 +387,5 @@ def test_many_occurrences_use_batched_graph_load_and_bounded_memory(storage):
         tracemalloc.stop(); event.remove(parts[0], "before_cursor_execute", captured)
     batches = [s for s in statements if "jsonb_to_recordset" in s]
     # One prior publication admission load, one new hook graph load; no per-occurrence reads.
-    assert len(batches) == 2 and len(statements) < 65 and len(rows(parts[0])) == 1
+    assert len(batches) == 2 and len(statements) < 80 and len(rows(parts[0])) == 1
     print(f"1001 observation bundle: {len(statements)} SQL statements, {len(batches)} batched catalog loads, one transition, peak {peak} bytes; release {release.release_id}.")

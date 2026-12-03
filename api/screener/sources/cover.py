@@ -111,7 +111,8 @@ _NUMBER = (
     rf"(?:{_NUMBER_TOKEN})(?:[\s-]+(?:{_NUMBER_TOKEN})){{0,7}})"
     rf"(?:\s*\(\s*\d[\d,]*(?:\.\d+)?\s*\))?"
 )
-_RECEIPT = r"(?:american\s+deposit(?:ary|ory)\s+(?:shares?|receipts?)|ADSs?|ADRs?)"
+# PDD's cover title fuses "Americandepositary" where its layout broke the line.
+_RECEIPT = r"(?:american\s*deposit(?:ary|ory)\s+(?:shares?|receipts?)|ADSs?|ADRs?)"
 _SHARE = (
     r"(?:our\s+)?(?:(?:class|series)\s+[A-Z0-9-]+\s+)?"
     r"(?:(?-i:[A-Z][A-Za-z0-9&.'-]*)\s+){0,3}"

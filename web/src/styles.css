@@ -236,6 +236,10 @@ tr.istracked td { background: color-mix(in srgb, var(--insuf-bg) 35%, transparen
   font-weight: 700; letter-spacing: .2px; }
 .return-quality-evidence { max-width: 220px; white-space: normal; }
 .estimated-return { color: var(--insuf); font-weight: 700; }
+.estimate-mark { margin-left: 4px; color: var(--insuf); font-size: 8.5px; font-weight: 800; }
+.estimate-basis { display: block; color: var(--insuf); font-size: 10px; }
+.revision-changes { font-size: 11px; margin: 6px 0; }
+.revision-changes th, .revision-changes td { padding: 2px 8px; text-align: left; }
 .assumed-zero { margin-left: 1px; color: var(--insuf); cursor: help; }
 .estimate-note { border-left: 2px solid var(--insuf); padding-left: 9px; }
 .annual { width: 100%; border-collapse: collapse; font-size: 11px; }

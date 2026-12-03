@@ -167,7 +167,7 @@ export default function Portfolio({ data, loading, error, query = "", onRecordTr
           <div className="portfolio-quote-warning" role="status">
             <b>{summary.pre_trade_quotes} quote{summary.pre_trade_quotes === 1 ? "" : "s"} predate the latest trade.</b>
             {" "}Their values and P&amp;L are reference amounts, not post-purchase performance,
-            until the hourly update or <b>Refresh prices</b> rebuilds the shared dashboard with a newer RTH or extended-hours quote.
+            until the automatic price update brings a newer RTH or extended-hours quote.
           </div>
         )}
 

@@ -2,5 +2,5 @@ export const backendOrigin = (process.env.SCREENER_API_ORIGIN || "http://127.0.0
 
 export const apiPaths = [
   "/dashboard.json", "/company", "/companies", "/fundamentals", "/health",
-  "/tracked", "/portfolio", "/portfolios", "/crypto", "/sync", "/config", "/api", "/research",
+  "/tracked", "/portfolio", "/portfolios", "/crypto", "/config", "/api", "/research",
 ];

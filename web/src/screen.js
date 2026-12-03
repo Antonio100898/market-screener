@@ -43,6 +43,33 @@ export function priceToBook(row) {
   return price != null && row.bvps > 0 ? price / row.bvps : null;
 }
 
+/** Whether a trailing-figure basis label names year-to-date figures scaled to 12 months (P-21). */
+export const isEstimateBasis = (label) => typeof label === "string" && label.startsWith("estimate");
+
+/** The basis label of a new listing's estimated trailing EPS; null for real trailing figures. */
+export const ttmEstimate = (row) => (isEstimateBasis(row.ttm_basis) ? row.ttm_basis : null);
+
+const TRAILING = [
+  ["ttm_revenue", "TTM revenue", "money", "ttm_revenue_basis"],
+  ["ttm_net_income", "TTM net income", "money", "ttm_net_income_basis"],
+  ["ttm_operating_income", "TTM operating income", "money", "ttm_operating_income_basis"],
+  ["ttm_operating_cash_flow", "TTM operating cash flow", "money", "ttm_cash_flow_basis"],
+  ["ttm_capital_expenditure", "TTM capital expenditure", "money", "ttm_cash_flow_basis"],
+  ["ttm_free_cash_flow", "TTM free cash flow", "money", "ttm_cash_flow_basis"],
+  ["ttm_net_margin", "TTM net margin", "rate", "ttm_net_income_basis"],
+  ["ttm_operating_margin", "TTM operating margin", "rate", "ttm_operating_income_basis"],
+  ["ttm_fcf_margin", "TTM FCF margin", "rate", "ttm_cash_flow_basis"],
+];
+
+/** The trailing figures the payload carries, each with its period basis and source.
+ * An absent figure is left out, never shown as zero; margins are percent. */
+export function trailingFigures(row) {
+  return TRAILING.filter(([key]) => row[key] != null).map(([key, label, kind, basisKey]) => ({
+    key, label, kind, value: row[key], basis: row[basisKey] ?? null,
+    estimate: isEstimateBasis(row[basisKey]), source: row.sources?.[key] ?? null,
+  }));
+}
+
 /** Market cap over trailing revenue, else the newest fiscal year's; no positive revenue, no ratio. */
 export function priceToSales(row) {
   const price = valuationPrice(row);

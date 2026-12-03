@@ -3,16 +3,17 @@ import { fetchJson } from "./api.js";
 import { currencySymbol } from "./format.js";
 import { awardOverhang, totalCapitalisation, workingCapitalToDebt } from "./capital.js";
 import { currentRatio as currentRatioOf, pe3, priceToBook as priceToBookOf, priceToSales,
-  reportedRate, valuationPrice, valuationFx } from "./screen.js";
+  isEstimateBasis, reportedRate, trailingFigures, valuationPrice, valuationFx } from "./screen.js";
 import { profileMeta } from "./profile.js";
 import FigureHistory from "./FigureHistory.jsx";
+import RevisionHistory from "./RevisionHistory.jsx";
 import PriorAccountingHistory from "./PriorAccountingHistory.jsx";
 import EpsCurve from "./EpsCurve.jsx";
 import { ownerEarningsTrend, ownerMetricTrend } from "./ownerEarnings.js";
 import { payloadWarnings } from "./warnings.js";
 import { quoteStatus, quoteTitle } from "./quote.js";
 import { companyIntrinsicValuePrefill, openIntrinsicValueCalculator } from "./intrinsicValue.js";
-import { ASSUMED_ZERO_TITLE, assumedInYear, assumedNow } from "./assumedZero.js";
+import { ASSUMED_ZERO_TITLE, assumedInYear, assumedNow, strictViewNotice } from "./assumedZero.js";
 import { filingUrl as edgarUrl } from "./sourceLink.js";
 
 /** A compact investment snapshot: current market and financial facts, the ratio
@@ -107,6 +108,7 @@ export default function Detail({ row: baseRow, onClose, tracked = false, onToggl
         </header>
 
         <DataWarnings row={row} />
+        <AssumptionNotice assumedRow={assumedRow} request={companyRequest} />
         {tracked && <LatestQuarterlyFiling filing={row.latest_quarterly_filing} request={companyRequest} />}
         <section className="snapshot-section" aria-label="Market and financial snapshot">
           <h3>Market &amp; financial snapshot</h3>
@@ -114,7 +116,10 @@ export default function Detail({ row: baseRow, onClose, tracked = false, onToggl
             <Metric label="Price" sub={quoteStatus(row)} value={moneyPrice(row.price, quoteCurrency)}
                     title={quoteTitle(row)} />
             <Metric label="TTM EPS" sub={row.ttm_basis ?? "trailing twelve months"}
-                    value={moneyPrice(row.ttm_eps, currency)} />
+                    value={moneyPrice(row.ttm_eps, currency)} estimate={isEstimateBasis(row.ttm_basis)} />
+            {trailingFigures(row).map((figure) => <Metric key={figure.key} label={figure.label} sub={figure.basis ?? undefined}
+                    title={sourceTitle(figure.source)} estimate={figure.estimate}
+                    value={figure.kind === "rate" ? rateOrDash(figure.value) : money(figure.value, currency)} />)}
             <Metric label="52-week high" sub="weekly close" value={moneyPrice(row.price_stats?.high_52w, quoteCurrency)} />
             <Metric label="Current vs 3Y avg" sub={row.price_stats?.average_3y == null ? undefined : `3Y avg ${moneyPrice(row.price_stats.average_3y, quoteCurrency)}`} value={signedPercent(row.price_stats?.pct_vs_3y_average)} />
             <Metric label="Market cap" value={money(marketCap, quoteCurrency)} />
@@ -162,10 +167,16 @@ export default function Detail({ row: baseRow, onClose, tracked = false, onToggl
         <PriorAccountingHistory history={row.prior_accounting_history}
                                 formatMoney={money} formatEps={moneyPrice}
                                 renderSource={(source) => <SourceCell cik={row.cik} source={source} />} />
+        {historyContext && <RevisionHistory securityId={historyContext.security_id} release={historyContext.release_id} />}
         {historyContext && <FigureHistory key={`${historyContext?.security_id}:${historyContext?.release_id}:${assumedRow?.assumption_mode?.status ?? "STRICT"}`} context={historyContext} servedView={assumedRow == null || assumedRow.assumption_mode?.status === "UNAVAILABLE" ? "STRICT" : assumedRow.assumption_mode?.status === "APPLIED" ? "ASSUMED" : "UNKNOWN"} />}
       </aside>
     </>
   );
+}
+
+function AssumptionNotice({ assumedRow, request }) {
+  const text = strictViewNotice(assumedRow, request);
+  return text && <p className="msg assumption-notice" role="status">{text}</p>;
 }
 
 function DataWarnings({ row }) {
@@ -272,11 +283,15 @@ function Ratios({ row, currentRatio, priceToBook, pe3Value, prof, wcToDebt, awar
       || history[year]?.lease_neutral_ronta_undefined);
   const nopat = "NOPAT = operating income × (1 − tax rate); the tax rate is the median reported effective rate of the last 3 years";
   const lines = [
-    { label: "P/E", sub: `Price / ${row.ttm_basis ?? "trailing 12-month"} diluted EPS`, now: row.pe, key: "pe", fmt: multiple },
+    { label: "P/E", sub: `Price / ${row.ttm_basis ?? "trailing 12-month"} diluted EPS`, now: row.pe, key: "pe", fmt: multiple,
+      estimate: row.pe != null && isEstimateBasis(row.ttm_basis) },
     { label: "P/E 3-year", sub: "Price / average diluted EPS of the last 3 fiscal years", now: pe3Value, key: "pe3", fmt: multiple },
     { label: "P/B", sub: "Price / book value per share", now: priceToBook, key: "pb", fmt: multiple },
     { label: "P/TBV", sub: "Price / tangible book value per share (book value − goodwill − intangibles)", now: row.ptbv, key: "ptbv", fmt: multiple },
-    { label: "P/S", sub: "Market cap / trailing 12-month revenue, or the latest fiscal year's when no trailing figure (yearly: price / revenue per share)", now: priceToSales(row), key: "ps", fmt: multiple },
+    { label: "P/S", sub: row.ttm_revenue != null && (row.ttm_revenue_basis ?? row.ttm_basis)
+        ? `Market cap / revenue, ${row.ttm_revenue_basis ?? row.ttm_basis}`
+        : "Market cap / trailing 12-month revenue, or the latest fiscal year's when no trailing figure (yearly: price / revenue per share)", now: priceToSales(row), key: "ps", fmt: multiple,
+      estimate: row.ttm_revenue != null && isEstimateBasis(row.ttm_revenue_basis ?? row.ttm_basis) },
     { label: "Current ratio", sub: "Current assets / current liabilities", now: currentRatio, key: "current_ratio", fmt: multiple },
     { label: "Debt / equity", sub: "Interest-bearing debt (short + long term) / common equity",
       now: row.debt_to_equity, key: "debt_to_equity", fmt: multiple },
@@ -288,7 +303,8 @@ function Ratios({ row, currentRatio, priceToBook, pe3Value, prof, wcToDebt, awar
         : (row.annual_dividends_per_share?.[row.dividend_yield_year]
           ?? row.annual_dividends_per_share?.[String(row.dividend_yield_year)] ?? null),
       key: "dividends_per_share", fmt: (value) => moneyPrice(value, currency),
-      missing: "The filing reports no dividends per share for this fiscal year." },
+      missing: "The filing reports no dividends per share for this fiscal year.",
+      withheld: row.dividend_sources?.per_share_withheld ?? {} },
     { label: "Equity awards", sub: `${row.awards_basis ?? "Options and restricted stock"} / shares outstanding`,
       now: awards, key: "award_pct", fmt: rateOrDash },
     { label: "Revenue", sub: "Fiscal-year revenue as reported", now: prof.revenue,
@@ -364,19 +380,22 @@ function Ratios({ row, currentRatio, priceToBook, pe3Value, prof, wcToDebt, awar
                       ? <><span className="estimated-return">≥ {line.fmt(line.estimated)}</span>
                         {assumedNow(row, line.key, { estimated: true }) && <AssumedZero />}</>
                       : <>{line.fmt(line.now)}
-                        {line.now != null && assumedNow(row, line.key) && <AssumedZero />}</>}
+                        {line.now != null && assumedNow(row, line.key) && <AssumedZero />}
+                        {line.estimate && <EstimateMark basis={line.sub} />}</>}
                 </td>
                 {years.map((y) => (
                   <td key={y} className="num"
                     title={line.key && history[y]?.[`${line.key}_undefined`]
                       ? history[y][`${line.key}_undefined`]
                       : line.key && history[y]?.[line.key] == null
-                        ? (line.operatingReturn
+                        ? line.withheld?.[String(y)] ?? (line.operatingReturn
                           ? (history[y]?.operating_return_caveats?.join(" ") ?? line.missing)
                           : line.missing)
                         : undefined}>
                     {line.key
-                      ? (history[y]?.[`${line.key}_undefined`] ? "N/M" : <>{line.fmt(history[y]?.[line.key])}
+                      ? (history[y]?.[`${line.key}_undefined`] ? "N/M"
+                        : history[y]?.[line.key] == null && line.withheld?.[String(y)] ? <span className="dim">withheld</span>
+                        : <>{line.fmt(history[y]?.[line.key])}
                         {history[y]?.[line.key] != null && assumedInYear(row, y, line.key)
                           && <AssumedZero />}</>)
                       : <span className="dim">{"—"}</span>}
@@ -392,10 +411,17 @@ function Ratios({ row, currentRatio, priceToBook, pe3Value, prof, wcToDebt, awar
 }
 
 /** A labelled figure; its explanation shows on hover only. */
-function Metric({ label, sub, value, emphasis = false, title, assumed = false }) {
+function Metric({ label, sub, value, emphasis = false, title, assumed = false, estimate = false }) {
   const hover = [sub, title].filter(Boolean).join(" · ") || undefined;
   return <div className="metric" title={hover}><span>{label}</span>
-    <b className={emphasis ? "ok" : ""}>{value}{assumed && value !== "—" && <AssumedZero />}</b></div>;
+    <b className={emphasis ? "ok" : ""}>{value}{assumed && value !== "—" && <AssumedZero />}
+      {estimate && value !== "—" && <EstimateMark basis={sub} />}</b>
+    {estimate && sub && <small className="estimate-basis">{sub}</small>}</div>;
+}
+
+/** A new listing's figure scaled from year-to-date reports, not a reported full year (P-21). */
+function EstimateMark({ basis }) {
+  return <span className="estimate-mark" title={basis ? `Estimate: ${basis.replace(/^estimate:\s*/, "")}` : "Estimate"}>est.</span>;
 }
 
 /** The mark beside a figure that rests on a zero the filing never reported. */
@@ -598,6 +624,14 @@ function SourceCell({ cik, source }) {
       <small className="accn">{source.document ?? source.accn}</small>
     </>
   );
+}
+
+/** Hover text naming the filing facts a figure comes from. */
+function sourceTitle(source) {
+  if (!source) return undefined;
+  return (source.components?.length ? source.components : [source])
+    .map((part) => `${part.tag ?? part.concept ?? "source"} · ${part.form ?? ""} ${part.accn ?? ""} · ${part.start ? `${part.start} to ` : ""}${part.end ?? "—"}`)
+    .join(" · ");
 }
 
 /** Hover text for a derived equity figure: its basis and every reported line it adds up. */

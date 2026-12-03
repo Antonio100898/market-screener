@@ -19,7 +19,7 @@ from .evidence import EvidenceBundle, EvidenceLoader
 from .object_store import ImmutableObjectStore, create_s3_client
 from .postgres import create_postgres_engine
 from .shared_companies import SharedCompanyRepository, SnapshotArtifact, StoredCompany
-from .sources import cover, dera, inline_xbrl, edinet
+from .sources import cover, dera, filing_shares, inline_xbrl, edinet
 from .sources.edinet_mapper import ADAPTER_KIND as EDINET_ADAPTER, rebuild_companyfacts
 from .sources.edinet import EdinetError, EdinetInputCeilingError, validate_xbrl_archive
 from .sources import ifrs_workbook
@@ -352,6 +352,7 @@ class CompanyImporter:
                 "dimensioned_facts",
             )
             retained.append(sidecar_artifact)
+        retained.extend(self._filing_shares(cik))
 
         inline_artifacts = inline_xbrl.current_retained_artifacts(
             self.cache_dir, cik, facts,
@@ -675,6 +676,22 @@ class CompanyImporter:
                 raise RetainedInputError("Adidas security source hash differs from declaration")
             retained.append(source_artifact)
         return declaration["quote_currency"], tuple(retained)
+
+    def _filing_shares(self, cik: str) -> list[RetainedArtifact]:
+        """The class share counts derive merges, and each filing instance they were read from."""
+        path = filing_shares.retained_path(self.cache_dir, cik)
+        if not path.exists():
+            return []
+        _, records = self._file_bytes(path, "application/json", "sec_filing_shares_records")
+        retained = [records]
+        for record in filing_shares.load(self.cache_dir, cik):  # only records whose instance still matches
+            locator = f"{record['accession']}/{record['document']}"
+            _, instance = self._file_bytes(filing_shares.instance_path(
+                self.cache_dir, cik, record["accession"], record["document"]), "application/xml", "sec_filing_shares_instance")
+            if instance.artifact.content_sha256 != record["sha256"]:
+                raise RetainedInputError(f"{cik}: filing share instance {locator} changed while it was retained")
+            retained.append(RetainedArtifact(instance.role, instance.artifact, locator))
+        return retained
 
     def _json_file(self, path: Path, role: str) -> tuple[dict, RetainedArtifact]:
         raw, artifact = self._file_bytes(path, "application/json", role)

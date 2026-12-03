@@ -41,3 +41,24 @@ def test_capture_mode_and_financial_gate_limits_are_explicit(mode, limitations):
     preparer = DisplayReleasePreparer(create_engine("sqlite://"), None)
     with pytest.raises(ValueError):
         preparer.prepare([], capture_mode=mode, limitations=limitations)
+
+
+def test_projection_bytes_equal_the_canonical_row_with_its_assumed_payload():
+    from screener.display_publication import canonical_bytes, projection_bytes
+    row = typed_projection(projected_row(), ordinal=0, security_id=1, input_bundle_sha256="a" * 64)
+    assumed = {"ticker": "ABT", "name": "Åbt 株式会社", "assumed_zero": {"fields": ["goodwill"], "ratios": {}}}
+    assert projection_bytes(row, None) == canonical_bytes(row)
+    assert projection_bytes({**row, "assumption_status": "APPLIED"}, canonical_bytes(assumed)) == canonical_bytes(
+        {**row, "assumption_status": "APPLIED", "assumed_payload": assumed})
+
+
+def test_row_stream_reads_prepared_rows_one_at_a_time_or_a_whole_array():
+    from screener.display_publication import PreparedDisplayRelease, RowStream, canonical_bytes, joined_rows
+    rows = [{"ticker": "A", "note": "a},{b"}, {"ticker": "B", "name": "株式会社"}]
+    prepared = PreparedDisplayRelease(1, "a" * 64, b"{}", tuple(canonical_bytes(row) for row in rows))
+    assert joined_rows(prepared) == canonical_bytes(rows)
+    assert list(RowStream(prepared)) == rows and len(RowStream(prepared)) == 2
+    whole = PreparedDisplayRelease(1, "a" * 64, b"{}", canonical_bytes(rows))
+    assert list(RowStream(whole)) == rows and joined_rows(whole) == canonical_bytes(rows)
+    with pytest.raises(ValueError):
+        list(RowStream(PreparedDisplayRelease(1, "a" * 64, b"{}", (b"[1]",))))

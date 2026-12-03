@@ -15,10 +15,10 @@ from sqlalchemy.exc import IntegrityError
 
 from screener.artifacts import SqlArtifactRepository, store_evidence
 from screener.company_query_schema import release_company_projection as p
-from screener.display_publication import CAPTURE_FIELDS, DisplayCompanyInput, DisplayReleasePreparer, canonical_bytes, capture_fields
+from screener.display_publication import CAPTURE_FIELDS, DisplayCompanyInput, DisplayReleasePreparer, canonical_bytes, capture_fields, joined_rows
 from screener.durable_jobs import LeaseLost
 from screener.object_store import ImmutableObjectStore, create_s3_client
-from screener.postgres import data_release, release_company
+from screener.postgres import company_snapshot_artifact, data_release, release_company
 from screener.publication import PublicationIdentityConflict, PublicationRepository, StalePublicationParent, StalePublicationSource
 from screener.storage_config import StorageSettings
 from screener.source_validity import SourceValidityRepository
@@ -102,6 +102,26 @@ def test_full_display_child_and_commit_before_retry_pins_outputs(storage):
         assert connection.scalar(select(release_company.c.snapshot_id).where(release_company.c.release_id == third.release_id)) == snapshot.snapshot_id
 
 
+def test_published_snapshot_inputs_are_verified_once_then_not_read_again(storage, monkeypatch):
+    engine, _, lease, repo, first, original, snapshot, candidate, source_id = _setup(storage)
+    with engine.connect() as connection:
+        inputs = set(connection.scalars(select(company_snapshot_artifact.c.content_sha256).where(
+            company_snapshot_artifact.c.snapshot_id == snapshot.snapshot_id)))
+    reads, read = [], ImmutableObjectStore.read_verified
+    monkeypatch.setattr(ImmutableObjectStore, "read_verified", lambda self, key, sha, size: reads.append(sha) or read(self, key, sha, size))
+    _, objects, prepared, _ = _prepared(storage, snapshot, source_id)
+    assert inputs and inputs <= set(reads) and inputs <= prepared.verified_sha256s
+    reads.clear()
+    second = repo.publish_display(lease, request_key="display", expected_parent_release_id=first.release_id,
+                                  candidate_ids=[candidate.candidate_id], prepared=prepared, object_store=objects)
+    assert not inputs & set(reads)  # verify() trusts what this same preparation read back
+    reads.clear()
+    _, _, changed, _ = _prepared(storage, snapshot, source_id, price=12)
+    repo.publish_display(lease, request_key="quote-only", expected_parent_release_id=second.release_id,
+                         prepared=changed, object_store=objects)
+    assert reads and not inputs & set(reads)  # already published: its immutable inputs are not read again
+
+
 def test_wrong_snapshot_and_partial_coverage_roll_back(storage):
     engine, _, lease, repo, first, original, snapshot, candidate, source_id = _setup(storage)
     _, objects, prepared, _ = _prepared(storage, original, source_id)
@@ -116,7 +136,7 @@ def test_wrong_snapshot_and_partial_coverage_roll_back(storage):
 def test_manifest_row_tampering_and_absent_capture_are_rejected(storage):
     _, _, _, _, _, _, snapshot, _, source_id = _setup(storage)
     preparer, _, prepared, company = _prepared(storage, snapshot, source_id)
-    rows = json.loads(prepared.rows_bytes)
+    rows = json.loads(joined_rows(prepared))
     rows[0]["market_cap"] = 777
     with pytest.raises(ValueError, match="typed query"):
         preparer.verify(replace(prepared, rows_bytes=canonical_bytes(rows)))
@@ -149,7 +169,7 @@ def test_database_rejects_partial_seal_and_later_display_backfill(storage):
                        projection_revision=1, input_bundle_sha256=prepared.input_bundle_sha256).returning(data_release.c.release_id))
             connection.execute(release_company.insert().values(release_id=release_id, security_id=snapshot.security_id, snapshot_id=snapshot.snapshot_id))
             connection.execute(update(data_release).where(data_release.c.release_id == release_id).values(published_at=NOW))
-    values = json.loads(prepared.rows_bytes)[0]
+    values = json.loads(joined_rows(prepared))[0]
     with pytest.raises(IntegrityError, match="immutable|sealed"):
         with engine.begin() as connection:
             connection.execute(p.insert().values(release_id=first.release_id, **values))
@@ -260,3 +280,28 @@ def test_source_writer_waits_until_display_seals(storage, monkeypatch):
     assert assessed["source_statuses"] == ["SOURCE_ACCESS_UNAVAILABLE"]
     assert assessed["dependencies"][0]["bound_observation_id"] == source_id
     assert assessed["dependencies"][0]["current_observation_id"] == new_source_id
+
+
+ENGINE_201_FIELDS = dict(
+    ttm_net_income=12.0, ttm_operating_income=15.0, ttm_operating_cash_flow=20.0, ttm_capital_expenditure=-5.0,
+    ttm_free_cash_flow=15.0, ttm_net_margin=0.12, ttm_operating_margin=0.15, ttm_fcf_margin=0.15,
+    ttm_revenue_basis="annual", ttm_net_income_basis="ttm", ttm_operating_income_basis="ttm", ttm_cash_flow_basis="ttm",
+    sources={key: {"tag": f"us-gaap:{key}", "form": "10-Q", "accn": "0000001800-26-000077", "end": "2026-09-30"}
+             for key in ("ttm_revenue", "ttm_net_income", "ttm_operating_income", "ttm_operating_cash_flow",
+                         "ttm_capital_expenditure")},
+    dividend_sources={"per_share_withheld": {"2024": "two payments per quarter: the per-payment rate is withheld"}},
+    asset_quality={"inventory": 3.0, "receivables": 4.0})
+
+
+def test_release_row_is_the_exported_row_verbatim_with_engine_201_fields(storage):
+    engine, _, lease, repo, first, original, snapshot, candidate, source_id = _setup(storage)
+    preparer, objects, company = _input(storage, snapshot, source_id)
+    exported = {**company.strict_row, **ENGINE_201_FIELDS}
+    prepared = preparer.prepare([replace(company, strict_row=exported)], capture_mode="caller_captured_enrichment",
+                                limitations=["Synthetic stored output; no real financial regression certification"])
+    release = repo.publish_display(lease, request_key="engine-201", expected_parent_release_id=first.release_id,
+                                   candidate_ids=[candidate.candidate_id], prepared=prepared, object_store=objects)
+    with engine.connect() as connection:
+        stored = connection.scalar(select(p.c.enriched_payload).where(p.c.release_id == release.release_id))
+    assert {key: stored[key] for key in exported} == json.loads(json.dumps(exported))
+    assert not {"inventory_to_ncav", "receivables_to_ncav"} & stored["asset_quality"].keys()

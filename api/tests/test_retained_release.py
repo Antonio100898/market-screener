@@ -65,3 +65,18 @@ def test_revision_changes_list_old_and_new_values_and_never_zero_for_missing():
         {"path": "gone", "old": 3, "new": None, "status": "REMOVED"},
     ]
     assert _changes({"x": 1}, {"x": 1.0}) == []
+
+
+def test_filing_share_inputs_are_observed_under_their_own_filing():
+    company = _company("SEC", "0000001800", [("official_api_facts", None), ("sec_filing_shares_records", None),
+                                             ("sec_filing_shares_instance", "0000001800-26-000077/abt-20260930_htm.xml")])
+    kinds = {(item.item_kind, item.source_key): (url, metadata, declare) for item, url, metadata, _, declare in
+             source_records(company, accession=None)}
+    url, _, declare = kinds[("aggregate", "retained/sec_filing_shares_records/0000001800")]
+    assert url == "https://data.sec.gov/submissions/CIK0000001800.json" and declare is False
+    url, metadata, declare = kinds[("resource", "retained/0000001800-26-000077/sec_filing_shares_instance/abt-20260930_htm.xml")]
+    assert url == "https://www.sec.gov/Archives/edgar/data/1800/000000180026000077/abt-20260930_htm.xml"
+    assert (metadata["accession"], declare) == ("0000001800-26-000077", False)
+    with pytest.raises(RetainedReleaseError, match="accession and document"):
+        source_records(_company("SEC", "0000001800", [("official_api_facts", None), ("sec_filing_shares_instance", None)]),
+                       accession=None)
