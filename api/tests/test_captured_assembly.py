@@ -212,7 +212,8 @@ def test_raw_cover_uses_exact_filing_form_or_stays_unavailable(preparation, monk
     if not present:
         recent = {key: [] for key in recent}
     company.artifacts = (company.artifacts[0], SnapshotArtifact(retain(dict(
-        tickers=['TEST'], exchanges=['NYSE'], filings=dict(recent=recent))), 'sec_root_submissions'))
+        tickers=['TEST'], exchanges=['NYSE'], filings=dict(recent=recent))), 'sec_root_submissions'),
+        SnapshotArtifact(retain({'annual': 'document'}), 'sec_primary_document'))
     seen = []
     def identity(_submissions, **kwargs):
         seen.append(kwargs['form'])

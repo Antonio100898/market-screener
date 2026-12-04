@@ -37,7 +37,7 @@ where and when it was seen (`source_item`, `source_observation`).
 | SEC DERA quarterly data | `dimensioned_<CIK>.json`: facts tagged by segment or class | Share classes, figures only reported per class |
 | Filing XBRL instances | `filing_shares_<CIK>.json` + the instance files | Exact share counts per class (P-21 sums classes) |
 | Inline XBRL statements | `sec-inline/` manifests and documents | Foreign filers whose statements Company Facts lacks |
-| Filing cover page | `covers/<accession>/R1-R3.htm`, parsed into SQLite `security_cover` | Which security the ticker prices; receipt ratio (AMRN: 1 ADS = 20 shares) |
+| Annual report main document | `covers/<accession>/primary/<document>`; cover tags (`dei:TradingSymbol`, `dei:Security12bTitle`, by share class) parsed into SQLite `security_cover` | Which security the ticker prices; receipt ratio read from the class title (AMRN: 1 ADS = 20 shares) |
 | SEC ticker list | `company_tickers.json` | P-20: only tickers SEC maps to the company |
 | SEC daily index | read each day, not kept as data | Which companies filed; triggers a re-download |
 | EDINET reports | `edinet/<document>.zip`: the full annual report archive | Japanese statement figures (P-19) |

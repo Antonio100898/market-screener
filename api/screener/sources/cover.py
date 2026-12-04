@@ -15,33 +15,19 @@ carries the ratio between the receipt and the ordinary shares the statements
 count — the number that makes a market capitalisation right or ten times too
 large.
 
-The rendered cover (SEC's R1 report) is read rather than the raw instance: it is
-one small request per filing, carries the same tagged values, and needs no XBRL
-toolchain.
+Both are read from the tags in the filing's main document (Inline XBRL), grouped
+by share class. The receipt ratio has no tag: it is read from the title's words.
 """
 from __future__ import annotations
 
 import html
 import re
+import xml.etree.ElementTree as ET
 from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
 
-R_URL = "https://www.sec.gov/Archives/edgar/data/{cik}/{accn}/R{n}.htm"
-# a cover is one of the first few rendered reports; beyond that come statements
-COVER_REPORTS = (1, 2, 3)
-
-
-def report_cache_path(
-    cache_dir: str | Path, accession: str, report_number: int
-) -> Path:
-    """Exact bytes for one immutable rendered filing report."""
-    return (
-        Path(cache_dir)
-        / "covers"
-        / accession.replace("-", "")
-        / f"R{report_number}.htm"
-    )
+from . import inline_xbrl
 
 
 def primary_document_cache_path(
@@ -208,11 +194,6 @@ _COMMON_EQUITY = re.compile(
     r"\btrust\s+units?\b|\bunits?\s+representing\b|"
     r"^(?:(?:class\s+)?[A-Z]\s+)?shares?\b", re.I,
 )
-_TITLE_LABEL = re.compile(
-    r"^(?:Title of (?:12\(b\) Security|each class)|"
-    r"Security\s*12\s*\(?b\)?(?:\s+Title)?|Security12bTitle)$", re.I,
-)
-_SYMBOL_LABEL = re.compile(r"^Trading Symbol(?:\(s\)|s)?$", re.I)
 _PLACEHOLDER_SYMBOLS = {"", "true", "false", "none", "n/a", "not applicable"}
 _LISTED_CLASS = (
     r"(?:class\s+[A-Z0-9-]+\s+)?(?:american\s+deposit(?:ary|ory)\s+shares?|"
@@ -260,46 +241,6 @@ def listed_securities(document: str) -> list[dict]:
     return out
 
 
-def _table_securities(document: str) -> list[dict]:
-    """Pair title and symbol values without flattening their table boundaries.
-
-    SEC rendered covers do not use one stable row order.  Many put title before
-    symbol, Toyota puts symbol before title, and OACC puts exchange between them.
-    Flattening the whole report lets a title consume facts from the following
-    share-class block.  At the cell level the label/value relationship is
-    unambiguous, including covers that put several classes in parallel columns.
-    """
-    out: list[dict] = []
-    for table in re.findall(r"<table\b[^>]*>(.*?)</table\s*>", document,
-                            flags=re.I | re.S):
-        titles: list[str] | None = None
-        symbols: list[str] | None = None
-        for row in re.findall(r"<tr\b[^>]*>(.*?)</tr\s*>", table,
-                              flags=re.I | re.S):
-            cells = [text_of(cell).strip(" |\xa0") for cell in re.findall(
-                r"<t[dh]\b[^>]*>(.*?)</t[dh]\s*>", row, flags=re.I | re.S
-            )]
-            if len(cells) < 2:
-                continue
-            label = cells[0]
-            values = cells[1:]
-            if _TITLE_LABEL.fullmatch(label):
-                titles = values
-            elif _SYMBOL_LABEL.fullmatch(label):
-                symbols = [value if _valid_symbol(value) else "" for value in values]
-            elif not label and titles and symbols is None and len(values) == len(titles):
-                titles = [f"{title} {continuation}".strip() if continuation else title
-                          for title, continuation in zip(titles, values)]
-            if titles is not None and symbols is not None:
-                if len(titles) == len(symbols):
-                    out.extend({"title": title, "symbol": symbol}
-                               for title, symbol in zip(titles, symbols)
-                               if title and symbol)
-                titles = None
-                symbols = None
-    return unique_securities(out)
-
-
 def _valid_symbol(symbol: str) -> bool:
     return " ".join(symbol.split()).lower() not in _PLACEHOLDER_SYMBOLS
 
@@ -320,79 +261,80 @@ def symbol_matches(symbol: str, title: str, ticker: str) -> bool:
             and ticker in parts)
 
 
-def securities(document: str) -> list[dict]:
-    """Every registered class the cover names, with the symbol attached to it.
+_IX_NAMESPACES = ("http://www.xbrl.org/2013/inlineXBRL", "http://www.xbrl.org/2008/inlineXBRL")
+_DEI = "http://xbrl.sec.gov/dei/"
+_COVER_TAGS = {"Security12bTitle": "title", "TradingSymbol": "symbol"}
 
-    The rendered cover repeats one block per class, so title and symbol pair by
-    position: the symbol that follows a title belongs to that title.
+
+def securities(document: bytes) -> list[dict]:
+    """Every registered class the filing tags, with the symbol tagged for it.
+
+    Reads ``dei:Security12bTitle`` and ``dei:TradingSymbol`` from the filing's
+    Inline XBRL and pairs them by share class (the context's dimensions). A
+    document that is not Inline XBRL, or a class tagged with two different
+    values for one field, yields no row for it rather than a guess.
     """
-    table_rows = _table_securities(document)
-    if table_rows:
-        return table_rows
+    try:
+        root = ET.fromstring(document)
+        scopes = inline_xbrl._native_namespace_scopes(document)
+    except (ET.ParseError, ValueError):
+        return []
+    elements = list(root.iter())
+    contexts = {}
+    for namespace in _IX_NAMESPACES:
+        for resources in root.iter(f"{{{namespace}}}resources"):
+            contexts.update(inline_xbrl._contexts(resources))
+    continuations = {
+        element.get("id"): element for element in elements
+        if element.tag in {f"{{{ns}}}continuation" for ns in _IX_NAMESPACES}
+    }
+    classes: dict[tuple, dict] = {}
+    conflicts: set[tuple] = set()
+    for element, scope in zip(elements, scopes, strict=True):
+        if element.tag not in {f"{{{ns}}}nonNumeric" for ns in _IX_NAMESPACES}:
+            continue
+        try:
+            qname = inline_xbrl._native_qname(element.get("name") or "", scope)
+        except ValueError:
+            continue
+        namespace, _, local = qname[1:].partition("}")
+        field = _COVER_TAGS.get(local)
+        context = contexts.get(element.get("contextRef") or "")
+        if not namespace.startswith(_DEI) or field is None or context is None:
+            continue
+        value = _ix_text(element, continuations)
+        key = context.dimensions
+        row = classes.setdefault(key, {})
+        if row.get(field, value) != value:
+            conflicts.add(key)
+        row[field] = value
+    return unique_securities([
+        {"title": row["title"], "symbol": row["symbol"]}
+        for key, row in classes.items()
+        if key not in conflicts and row.get("title") and _valid_symbol(row.get("symbol") or "")
+    ])
 
-    flat = text_of(document)
-    out: list[dict] = []
-    # Filers label the same two elements either way: "Title of 12(b) Security"
-    # with "Trading Symbol", or "Title of each class" with "Trading Symbol(s)".
-    # Onconova uses the second pair, and its title carries the 13:1 ratio that
-    # nothing in Company Facts can express.
-    # Exchange-rendered preferred symbols may contain spaces ("GLP pr B"). A
-    # token-only capture truncated that to GLP, so the preferred row overwrote the
-    # real GLP common-unit row in storage. The exchange-name cell is the reliable
-    # right boundary; retain a narrow fallback below for older covers without it.
-    block = re.compile(
-        r"(?:Title of (?:12\(b\) Security|each class)|Security12bTitle)\s*(.+?)\s*"
-        r"(?<!No )Trading Symbol\(?s?\)?\s+(?!Flag\b)(.+?)\s*"
-        r"(?:Security Exchange Name|Name of each exchange)", re.I,
-    )
-    matches = list(block.finditer(flat))
-    if not matches:
-        # Some rendered 20-F covers expose the dimension member before the line
-        # items and put TradingSymbol before Security12bTitle. Toyota's R1 is:
-        # "American Depositary Shares [Member] ... Trading Symbol TM Title of
-        # 12(b) Security American Depositary Shares Security Exchange Name NYSE".
-        # Reading only the title-first layout misread the later boolean
-        # "Trading Symbol Flag" as a ticker.
-        symbol_first = re.compile(
-            r"(?<!No )Trading Symbol(?:\(s\)|s)?\s+(?!Flag\b)([A-Z0-9.\-]{1,12})\s+"
-            r"(?:Title of (?:12\(b\) Security|each class)|"
-            r"Security\s*12\s*\(?b\)?(?:\s+Title)?|Security12bTitle)\s*"
-            r"(.+?)\s+(?:Security Exchange Name|Name of each exchange)", re.I,
-        )
-        reversed_matches = list(symbol_first.finditer(flat))
-        if reversed_matches:
-            out = [
-                {"title": match.group(2).strip(" |"),
-                 "symbol": match.group(1).strip(" |")}
-                for match in reversed_matches
-                if 0 < len(match.group(2).strip(" |")) < 400
-            ]
-            if out:
-                return unique_securities(out)
-    matches = matches or list(re.finditer(
-        r"(?:Title of (?:12\(b\) Security|each class)|"
-        r"Security\s*12\s*\(?b\)?(?:\s+Title)?|Security12bTitle)\s*(.+?)\s*"
-        r"(?<!No )Trading Symbol(?:\(s\)|s)?\s+(?!Flag\b)([A-Z0-9.\-]{1,12})",
-        flat, re.I
-    ))
-    for match in matches:
-        title = match.group(1).strip(" |")
-        symbol = " ".join(match.group(2).strip(" |").split())
-        if title and len(title) < 400 and len(symbol) < 40 and _valid_symbol(symbol):
-            out.append({"title": title, "symbol": symbol})
-    if out:
-        return unique_securities(out)
-    # A filer can tag the symbol and no class title at all — American Vanguard and
-    # Manitowoc both do. There is nothing further to learn from their cover, and
-    # saying so is worth more than leaving the question open forever.
-    bare = re.search(
-        r"(?<!No )Trading Symbol(?:\(s\)|s)?\s+(?!Flag\b)([A-Z0-9.\-]{1,12})",
-        flat, re.I
-    )
-    if (bare and _valid_symbol(bare.group(1))
-            and ("Cover" in flat or "Document Type" in flat)):
-        return [{"title": "", "symbol": bare.group(1)}]
-    return out
+
+def _ix_text(element: ET.Element, continuations: dict) -> str:
+    """The fact's text: its content without ix:exclude parts, plus continuations."""
+    parts, seen = [], set()
+    while element is not None:
+        parts.append(_text_without_excludes(element))
+        following = element.get("continuedAt")
+        if not following or following in seen:
+            break
+        seen.add(following)
+        element = continuations.get(following)
+    return " ".join(" ".join(parts).split())
+
+
+def _text_without_excludes(element: ET.Element) -> str:
+    text = [element.text or ""]
+    for child in element:
+        if child.tag not in {f"{{{ns}}}exclude" for ns in _IX_NAMESPACES}:
+            text.append(_text_without_excludes(child))
+        text.append(child.tail or "")
+    return "".join(text)
 
 
 def unique_securities(rows: list[dict]) -> list[dict]:

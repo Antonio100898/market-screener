@@ -6,19 +6,7 @@ from pathlib import Path
 import pytest
 
 from screener.sources import cover
-
-
-def _table(*rows):
-    return "<table>" + "".join(
-        "<tr>" + "".join(f"<td>{cell}</td>" for cell in row) + "</tr>"
-        for row in rows
-    ) + "</table>"
-
-
-def test_cover_report_cache_path_keeps_accession_and_report_identity(tmp_path):
-    assert cover.report_cache_path(
-        tmp_path, "0001104659-26-043468", 2
-    ) == Path(tmp_path, "covers", "000110465926043468", "R2.htm")
+from tests.helpers import ixbrl_cover
 
 
 def test_primary_document_cache_path_stays_under_the_accession(tmp_path):
@@ -214,56 +202,11 @@ def test_attached_shareholder_plan_rights_do_not_change_the_primary_class(title,
     assert cover.is_common_equity_security(title) is expected
 
 
-def test_cover_keeps_continued_title_with_its_symbol_and_not_the_next_class():
-    page = _table(
-        ("Security 12b Title", "American depositary"),
-        ("", "shares"),
-        ("Trading Symbol", "ADAG"),
-        ("Security 12b Title", "5.00% Notes due 2030"),
-        ("Trading Symbol", "ADAG30"),
-    )
-
-    assert cover.securities(page) == [
-        {"title": "American depositary shares", "symbol": "ADAG"},
-        {"title": "5.00% Notes due 2030", "symbol": "ADAG30"},
-    ]
-
-
-def test_parallel_cover_columns_keep_blank_positions_from_cross_pairing():
-    page = _table(
-        ("Security 12b Title", "Common Shares", "", "5.00% Notes due 2030"),
-        ("Trading Symbol", "GOOD", "false", "DEBT30"),
-    )
-
-    assert cover.securities(page) == [
-        {"title": "Common Shares", "symbol": "GOOD"},
-        {"title": "5.00% Notes due 2030", "symbol": "DEBT30"},
-    ]
-
-
-def test_cover_rejects_no_symbol_flags_without_losing_real_classes():
-    page = _table(
-        ("Title of 12(b) Security", "Class A Ordinary shares"),
-        ("No Trading Symbol Flag", "true"),
-        ("Security 12(b) Title", "Common Shares"),
-        ("No Trading Symbol Flag", "F"),
-        ("Security 12 b", "Limited Partnership Units"),
-        ("Trading Symbol", "BEP"),
-    )
-
-    assert cover.securities(page) == [
-        {"title": "Limited Partnership Units", "symbol": "BEP"},
-    ]
-    assert cover.is_common_equity_security("Limited Partnership Units") is True
-
-
 def test_cover_keeps_one_compound_ads_class_and_matches_its_exact_component():
-    page = _table(
-        ("Title of 12(b) Security",
-         "American Depositary Shares, each representing one common share"),
-        ("Trading Symbol", "SUZB3/SUZ"),
-        ("Title of 12(b) Security", "6.000% Notes due 2029"),
-        ("Trading Symbol", "SUZ/29"),
+    page = ixbrl_cover(
+        ("dei:AdrMember", "American Depositary Shares, each representing one common share",
+         "SUZB3/SUZ"),
+        ("suz:Notes2029Member", "6.000% Notes due 2029", "SUZ/29"),
     )
 
     assert cover.securities(page) == [
@@ -276,6 +219,83 @@ def test_cover_keeps_one_compound_ads_class_and_matches_its_exact_component():
     ) is True
     assert cover.symbol_matches("SUZ/29", "6.000% Notes due 2029", "SUZ") is False
 
+
+def test_tagged_cover_pairs_title_and_symbol_by_share_class():
+    page = ixbrl_cover(
+        ("us-gaap:CommonClassAMember", "Class A Common Stock", "GOOGL"),
+        ("goog:CapitalClassCMember", "Class C Capital Stock", "GOOG"),
+    )
+    # the symbol fact can sit far from its title, in another context with the same class
+    page = page.replace(
+        b'<ix:nonNumeric name="dei:TradingSymbol" contextRef="c1">GOOG</ix:nonNumeric>', b""
+    ).replace(b"</ix:resources>", b'<xbrli:context id="later"><xbrli:entity><xbrli:identifier '
+              b'scheme="http://www.sec.gov/CIK">0000000001</xbrli:identifier><xbrli:segment>'
+              b'<xbrldi:explicitMember dimension="us-gaap:StatementClassOfStockAxis">'
+              b"goog:CapitalClassCMember</xbrldi:explicitMember></xbrli:segment></xbrli:entity>"
+              b"<xbrli:period><xbrli:startDate>2025-01-01</xbrli:startDate><xbrli:endDate>"
+              b"2025-12-31</xbrli:endDate></xbrli:period></xbrli:context></ix:resources>"
+    ).replace(b"</body>", b'<p><ix:nonNumeric name="dei:TradingSymbol" contextRef="later">'
+              b"GOOG</ix:nonNumeric></p></body>")
+
+    assert cover.securities(page) == [
+        {"title": "Class A Common Stock", "symbol": "GOOGL"},
+        {"title": "Class C Capital Stock", "symbol": "GOOG"},
+    ]
+
+
+def test_tagged_cover_drops_classes_without_a_real_symbol():
+    page = ixbrl_cover(
+        ("us-gaap:CommonStockMember", "Ordinary Shares", None),
+        ("dei:AdrMember", "American depositary shares", "ADAG"),
+        ("x:PlaceholderMember", "Class A Ordinary shares", "N/A"),
+    )
+
+    assert cover.securities(page) == [
+        {"title": "American depositary shares", "symbol": "ADAG"},
+    ]
+
+
+def test_tagged_cover_reads_one_undimensioned_class():
+    page = ixbrl_cover((None, "American Depositary Shares, each representing twenty (20) "
+                              "Ordinary Shares", "AMRN"))
+
+    assert cover.securities(page) == [{
+        "title": "American Depositary Shares, each representing twenty (20) Ordinary Shares",
+        "symbol": "AMRN",
+    }]
+
+
+def test_tagged_cover_title_follows_continuations_and_skips_excluded_text():
+    page = ixbrl_cover(("dei:AdrMember", "American Depositary Shares,", "ZLAB")).replace(
+        b"American Depositary Shares,</ix:nonNumeric>",
+        b"American Depositary Shares,<ix:exclude> page 2 </ix:exclude></ix:nonNumeric>",
+    ).replace(b'contextRef="c0">American', b'contextRef="c0" continuedAt="k1">American').replace(
+        b"</body>", b'<ix:continuation id="k1">each representing 10 Ordinary Shares'
+                    b"</ix:continuation></body>",
+    )
+
+    [security] = cover.securities(page)
+    assert security["title"] == "American Depositary Shares, each representing 10 Ordinary Shares"
+    assert cover.depositary_ratio(security["title"]) == Decimal("10")
+
+
+def test_tagged_cover_withholds_a_class_tagged_with_two_different_values():
+    page = ixbrl_cover(("us-gaap:CommonStockMember", "Common Stock", "ABC")).replace(
+        b"</body>", b'<ix:nonNumeric name="dei:TradingSymbol" contextRef="c0">XYZ'
+                    b"</ix:nonNumeric></body>",
+    )
+
+    assert cover.securities(page) == []
+
+
+def test_tagged_cover_ignores_untagged_documents_and_other_namespaces():
+    assert cover.securities(b"<html><body>Title of 12(b) Security Common Stock "
+                            b"Trading Symbol ABC</body></html>") == []
+    assert cover.securities(b"not xml <<") == []
+    other = ixbrl_cover((None, "Common Stock", "ABC")).replace(
+        b'xmlns:dei="http://xbrl.sec.gov/dei/2024"', b'xmlns:dei="http://example.com/other"'
+    )
+    assert cover.securities(other) == []
 
 def test_common_class_with_attached_rights_is_not_a_rights_security():
     accepted = (
@@ -303,34 +323,6 @@ def test_common_class_with_attached_rights_is_not_a_rights_security():
 
     assert all(cover.is_common_equity_security(title) for title in accepted)
     assert not any(cover.is_common_equity_security(title) for title in rejected)
-
-
-def test_symbol_before_title_pairs_adag_and_drops_aure_placeholder():
-    page = _table(
-        ("Trading Symbol", "ADAG"),
-        ("Security Exchange Name", "NASDAQ"),
-        ("Title of 12(b) Security", "American depositary shares"),
-        ("Security Exchange Name", "NASDAQ"),
-        ("No Trading Symbol Flag", "true"),
-        ("Title of 12(b) Security", "Class A Ordinary shares"),
-    )
-
-    assert cover.securities(page) == [
-        {"title": "American depositary shares", "symbol": "ADAG"},
-    ]
-
-
-def test_azn_placeholder_does_not_pair_with_the_next_debt_symbol():
-    page = _table(
-        ("Title of 12(b) Security", "Ordinary Shares of 25¢ each"),
-        ("No Trading Symbol Flag", "true"),
-        ("Title of 12(b) Security", "0.700% Notes due 2026"),
-        ("Trading Symbol", "AZN 26"),
-    )
-
-    assert cover.securities(page) == [
-        {"title": "0.700% Notes due 2026", "symbol": "AZN 26"},
-    ]
 
 
 @pytest.mark.parametrize("title,expected", [

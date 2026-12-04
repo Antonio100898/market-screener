@@ -187,7 +187,7 @@ def test_later_sec_filing_proves_same_class_ticker_continuity():
     )
 
     resolved = evidence.continuity_security(
-        [_prior_security()], filing, "NEW", "Nasdaq"
+        [_prior_security()], filing.encode(), "NEW", "Nasdaq"
     )
 
     assert resolved == {
@@ -206,7 +206,7 @@ def test_short_listing_phrase_requires_the_exact_full_annual_title_in_same_filin
     )
 
     assert evidence.continuity_security(
-        [_prior_security()], filing, "NEW", "Nasdaq"
+        [_prior_security()], filing.encode(), "NEW", "Nasdaq"
     ) is None
 
 
@@ -226,9 +226,9 @@ def test_later_sec_filing_rejects_ambiguous_or_changed_classes():
         "under the symbol NEW."
     )
 
-    assert evidence.continuity_security(priors, ambiguous, "NEW", "Nasdaq") is None
+    assert evidence.continuity_security(priors, ambiguous.encode(), "NEW", "Nasdaq") is None
     assert evidence.continuity_security(
-        [_prior_security()], changed, "NEW", "Nasdaq"
+        [_prior_security()], changed.encode(), "NEW", "Nasdaq"
     ) is None
 
 
@@ -240,10 +240,10 @@ def test_later_sec_filing_rejects_changed_exchange_and_otc_alias():
     )
 
     assert evidence.continuity_security(
-        [_prior_security()], filing, "NEW", "NYSE"
+        [_prior_security()], filing.encode(), "NEW", "NYSE"
     ) is None
     assert evidence.continuity_security(
-        [_prior_security()], filing, "NEW", "OTC"
+        [_prior_security()], filing.encode(), "NEW", "OTC"
     ) is None
 
 
@@ -255,13 +255,38 @@ def test_unbound_later_filing_prose_cannot_replace_the_annual_depositary_ratio()
         "on the New York Stock Exchange under the symbol ADR."
     )
 
-    kept = evidence.continuity_security([prior], base, "ADR", "NYSE")
+    kept = evidence.continuity_security([prior], base.encode(), "ADR", "NYSE")
     unrelated = evidence.continuity_security(
-        [prior], base + " Each ADS represents five ordinary shares.", "ADR", "NYSE"
+        [prior], (base + " Each ADS represents five ordinary shares.").encode(), "ADR", "NYSE"
     )
 
     assert kept["ratio"] == "2"
     assert unrelated["ratio"] == "2"
+
+
+def test_tagged_later_filing_proves_continuity_by_exact_class_title():
+    from tests.helpers import ixbrl_cover
+    filing = ixbrl_cover(
+        ("us-gaap:CommonClassAMember", "Class A Ordinary Shares, par value $0.001 per share", "NEW"),
+        ("x:WarrantsMember", "Warrants", "NEWW"),
+    )
+
+    resolved = evidence.continuity_security([_prior_security()], filing, "NEW", "Nasdaq")
+
+    assert resolved["symbol"] == "NEW"
+    assert resolved["previous_symbol"] == "OLD"
+    assert resolved["basis_accn"] == "annual-1"
+
+
+def test_tagged_later_filing_with_another_class_title_proves_nothing():
+    from tests.helpers import ixbrl_cover
+    # the tags name a different class; a listing sentence in the same filing is not read
+    filing = ixbrl_cover(("us-gaap:CommonClassBMember", "Class B Ordinary Shares", "NEW")).replace(
+        b"</body>", b"<p>Class A Ordinary Shares, par value $0.001 per share. Our Class A "
+                    b"Ordinary Shares are listed on the Nasdaq Capital Market under the "
+                    b"symbol NEW.</p></body>")
+
+    assert evidence.continuity_security([_prior_security()], filing, "NEW", "Nasdaq") is None
 
 
 def test_cover_storage_retains_annual_and_later_observations(tmp_path):
@@ -367,14 +392,11 @@ def test_store_prefers_the_priced_equity_when_cover_rows_share_a_symbol(tmp_path
 
 def test_loader_selects_exact_ticker_from_a_filed_compound_symbol(tmp_path):
     cik, ticker = "0000000001", "SUZ"
-    page = """
-      <table>
-        <tr><td>Title of 12(b) Security</td><td>American Depositary Shares</td></tr>
-        <tr><td>Trading Symbol</td><td>SUZB3/SUZ</td></tr>
-        <tr><td>Title of 12(b) Security</td><td>6.000% Notes due 2029</td></tr>
-        <tr><td>Trading Symbol</td><td>SUZ/29</td></tr>
-      </table>
-    """
+    from tests.helpers import ixbrl_cover
+    page = ixbrl_cover(
+        ("dei:AdrMember", "American Depositary Shares", "SUZB3/SUZ"),
+        ("suz:Notes2029Member", "6.000% Notes due 2029", "SUZ/29"),
+    )
     conn = store.connect(tmp_path / "store.db")
     from screener.sources import cover
 

@@ -238,13 +238,13 @@ from screener.source_observations import SourceItemIdentity
 from screener.sources import sec_submission
 
 
-def test_public_parts_register_seven_and_replay_without_put(submission_parts_flow):
+def test_public_parts_register_four_and_replay_without_put(submission_parts_flow):
     flow = submission_parts_flow()
     native_before = flow.artifacts.get(flow.native.content_sha256)
     children_before = list(flow.jobs.children)
     result = flow.owner.derive_registered_auxiliaries(flow.context)
-    assert len(result["acquisitions"]) == len(flow.selected) == 7
-    assert len(flow.objects.puts) == 7
+    assert len(result["acquisitions"]) == len(flow.selected) == 4
+    assert len(flow.objects.puts) == 4
     assert flow.artifacts.get(flow.native.content_sha256) == native_before
     assert flow.jobs.children == children_before
     for value, (document, role) in zip(result["acquisitions"], flow.selected, strict=True):
@@ -273,7 +273,7 @@ def test_source_metadata_failed_producer_needs_no_live_current_or_body(submissio
     monkeypatch.setattr(flow.objects, "read_verified", denied)
     metadata = sec_ingestion._admit_submission_part_source_metadata(flow.owner, flow.association,
         sec_ingestion._AdmissionBudget())
-    assert len(metadata.receipts) == 7 and not hasattr(metadata, "bodies")
+    assert len(metadata.receipts) == 4 and not hasattr(metadata, "bodies")
     assert json.loads(metadata.execution) == flow.context.job.parameters["execution"]
     sec_ingestion._recheck_submission_part_source_metadata(flow.owner, metadata)
 

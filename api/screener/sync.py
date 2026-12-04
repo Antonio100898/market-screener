@@ -2473,12 +2473,7 @@ def _later_ticker_continuity(
                 raw = path.read_bytes()
             except Exception:
                 continue
-        security = evidence.continuity_security(
-            prior_securities,
-            raw.decode("utf-8", errors="replace"),
-            ticker,
-            exchange,
-        )
+        security = evidence.continuity_security(prior_securities, raw, ticker, exchange)
         if security is not None:
             return security, accn, filed, path
     return None
@@ -2574,12 +2569,13 @@ def cover_pages(conn, progress=_print_progress, *, foreign_only: bool = False,
 
         def load_identity():
             nonlocal identity, primary_document, identity_loaded
-            if not foreign or identity_loaded:
+            if identity_loaded:
                 return
             identity_loaded = True
             try:
                 submissions = edgar.submissions(cik)
-                identity = _submissions_identity(submissions)
+                if foreign:
+                    identity = _submissions_identity(submissions)
                 recent = (submissions.get("filings") or {}).get("recent") or {}
                 accessions = recent.get("accessionNumber") or []
                 if accn in accessions:
@@ -2616,7 +2612,7 @@ def cover_pages(conn, progress=_print_progress, *, foreign_only: bool = False,
             except Exception:
                 return None
 
-        def parsed_result(found, report_raw):
+        def parsed_result(found, document):
             for security in found:
                 security["ratio"] = cover.depositary_ratio(security["title"])
                 if security["ratio"] is None:
@@ -2640,52 +2636,17 @@ def cover_pages(conn, progress=_print_progress, *, foreign_only: bool = False,
                 and not security.get("ratio")
             ]
             if foreign and len(unresolved) == 1:
-                report_ratio = cover.depositary_ratio(
-                    cover.text_of(report_raw.decode("utf-8", errors="replace"))
+                filing_ratio = cover.depositary_ratio(
+                    cover.text_of(document.decode("utf-8", errors="replace"))
                 )
-                if report_ratio is not None:
-                    unresolved[0]["ratio"] = report_ratio
-            if foreign and len(unresolved) == 1 and not unresolved[0].get("ratio"):
-                primary_raw = primary_document_bytes()
-                if primary_raw is not None:
-                    filing_ratio = cover.depositary_ratio(
-                        cover.text_of(primary_raw.decode("utf-8", errors="replace"))
-                    )
-                    if filing_ratio is not None:
-                        unresolved[0]["ratio"] = filing_ratio
+                if filing_ratio is not None:
+                    unresolved[0]["ratio"] = filing_ratio
             return cik, accn, found, identity
 
-        paths = [
-            cover.report_cache_path(edgar.cache_dir, accn, n)
-            for n in cover.COVER_REPORTS
-        ]
-        for path in paths:
-            if not path.exists():
-                continue
-            try:
-                raw = path.read_bytes()
-                found = cover.securities(raw.decode("utf-8", errors="replace"))
-            except Exception:
-                continue
-            if found:
-                return parsed_result(found, raw)
-
-        for n, path in zip(cover.COVER_REPORTS, paths):
-            if path.exists():
-                continue
-            try:
-                load_identity()
-                url = cover.R_URL.format(
-                    cik=int(cik), accn=accn.replace("-", ""), n=n
-                )
-                raw = edgar._request(url).content
-                _retain_source_bytes(path, raw)
-                found = cover.securities(raw.decode("utf-8", errors="replace"))
-            except Exception:
-                continue
-            if found:
-                return parsed_result(found, raw)
-        return cik, accn, [], identity
+        document = primary_document_bytes()
+        found = cover.securities(document) if document is not None else []
+        return (parsed_result(found, document) if found
+                else (cik, accn, [], identity))
 
     done = ratios = 0
     with _cancellable(ThreadPoolExecutor(max_workers=8)) as pool:
@@ -3949,7 +3910,9 @@ def main(argv=None) -> int:
                     help="with derive or edinet-rebuild, processes deriving companies at "
                          "once (default: what free memory carries)")
     ap.add_argument("--every", action="store_true",
-                    help="with derive, also recompute snapshots already on this engine")
+                    help="with derive, also recompute snapshots already on this engine; "
+                         "with cover, re-read every company's cover from its main filing "
+                         "document, downloading the documents not yet retained")
     ap.add_argument("--cik", action="append", dest="ciks",
                     help="explicit SEC CIK; repeat for multiple issuers")
     args = ap.parse_args(argv)
@@ -3969,7 +3932,12 @@ def main(argv=None) -> int:
     elif args.command == "insiders":
         insiders(conn)
     elif args.command == "cover":
-        cover_pages(conn)
+        if args.every:
+            every = {row["cik"] for row in conn.execute(
+                "SELECT cik FROM company WHERE ticker IS NOT NULL")}
+            cover_pages(conn, ciks=every, reparse=True)
+        else:
+            cover_pages(conn)
     elif args.command == "inline":
         retain_inline_statements(conn, set(args.ciks))
     elif args.command == "dera":

@@ -16,7 +16,7 @@ from screener.sources.prices import YahooPriceProvider
 from screener.sync import (apply_price, _restate_historical_ratios,
                            _statement_source_namespace, _validated_price_history)
 
-from tests.helpers import build
+from tests.helpers import build, ixbrl_cover
 
 
 def _provenance_leaf(tag: str, annual: bool) -> Provenance:
@@ -1143,70 +1143,26 @@ def test_the_cover_parser_reads_the_ratio_the_data_cannot_carry():
     assert cover.is_common_equity_security("Credit Suisse Gold Shares ETNs due 2033") is False
     assert cover.is_common_equity_security("Preferred shares, par value $0.01") is False
 
-    page = ("Title of each class American Depositary Shares, each representing 13 Ordinary "
-            "Shares, par value $0.0001 per share Trading Symbol(s) ONC Name of each exchange")
+    page = ixbrl_cover(
+        ("dei:AdrMember", "American Depositary Shares, each representing 13 Ordinary "
+         "Shares, par value $0.0001 per share", "ONC"),
+        ("glp:CommonUnitsMember", "Common Units representing limited partner interests", "GLP"),
+        # NYSE renders preferred tickers with spaces; the whole symbol is kept
+        ("glp:SeriesBMember", "9.50% Series B Fixed Rate Cumulative Redeemable", "GLP pr B"),
+    )
     assert cover.securities(page) == [
         {"title": "American Depositary Shares, each representing 13 Ordinary Shares, "
-                  "par value $0.0001 per share", "symbol": "ONC"}]
-
-    toyota = (
-        "American Depositary Shares [Member] Trading Symbol TM "
-        "Title of 12(b) Security American Depositary Shares "
-        "Security Exchange Name NYSE"
-    )
-    assert cover.securities(toyota) == [
-        {"title": "American Depositary Shares", "symbol": "TM"}]
-
-    # OACC's rendered report orders each class as symbol, exchange, then title.
-    # A whole-document regex crossed the member boundaries and attached the
-    # warrant's symbol to the ordinary-share title.
-    oacc = """
-      <table>
-        <tr><td>Trading Symbol</td><td>OACCU</td></tr>
-        <tr><td>Security Exchange Name</td><td>NASDAQ</td></tr>
-        <tr><td>Title of 12(b) Security</td><td>Units, each consisting of one
-          Class A ordinary share and one-fifth of one redeemable warrant</td></tr>
-        <tr><td>Entity Common Stock, Shares Outstanding</td><td>19,783,010</td></tr>
-        <tr><td>Trading Symbol</td><td>OACC</td></tr>
-        <tr><td>Security Exchange Name</td><td>NASDAQ</td></tr>
-        <tr><td>Title of 12(b) Security</td><td>Class A ordinary shares included
-          as part of the units</td></tr>
-        <tr><td>Trading Symbol</td><td>OACCW</td></tr>
-        <tr><td>Security Exchange Name</td><td>NASDAQ</td></tr>
-        <tr><td>Title of 12(b) Security</td><td>Redeemable warrants included as
-          part of the units</td></tr>
-      </table>
-    """
-    assert cover.securities(oacc) == [
-        {"title": "Units, each consisting of one Class A ordinary share and "
-                  "one-fifth of one redeemable warrant", "symbol": "OACCU"},
-        {"title": "Class A ordinary shares included as part of the units",
-         "symbol": "OACC"},
-        {"title": "Redeemable warrants included as part of the units",
-         "symbol": "OACCW"},
-    ]
-
-    # NYSE renders preferred tickers with spaces. Truncating "GLP pr B" to GLP
-    # made this second class overwrite the common-unit cover record.
-    multi = (
-        "Title of 12(b) Security Common Units representing limited partner interests "
-        "Trading Symbol GLP Security Exchange Name NYSE "
-        "Title of 12(b) Security 9.50% Series B Fixed Rate Cumulative Redeemable "
-        "Trading Symbol GLP pr B Security Exchange Name NYSE"
-    )
-    assert cover.securities(multi) == [
+                  "par value $0.0001 per share", "symbol": "ONC"},
         {"title": "Common Units representing limited partner interests", "symbol": "GLP"},
         {"title": "9.50% Series B Fixed Rate Cumulative Redeemable", "symbol": "GLP pr B"},
     ]
 
     # LX's 20-F repeats the ADS symbol on the unlisted ordinary-share row. The
     # database can hold only one exact symbol, and the ADS is what NASDAQ prices.
-    duplicate = (
-        "Title of 12(b) Security American depositary shares (one American "
-        "depositary share representing two Class A ordinary shares) "
-        "Trading Symbol LX Security Exchange Name NASDAQ "
-        "Title of 12(b) Security Class A ordinary shares* "
-        "Trading Symbol LX Security Exchange Name NASDAQ"
+    duplicate = ixbrl_cover(
+        ("dei:AdrMember", "American depositary shares (one American depositary share "
+         "representing two Class A ordinary shares)", "LX"),
+        ("us-gaap:CommonClassAMember", "Class A ordinary shares*", "LX"),
     )
     assert cover.securities(duplicate) == [{
         "title": ("American depositary shares (one American depositary share "
@@ -1250,10 +1206,11 @@ def _cover_sync_company(tmp_path, *, stored=False):
 
 
 class _CoverEdgar:
-    def __init__(self, cache_dir, raw, *, fail=False):
+    def __init__(self, cache_dir, raw, *, fail=False, filing=None):
         self.cache_dir = Path(cache_dir)
         self.raw = raw
         self.fail = fail
+        self.filing = filing
         self.requests = []
         self.submission_requests = []
 
@@ -1265,7 +1222,12 @@ class _CoverEdgar:
 
     def submissions(self, cik):
         self.submission_requests.append(cik)
-        raise RuntimeError("submissions should not be needed")
+        if self.filing is None:
+            raise RuntimeError("submissions should not be needed")
+        accession, document = self.filing
+        return {"filings": {"recent": {
+            "accessionNumber": [accession], "primaryDocument": [document],
+        }}}
 
 
 class _ContinuityEdgar(_CoverEdgar):
@@ -1401,15 +1363,12 @@ def test_annual_reread_reselects_retained_continuity_without_sec_access(
     store.put_snapshot(conn, cik, "foreign", None)
     conn.commit()
 
-    raw_a = (
-        b"Title of 12(b) Security Common Shares, no par value "
-        b"Trading Symbol OLD Security Exchange Name Nasdaq"
-    )
+    raw_a = ixbrl_cover((None, "Common Shares, no par value", "OLD"))
     edgar = _CoverEdgar(tmp_path / "cache", b"", fail=True)
     facts = edgar.cache_dir / f"companyfacts_{cik}.json"
     facts.parent.mkdir(parents=True)
     facts.write_text("{}")
-    path_a = cover.report_cache_path(edgar.cache_dir, annual_a, 1)
+    path_a = cover.primary_document_cache_path(edgar.cache_dir, annual_a, "issuer-20251231.htm")
     path_a.parent.mkdir(parents=True)
     path_a.write_bytes(raw_a)
     monkeypatch.setattr(sync, "EdgarClient", lambda: edgar)
@@ -1438,7 +1397,7 @@ def test_annual_reread_reselects_retained_continuity_without_sec_access(
     assert store.needs_recompute(conn) == []
 
     raw_a2 = raw_a.replace(b"OLD", b"OLD2")
-    path_a2 = cover.report_cache_path(edgar.cache_dir, annual_a2, 1)
+    path_a2 = cover.primary_document_cache_path(edgar.cache_dir, annual_a2, "issuer-20261231.htm")
     path_a2.parent.mkdir(parents=True)
     path_a2.write_bytes(raw_a2)
     current[:] = [annual_a2, "2027-04-01"]
@@ -1476,12 +1435,11 @@ def test_default_cover_sync_skips_a_covered_immutable_accession(
 
 
 def test_a_cover_stored_without_a_title_is_read_again(tmp_path, monkeypatch):
-    conn, _, _ = _cover_sync_company(tmp_path, stored=True)
+    conn, _, accession = _cover_sync_company(tmp_path, stored=True)
     conn.execute("UPDATE security_cover SET title = ''")
     conn.commit()
-    raw = (b"Title of 12(b) Security Common Shares, Without Par Value "
-           b"Trading Symbol ABT Security Exchange Name NYSE")
-    edgar = _CoverEdgar(tmp_path / "cache", raw)
+    raw = ixbrl_cover((None, "Common Shares, Without Par Value", "ABT"))
+    edgar = _CoverEdgar(tmp_path / "cache", raw, filing=(accession, "abt-20251231.htm"))
     monkeypatch.setattr(sync, "EdgarClient", lambda: edgar)
 
     sync.cover_pages(conn, progress=lambda *_args: None)
@@ -1494,13 +1452,10 @@ def test_cover_reparse_atomically_caches_exact_bytes_and_reuses_them(
     tmp_path, monkeypatch
 ):
     conn, cik, accession = _cover_sync_company(tmp_path, stored=True)
-    raw = (
-        b"Title of 12(b) Security Common Shares, Without Par Value "
-        b"Trading Symbol ABT Security Exchange Name NYSE"
-    )
-    edgar = _CoverEdgar(tmp_path / "cache", raw)
+    raw = ixbrl_cover((None, "Common Shares, Without Par Value", "ABT"))
+    edgar = _CoverEdgar(tmp_path / "cache", raw, filing=(accession, "abt-20251231.htm"))
     monkeypatch.setattr(sync, "EdgarClient", lambda: edgar)
-    path = cover.report_cache_path(edgar.cache_dir, accession, 1)
+    path = cover.primary_document_cache_path(edgar.cache_dir, accession, "abt-20251231.htm")
     parse = cover.securities
 
     def parse_after_retention(document):
@@ -1538,19 +1493,18 @@ def test_failed_cover_fetch_keeps_existing_parse_and_creates_no_cache(
     tmp_path, monkeypatch
 ):
     conn, cik, accession = _cover_sync_company(tmp_path, stored=True)
-    edgar = _CoverEdgar(tmp_path / "cache", b"", fail=True)
+    edgar = _CoverEdgar(tmp_path / "cache", b"", fail=True,
+                        filing=(accession, "abt-20251231.htm"))
     monkeypatch.setattr(sync, "EdgarClient", lambda: edgar)
 
     sync.cover_pages(
         conn, progress=lambda *_args: None, ciks={cik}, reparse=True
     )
 
-    assert len(edgar.requests) == len(cover.COVER_REPORTS)
+    assert len(edgar.requests) == 1
     assert store.cover_for(conn, cik, "ABT")["title"] == "Old parsed cover"
-    assert not any(
-        cover.report_cache_path(edgar.cache_dir, accession, report).exists()
-        for report in cover.COVER_REPORTS
-    )
+    assert not cover.primary_document_cache_path(
+        edgar.cache_dir, accession, "abt-20251231.htm").exists()
 
 
 def test_cached_foreign_reparse_makes_no_request_and_keeps_stored_ratio(
@@ -1569,15 +1523,12 @@ def test_cached_foreign_reparse_makes_no_request_and_keeps_stored_ratio(
     }], accession)
     conn.commit()
 
-    raw = (
-        b"Title of 12(b) Security American Depositary Shares "
-        b"Trading Symbol NTES Security Exchange Name NASDAQ"
-    )
+    raw = ixbrl_cover(("dei:AdrMember", "American Depositary Shares", "NTES"))
     edgar = _CoverEdgar(tmp_path / "cache", raw)
     facts = edgar.cache_dir / f"companyfacts_{cik}.json"
     facts.parent.mkdir(parents=True)
     facts.write_text("{}")
-    path = cover.report_cache_path(edgar.cache_dir, accession, 2)
+    path = cover.primary_document_cache_path(edgar.cache_dir, accession, "ntes-20251231.htm")
     path.parent.mkdir(parents=True)
     path.write_bytes(raw)
     monkeypatch.setattr(sync, "EdgarClient", lambda: edgar)
@@ -1600,7 +1551,7 @@ def test_cached_foreign_reparse_makes_no_request_and_keeps_stored_ratio(
     assert store.cover_for(conn, cik, "NTES")["ratio"] == "5"
 
 
-def _foreign_cover_reparse(tmp_path, monkeypatch, raw_report, raw_primary=b""):
+def _foreign_cover_reparse(tmp_path, monkeypatch, raw_primary, *, retained=False):
     cik = "0001333141"
     ticker = "FMS"
     accession = "0001104659-26-019005"
@@ -1628,9 +1579,10 @@ def _foreign_cover_reparse(tmp_path, monkeypatch, raw_report, raw_primary=b""):
     facts = edgar.cache_dir / f"companyfacts_{cik}.json"
     facts.parent.mkdir(parents=True)
     facts.write_text("{}")
-    report_path = cover.report_cache_path(edgar.cache_dir, accession, 1)
-    report_path.parent.mkdir(parents=True)
-    report_path.write_bytes(raw_report)
+    if retained:
+        path = cover.primary_document_cache_path(edgar.cache_dir, accession, primary_document)
+        path.parent.mkdir(parents=True)
+        path.write_bytes(raw_primary)
     monkeypatch.setattr(sync, "EdgarClient", lambda: edgar)
     monkeypatch.setattr(
         sync,
@@ -1640,16 +1592,16 @@ def _foreign_cover_reparse(tmp_path, monkeypatch, raw_report, raw_primary=b""):
     return conn, edgar, cik, ticker, accession, primary_document
 
 
-def test_retained_r_report_can_supply_one_exact_unresolved_class(
+_FMS_COVER = ixbrl_cover(("dei:AdrMember", "American Depositary Shares", "FMS"))
+
+
+def test_retained_primary_document_text_can_supply_one_exact_unresolved_class(
     tmp_path, monkeypatch
 ):
-    raw = (
-        b"<table><tr><td>Title of 12(b) Security</td><td>American Depositary "
-        b"Shares</td></tr><tr><td>Trading Symbol</td><td>FMS</td></tr></table>"
-        b" Where ADSs are held, two ADSs represent one ordinary share."
-    )
+    raw = _FMS_COVER.replace(
+        b"</body>", b"<p>Where ADSs are held, two ADSs represent one ordinary share.</p></body>")
     conn, edgar, cik, ticker, _, _ = _foreign_cover_reparse(
-        tmp_path, monkeypatch, raw
+        tmp_path, monkeypatch, raw, retained=True
     )
 
     sync.cover_pages(
@@ -1668,13 +1620,10 @@ def test_retained_r_report_can_supply_one_exact_unresolved_class(
 def test_primary_document_is_retained_before_ratio_parse_and_reused(
     tmp_path, monkeypatch
 ):
-    raw_report = (
-        b"<table><tr><td>Title of 12(b) Security</td><td>American Depositary "
-        b"Shares</td></tr><tr><td>Trading Symbol</td><td>FMS</td></tr></table>"
-    )
-    raw_primary = b"Where ADSs are held, two ADSs represent one ordinary share."
+    raw_primary = _FMS_COVER.replace(
+        b"</body>", b"<p>Where ADSs are held, two ADSs represent one ordinary share.</p></body>")
     conn, edgar, cik, ticker, accession, primary_document = _foreign_cover_reparse(
-        tmp_path, monkeypatch, raw_report, raw_primary
+        tmp_path, monkeypatch, raw_primary
     )
     primary_path = cover.primary_document_cache_path(
         edgar.cache_dir, accession, primary_document
@@ -1723,16 +1672,11 @@ def test_primary_document_is_retained_before_ratio_parse_and_reused(
 def test_conflicting_primary_document_relations_remain_unresolved(
     tmp_path, monkeypatch
 ):
-    raw_report = (
-        b"<table><tr><td>Title of 12(b) Security</td><td>American Depositary "
-        b"Shares</td></tr><tr><td>Trading Symbol</td><td>FMS</td></tr></table>"
-    )
-    raw_primary = (
-        b"Each ADS represents eight common shares. Historical ADSs each "
-        b"represented one common share."
-    )
+    raw_primary = _FMS_COVER.replace(
+        b"</body>", b"<p>Each ADS represents eight common shares. Historical ADSs each "
+                    b"represented one common share.</p></body>")
     conn, _, cik, ticker, _, _ = _foreign_cover_reparse(
-        tmp_path, monkeypatch, raw_report, raw_primary
+        tmp_path, monkeypatch, raw_primary
     )
 
     sync.cover_pages(

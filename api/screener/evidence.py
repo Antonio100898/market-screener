@@ -176,35 +176,50 @@ def _validate_primary_company_facts_source(source):
 
 
 def continuity_security(
-    prior_securities: list[dict], document: str, ticker: str, exchange: str | None
+    prior_securities: list[dict], document: bytes, ticker: str, exchange: str | None
 ) -> dict | None:
     """Resolve one later symbol to one exact earlier filed class.
 
-    A listing sentence may shorten the class name only when the same filing also
-    contains the full annual title and exactly one supported prior class matches.
+    A later filing whose cover tags its classes (an 8-K) proves the move only when
+    the tagged class for this ticker has exactly one supported prior class's title.
+    A filing with no cover tags is read from its text: a listing sentence may
+    shorten the class name only when the same filing also contains the full annual
+    title and exactly one supported prior class matches.
     """
-    expected_exchange = (exchange or "").casefold()
-    if expected_exchange not in {"nasdaq", "nyse", "cboe"}:
-        return None
-
-    filed_text = cover.normalized_title(cover.text_of(document))
+    supported = [
+        prior for prior in prior_securities
+        if cover.is_common_equity_security(prior.get("title") or "")
+        and not cover.is_untraded_underlying(prior.get("title") or "")
+    ]
     matches: dict[tuple[str, str], dict] = {}
-    for listed in cover.listed_securities(document):
-        if listed["symbol"] != ticker or listed["exchange"].casefold() != expected_exchange:
-            continue
-        listed_title = cover.normalized_title(listed["title"])
-        for prior in prior_securities:
-            prior_title = cover.normalized_title(prior.get("title") or "")
-            same_reference = (
-                prior_title == listed_title
-                or prior_title.startswith(f"{listed_title},")
-                or prior_title.startswith(f"{listed_title} ")
-            )
-            if (not prior_title or prior_title not in filed_text or not same_reference
-                    or not cover.is_common_equity_security(prior.get("title") or "")
-                    or cover.is_untraded_underlying(prior.get("title") or "")):
+    tagged = cover.securities(document)
+    if tagged:
+        for security in tagged:
+            if not cover.symbol_matches(security["symbol"], security["title"], ticker):
                 continue
-            matches[(prior.get("symbol") or "", prior_title)] = prior
+            title = cover.normalized_title(security["title"])
+            for prior in supported:
+                if cover.normalized_title(prior.get("title") or "") == title:
+                    matches[(prior.get("symbol") or "", title)] = prior
+    else:
+        expected_exchange = (exchange or "").casefold()
+        if expected_exchange not in {"nasdaq", "nyse", "cboe"}:
+            return None
+        text = document.decode("utf-8", errors="replace")
+        filed_text = cover.normalized_title(cover.text_of(text))
+        for listed in cover.listed_securities(text):
+            if listed["symbol"] != ticker or listed["exchange"].casefold() != expected_exchange:
+                continue
+            listed_title = cover.normalized_title(listed["title"])
+            for prior in supported:
+                prior_title = cover.normalized_title(prior.get("title") or "")
+                same_reference = (
+                    prior_title == listed_title
+                    or prior_title.startswith(f"{listed_title},")
+                    or prior_title.startswith(f"{listed_title} ")
+                )
+                if prior_title and prior_title in filed_text and same_reference:
+                    matches[(prior.get("symbol") or "", prior_title)] = prior
 
     if len(matches) != 1:
         return None

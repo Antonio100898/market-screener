@@ -174,3 +174,38 @@ CONVERTING = dict(GAAP) | {
     "ConvertiblePreferredStockSharesIssuedUponConversion": tagdata("shares", [
         inst("2026-03-31", 4e9, accn="q126")]),
 }
+
+
+def ixbrl_cover(*classes, cik="0000000001"):
+    """A minimal Inline-XBRL main document whose cover tags the given classes.
+
+    Each class is ``(member, title, symbol)``; ``member`` None means no share-class
+    dimension, ``symbol`` None means no TradingSymbol tag for that class.
+    """
+    from html import escape
+    contexts, facts = [], []
+    for position, (member, title, symbol) in enumerate(classes):
+        segment = (
+            "<xbrli:segment><xbrldi:explicitMember dimension=\"us-gaap:StatementClassOfStockAxis\">"
+            f"{member}</xbrldi:explicitMember></xbrli:segment>" if member else ""
+        )
+        contexts.append(
+            f"<xbrli:context id=\"c{position}\"><xbrli:entity>"
+            f"<xbrli:identifier scheme=\"http://www.sec.gov/CIK\">{cik}</xbrli:identifier>"
+            f"{segment}</xbrli:entity><xbrli:period><xbrli:startDate>2025-01-01</xbrli:startDate>"
+            "<xbrli:endDate>2025-12-31</xbrli:endDate></xbrli:period></xbrli:context>"
+        )
+        if title is not None:
+            facts.append(f"<ix:nonNumeric name=\"dei:Security12bTitle\" contextRef=\"c{position}\">"
+                         f"{escape(title)}</ix:nonNumeric>")
+        if symbol is not None:
+            facts.append(f"<ix:nonNumeric name=\"dei:TradingSymbol\" contextRef=\"c{position}\">"
+                         f"{escape(symbol)}</ix:nonNumeric>")
+    return (
+        "<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:ix=\"http://www.xbrl.org/2013/inlineXBRL\" "
+        "xmlns:xbrli=\"http://www.xbrl.org/2003/instance\" xmlns:xbrldi=\"http://xbrl.org/2006/xbrldi\" "
+        "xmlns:dei=\"http://xbrl.sec.gov/dei/2024\" xmlns:us-gaap=\"http://fasb.org/us-gaap/2024\">"
+        "<body><div style=\"display:none\"><ix:header><ix:resources>"
+        + "".join(contexts) + "</ix:resources></ix:header></div><table><tr><td>"
+        + "</td><td>".join(facts) + "</td></tr></table></body></html>"
+    ).encode()

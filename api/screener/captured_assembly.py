@@ -509,13 +509,12 @@ class CapturedCanonicalPreparer:
             gaps.append("RETAINED_SEC_MAPPING_COVER_UNAVAILABLE")
         else:
             submissions = _json(self._one(roles, payloads, ("sec_root_submissions",)))
-            documents = [payloads[digest] for role, digests in roles.items()
-                if role in {"sec_primary_document", "sec_cover_r1", "sec_cover_r2", "sec_cover_r3"} for digest in digests]
             filing = _recent_filing_metadata(submissions, snap.source_accession)
             if filing is None:
                 raise PreparationUnavailable("captured SEC filing metadata is unavailable")
+            primary = self._one(roles, payloads, ("sec_primary_document",))
             ticker, exchange, receipt = _security_identity(submissions, accession=snap.source_accession,
-                form=filing["form"], cover_payloads=documents)
+                form=filing["form"], primary_document=primary)
             if ticker != snap.ticker or exchange != snap.exchange_code:
                 raise ValueError("captured SEC raw cover differs from selected security")
         if receipt is not None:

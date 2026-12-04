@@ -32,6 +32,7 @@ from screener.postgres import (
     priced_security,
 )
 from screener.shared_companies import SharedCompanyRepository
+from tests.helpers import ixbrl_cover
 from screener.sources import cover, dera, filing_shares, inline_xbrl
 from screener.storage_config import StorageSettings
 
@@ -200,7 +201,7 @@ def test_real_retained_sec_and_edinet_import_restart_retry_and_readback(
         abt_raw = next(
             retained.artifact
             for retained in completed[0].artifacts
-            if retained.role == "raw_cover_filing"
+            if retained.role == "raw_cover_primary_document"
         )
         assert objects.read_verified(
             abt_raw.object_key,
@@ -332,12 +333,8 @@ def _write_cover_fixture(connection, cache):
         SimpleNamespace(cache_dir=cache),
     ).identity("0000001800", "ABT")[1]
     assert receipt is not None
-    raw = (
-        "<table><tr><td>Title of 12(b) Security</td>"
-        f"<td>{receipt['title']}</td></tr><tr><td>Trading Symbol</td>"
-        f"<td>{receipt['symbol']}</td></tr></table>"
-    ).encode()
-    path = cover.report_cache_path(cache, receipt["accn"], 2)
+    raw = ixbrl_cover((None, receipt["title"], receipt["symbol"]))
+    path = cover.primary_document_cache_path(cache, receipt["accn"], "abt-primary.htm")
     path.parent.mkdir(parents=True)
     path.write_bytes(raw)
     return raw
@@ -349,7 +346,8 @@ def _write_primary_fixture(connection, cache):
         SimpleNamespace(cache_dir=cache),
     ).identity("0001110646", "NTES")[1]
     assert receipt is not None
-    raw = b"Each American Depositary Share represents five ordinary shares."
+    raw = ixbrl_cover((None, receipt["title"], receipt["symbol"])).replace(
+        b"</body>", b"<p>Each American Depositary Share represents five ordinary shares.</p></body>")
     path = cover.primary_document_cache_path(
         cache, receipt["accn"], "ntes-primary.htm"
     )
@@ -375,23 +373,6 @@ def _expected_bytes(connection, cache, ticker, role, digest):
             type("RetainedCache", (), {"cache_dir": cache})(),
         ).identity(cik, ticker)[1]
         candidates = [_canonical_json(receipt)]
-    elif role == "raw_cover_filing":
-        receipt = EvidenceLoader(
-            connection,
-            type("RetainedCache", (), {"cache_dir": cache})(),
-        ).identity(cik, ticker)[1]
-        candidates = [
-            path.read_bytes()
-            for report in cover.COVER_REPORTS
-            if (path := cover.report_cache_path(cache, receipt["accn"], report)).exists()
-            and any(
-                security["symbol"] == receipt["symbol"]
-                and security["title"] == receipt["title"]
-                for security in cover.securities(
-                    path.read_bytes().decode("utf-8", errors="replace")
-                )
-            )
-        ]
     elif role == "raw_cover_primary_document":
         receipt = EvidenceLoader(
             connection,

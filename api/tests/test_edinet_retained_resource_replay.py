@@ -17,7 +17,7 @@ from test_edinet_ingestion import (NOW, ResourceArtifacts, ResourceClient,
                                   ResourceCompanies, ResourceObjects, _resource_context)
 
 
-_INPUTS = Path(__file__).resolve().parents[2] / "local/edinet-raw-export-observation-38442625807-2026-10-13/files"
+_INPUTS = Path(__file__).resolve().parent / "fixtures/edinet-raw-export-observation-38442625807-2026-10-13/files"
 
 
 def _actual_inputs():

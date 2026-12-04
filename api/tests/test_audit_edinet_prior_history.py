@@ -172,7 +172,7 @@ def test_public_audit_retains_unknown_filing_leaf_without_marking_it_pass(tmp_pa
 
 
 def test_actual_caller_boundary_allows_missing_declared_input_not_unprotected_present(tmp_path):
-    caller = Path(__file__).parents[2] / "local/japanese-retained-native-audit2-2026-10-13.py"
+    caller = Path(__file__).parent / "fixtures/japanese-retained-native-audit2-2026-10-13.py"
     tree = ast.parse(caller.read_bytes())
     node = next(node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == "boundary")
     cache = tmp_path / "cache"

@@ -374,9 +374,6 @@ class CompanyImporter:
         raw_cover = self._raw_cover_artifact(receipt)
         if raw_cover is not None:
             retained.append(raw_cover)
-        raw_primary = self._raw_cover_primary_document_artifact(receipt)
-        if raw_primary is not None:
-            retained.append(raw_primary)
         if receipt is None or not title or not accession:
             mapping, mapping_artifact = self._official_sec_ticker_mapping()
             _verify_sec_ticker_mapping(mapping, cik, ticker)
@@ -425,33 +422,8 @@ class CompanyImporter:
     def _raw_cover_artifact(
         self, receipt: Mapping | None
     ) -> RetainedArtifact | None:
+        """The retained main filing document whose cover tags name this class."""
         if receipt is None or not receipt.get("accn"):
-            return None
-        for report_number in cover.COVER_REPORTS:
-            path = cover.report_cache_path(
-                self.cache_dir, str(receipt["accn"]), report_number
-            )
-            if not path.exists():
-                continue
-            raw = path.read_bytes()
-            securities = cover.securities(raw.decode("utf-8", errors="replace"))
-            if any(
-                security.get("symbol") == receipt.get("symbol")
-                and security.get("title") == receipt.get("title")
-                for security in securities
-            ):
-                return self._file_bytes(path, "text/html", "raw_cover_filing")[1]
-        return None
-
-    def _raw_cover_primary_document_artifact(
-        self, receipt: Mapping | None
-    ) -> RetainedArtifact | None:
-        if (
-            receipt is None
-            or not receipt.get("accn")
-            or receipt.get("ratio") is None
-            or not cover.is_depositary_security(str(receipt.get("title") or ""))
-        ):
             return None
         primary_dir = cover.primary_document_cache_dir(
             self.cache_dir, str(receipt["accn"])
@@ -459,15 +431,20 @@ class CompanyImporter:
         paths = sorted(path for path in primary_dir.glob("*") if path.is_file())
         if len(paths) != 1:
             return None
-        path = paths[0]
-        raw = path.read_bytes()
-        ratio = cover.depositary_ratio(
-            cover.text_of(raw.decode("utf-8", errors="replace"))
-        )
-        if ratio != Decimal(str(receipt["ratio"])):
+        raw = paths[0].read_bytes()
+        title = str(receipt.get("title") or "")
+        if not any(
+            security["symbol"] == receipt.get("symbol") and security["title"] == title
+            for security in cover.securities(raw)
+        ):
+            return None
+        ratio = receipt.get("ratio")
+        if (ratio is not None and cover.depositary_ratio(title) is None
+                and cover.depositary_ratio(cover.text_of(raw.decode("utf-8", errors="replace")))
+                != Decimal(str(ratio))):
             return None
         return self._file_bytes(
-            path, "text/html", "raw_cover_primary_document"
+            paths[0], "text/html", "raw_cover_primary_document"
         )[1]
 
     def _official_sec_ticker_mapping(self) -> tuple[dict, RetainedArtifact]:

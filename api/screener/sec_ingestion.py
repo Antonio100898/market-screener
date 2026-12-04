@@ -1358,23 +1358,6 @@ class SecCandidateStageHandler:
         leaf_artifacts.append(
             SnapshotArtifact(primary_leaf.artifact_sha256, "sec_primary_document")
         )
-        cover_leaves = []
-        for report in sorted(
-            name for name in names if re.fullmatch(r"R[1-3]\.htm", name, re.I)
-        ):
-            leaf = self._fetch_leaf(
-                context,
-                accession=accession,
-                cik=cik,
-                document=report,
-                role=f"cover_{report[:-4].casefold()}",
-                base=base, retained_graph=retained_graph,
-            )
-            cover_leaves.append(leaf)
-            leaf_artifacts.append(
-                SnapshotArtifact(leaf.artifact_sha256, f"sec_cover_{report[:-4].casefold()}")
-            )
-        cover_leaves.append(primary_leaf)
 
         inline_artifacts: list[SnapshotArtifact] = []
         if form.split("/", 1)[0] in {"20-F", "40-F"}:
@@ -1402,7 +1385,7 @@ class SecCandidateStageHandler:
             submissions,
             accession=accession,
             form=form,
-            cover_payloads=[leaf.payload for leaf in cover_leaves],
+            primary_document=primary_leaf.payload,
         )
         title = str((receipt or {}).get("title") or "")
         depositary = cover.is_depositary_security(title)
@@ -1795,10 +1778,7 @@ class SecCandidateStageHandler:
             if leaf.source_role == "primary_document"), "sec_primary_document"))
         for leaf in graph.leaves:
             for role in leaf.projected_roles:
-                if role.startswith("cover_"):
-                    required.add(SnapshotArtifact(leaf.artifact.content_sha256, "sec_" + role))
-                else:
-                    required.add(SnapshotArtifact(leaf.artifact.content_sha256, "sec_inline_filing_" + role))
+                required.add(SnapshotArtifact(leaf.artifact.content_sha256, "sec_inline_filing_" + role))
         if (selected is None or selected_header["security_id"] != checkpoint["security_id"]
                 or selected_header["snapshot_sha256"] != checkpoint["snapshot_sha256"]
                 or selected_header["engine_revision"] != store.ENGINE_VERSION
@@ -1990,7 +1970,7 @@ class SecCandidateStageHandler:
         if retained_graph is not None:
             documents = {'primary_document': retained_graph.required.primary}
             for document, roles in retained_graph.required.projections:
-                documents.update({role: document for role in roles if not role.startswith('cover_')})
+                documents.update({role: document for role in roles})
         else:
             try:
                 documents = sync._inline_documents(dict(inventory), primary.document)
@@ -2910,8 +2890,6 @@ def _required_retained_documents(inventory, submissions, *, parent, accession, c
     for role, document in documents.items():
         if document != annual["document"]:
             projections.setdefault(document, []).append(role)
-    for report in sorted(name for name in names if re.fullmatch(r"R[1-3]\.htm", name, re.I)):
-        projections.setdefault(report, []).append("cover_" + report[:-4].casefold())
     selected = tuple((document, roles[0]) for document, roles in sorted(projections.items()))
     if not selected or len(selected) > sec_submission.MAX_REQUESTS:
         raise ValueError("retained auxiliary count exceeds the decoder profile")
@@ -3654,7 +3632,7 @@ def _security_identity(
     *,
     accession: str,
     form: str,
-    cover_payloads: list[bytes],
+    primary_document: bytes,
 ) -> tuple[str, str | None, dict[str, Any] | None]:
     tickers = submissions.get("tickers")
     exchanges = submissions.get("exchanges")
@@ -3671,16 +3649,7 @@ def _security_identity(
         (ticker.strip().upper(), exchange.strip() or None)
         for ticker, exchange in zip(tickers, exchanges)
     ))
-    securities = []
-    documents = []
-    security_document = None
-    for payload in cover_payloads:
-        document = payload.decode("utf-8", errors="replace")
-        documents.append(document)
-        found = cover.securities(document)
-        if found and not securities:
-            securities = found
-            security_document = document
+    securities = cover.securities(primary_document)
     matches = []
     for ticker, exchange in listings:
         for security in securities:
@@ -3705,15 +3674,9 @@ def _security_identity(
         ticker, exchange, security = next(iter(unique.values()))
         title = str(security.get("title") or "")
         ratio = cover.depositary_ratio(title)
-        if ratio is None and security_document is not None:
-            ratio = cover.depositary_ratio(cover.text_of(security_document))
-        primary_document = documents[-1] if documents else None
-        if (
-            ratio is None
-            and primary_document is not None
-            and primary_document != security_document
-        ):
-            ratio = cover.depositary_ratio(cover.text_of(primary_document))
+        if ratio is None:
+            ratio = cover.depositary_ratio(
+                cover.text_of(primary_document.decode("utf-8", errors="replace")))
         return ticker, exchange, {
             **security,
             "symbol": ticker,

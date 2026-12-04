@@ -21,6 +21,7 @@ from screener.company_import import (
 from screener.object_store import VerifiedObject, content_address
 from screener.shared_companies import StoredCompany
 from screener.sources import cover, inline_xbrl
+from tests.helpers import ixbrl_cover
 
 
 class MemoryObjectStore:
@@ -169,20 +170,10 @@ def _ticker_map(cache, *pairs):
     )
 
 
-def _raw_cover(cache, accession, title, symbol, report_number=2):
-    raw = (
-        "<table><tr><td>Title of 12(b) Security</td>"
-        f"<td>{title}</td></tr><tr><td>Trading Symbol</td>"
-        f"<td>{symbol}</td></tr></table>"
-    ).encode()
-    path = cover.report_cache_path(cache, accession, report_number)
-    path.parent.mkdir(parents=True)
-    path.write_bytes(raw)
-    return raw
-
-
-def _raw_cover_primary(cache, accession, document, text):
-    raw = text.encode()
+def _raw_cover(cache, accession, title, symbol, text="", document="issuer-20251231.htm"):
+    """The retained main filing document: tagged cover plus optional body text."""
+    raw = ixbrl_cover((None, title, symbol)).replace(
+        b"</body>", f"<p>{text}</p></body>".encode())
     path = cover.primary_document_cache_path(cache, accession, document)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(raw)
@@ -447,11 +438,12 @@ def test_sec_import_links_exact_raw_cover_and_reuses_it_idempotently(retained):
 
     assert [item.role for item in first.artifacts] == [
         "official_api_facts",
-        "raw_cover_filing",
+        "raw_cover_primary_document",
         "structured_cover_identity",
     ]
     raw_artifact = next(
-        item.artifact for item in first.artifacts if item.role == "raw_cover_filing"
+        item.artifact for item in first.artifacts
+        if item.role == "raw_cover_primary_document"
     )
     assert objects.data[raw_artifact.object_key] == raw
     assert first.stored.snapshot_id == second.stored.snapshot_id
@@ -492,10 +484,11 @@ def test_sec_ads_links_unique_matching_primary_document(retained):
         title="American Depositary Shares",
         ratio="0.5",
     )
-    raw = _raw_cover_primary(
+    raw = _raw_cover(
         cache,
         "FMS-accession",
-        "fms-20251231x20f.htm",
+        "American Depositary Shares",
+        "FMS",
         "Where ADSs are held, two ADSs represent one ordinary share.",
     )
     importer, objects, _, _ = _importer(
@@ -521,10 +514,11 @@ def test_sec_ads_does_not_link_conflicting_primary_document(retained):
         title="American Depositary Shares",
         ratio="8",
     )
-    _raw_cover_primary(
+    _raw_cover(
         cache,
         "WAVE-accession",
-        "wave.htm",
+        "American Depositary Shares",
+        "WAVE",
         "Each ADS represents eight common shares. Historical ADSs each "
         "represented one common share.",
     )

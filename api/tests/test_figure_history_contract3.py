@@ -49,7 +49,7 @@ def native_bundle(*, inline=False, value="-0.0000"):
 
 @pytest.fixture(scope="module")
 def old_owner():
-    path = Path(__file__).resolve().parents[2] / "local/native-contract3-before-2026-10-09/api/screener/figure_history.py"
+    path = Path(__file__).resolve().parent / "fixtures/native-contract3-before-2026-10-09/api/screener/figure_history.py"
     spec = importlib.util.spec_from_file_location("screener._native_contract3_before", path)
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module

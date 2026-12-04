@@ -6,6 +6,7 @@ import threading
 
 import httpx
 import pytest
+from tests.helpers import ixbrl_cover
 
 from screener.artifacts import EvidenceArtifact
 from screener.durable_jobs import DurableJobRecord, LeaseLost, LeaseToken
@@ -1855,9 +1856,10 @@ def test_candidate_stage_fetches_bounded_10k_leaves_and_stores_noncurrent_candid
         b"<html>Title of each class Common Stock Trading Symbol TEST "
         b"Name of each exchange Nasdaq</html>"
     )
+    annual_html = ixbrl_cover(("us-gaap:CommonStockMember", "Common Stock", "TEST"))
     responses = {
         base + "annual.htm": EdgarTransportResult(
-            b"<html>annual</html>", base + "annual.htm", "text/html", None, None
+            annual_html, base + "annual.htm", "text/html", None, None
         ),
         base + "R1.htm": EdgarTransportResult(
             cover_html, base + "R1.htm", "text/html", None, None
@@ -1877,7 +1879,6 @@ def test_candidate_stage_fetches_bounded_10k_leaves_and_stores_noncurrent_candid
 
     assert [call["metadata"]["role"] for call in observations.calls] == [
         "primary_document",
-        "cover_r1",
     ]
     assert seen[0].ticker == "TEST"
     assert seen[0].receipt["title"] == "Common Stock"
@@ -1889,7 +1890,6 @@ def test_candidate_stage_fetches_bounded_10k_leaves_and_stores_noncurrent_candid
         "sec_root_submissions",
         "sec_root_company_facts",
         "sec_primary_document",
-        "sec_cover_r1",
     }
     assert checkpoint["snapshot_id"] == 701
     assert repository.checkpoints == [checkpoint]
@@ -1989,6 +1989,9 @@ def test_candidate_stage_routes_direct_20f_through_inline_bytes(monkeypatch):
                 if name == "R1.htm"
                 else b"<html>American Depositary Shares each representing three Ordinary Shares</html>"
                 if name == "R2.htm"
+                else ixbrl_cover(("dei:AdrMember", "American Depositary Shares, each "
+                                  "representing two Ordinary Shares", "TEST"))
+                if name == "annual.htm"
                 else f"<{name}/>".encode()
             ),
             base + name,
@@ -2050,11 +2053,10 @@ def test_candidate_stage_routes_40f_to_incorporated_6k(monkeypatch):
     )
     annual_base = "https://www.sec.gov/Archives/edgar/data/1234/000000123426000001/"
     source_base = "https://www.sec.gov/Archives/edgar/data/1234/000000123426000002/"
-    wrapper_html = f"""<html>
-      Title of each class Common Shares Trading Symbol TEST Name of each exchange NYSE
-      incorporated by reference into this Form 40-F from Form 6-K
+    wrapper_html = ixbrl_cover(("us-gaap:CommonStockMember", "Common Shares", "TEST")).replace(
+        b"</body>", b"""<p>incorporated by reference into this Form 40-F from Form 6-K
       <a href="https://www.sec.gov/Archives/edgar/data/1234/000000123426000002/statements.htm">
-      Audited consolidated financial statements</a></html>""".encode()
+      Audited consolidated financial statements</a></p></body>""")
     historical_name = f"CIK{ROOT_CIK}-submissions-001.json"
     submissions = {
         "cik": "1234",

@@ -16,7 +16,7 @@ from screener.sources import edinet_mapper
 from test_jgaap_parent_equity import _archive, _bundle
 
 
-_INPUTS = Path(__file__).resolve().parents[2] / "local/edinet-raw-export-observation-38442625807-2026-10-13/files"
+_INPUTS = Path(__file__).resolve().parent / "fixtures/edinet-raw-export-observation-38442625807-2026-10-13/files"
 
 
 def actual_alpen():
