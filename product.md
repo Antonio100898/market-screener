@@ -80,6 +80,18 @@ unless explicitly identified above as accepted owner decisions.
 
 ## Decision history
 
+- 2026-12-03: Owner changed the final product shape: an AI agent that, through tools,
+  fetches all shared data, filters companies, researches and runs Python, using as
+  few tokens as possible. Main use: screen and compute over a large set of companies
+  and return the winners. Agreed shape: the agent sends SQL or Python to run next to
+  the data and gets back only capped, compact results (CSV); it saves larger results
+  as files in its private workspace; the same tools are offered through MCP. It can
+  read the checked normalized figures and also every raw filed fact, which is marked
+  as not normalized and may differ from company to company. Data is read only through
+  these tools (our agent and the MCP server); the existing HTTP API stays in the code,
+  marked unused and switched off. Design: `docs/agent-data-tools.md`. Open: what
+  happens to the web screen, which reads through that API.
+
 - 2026-12-03: Owner decided market prices served by the API and shown in the UI
   update every minute, with the price-based figures (market cap, P/E, P/TBV,
   dividend yield) that depend on them (P-22). A year without a report shows "-",
