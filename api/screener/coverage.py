@@ -1,4 +1,4 @@
-"""Coverage-verification harness (TAGS.md §4.3, release 2.5).
+"""Coverage-verification harness (release 2.5).
 
 Proves, for a stratified sample of companies, that nothing material in their
 SEC Company Facts is silently ignored, and that what was extracted reconciles
@@ -239,7 +239,7 @@ OUT_OF_SCOPE = (
      "debt components: VSTD's combined NotesPayableToBank equals its current plus noncurrent "
      "parts and the same-date LongTermDebt total; adding any of them would double count"),
     (r"^OtherBorrowings$",
-     "never-fallback registry (TAGS.md 2.3): bank-only cohort with no classified balance sheet "
+     "never-fallback registry: bank-only cohort with no classified balance sheet "
      "to rescue, rejected with a counterexample and not to be re-proposed without new evidence"),
     (r"^ShortTermDebtRefinancedAmount$|^UnamortizedLoanCommitmentAndOriginationFeesAndUnamortizedDiscountsOrPremiums$|^CapitalizationLongtermDebtAndEquity$",
      "debt disclosures that are not balances: how much short-term debt was refinanced into "

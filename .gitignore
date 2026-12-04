@@ -14,3 +14,4 @@ api/screener/static/dashboard.json
 *.png
 FINDINGS.md
 HOW-IT-WORKS.md
+local/

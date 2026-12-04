@@ -37,7 +37,6 @@ may still require a provider account and incur token charges.
 
 Local testing does not prove cloud networking, streaming, recovery, or operating
 costs. Those require a later private hosted rehearsal before public launch.
-The [incremental rollout](../docs/implementation-rollout.md) defines the gates.
 
 ## Compatibility scope
 
@@ -75,5 +74,3 @@ client gets an explicit reload/upgrade response, not partial data interpreted wi
 the wrong schema. An unsupported saved formula gets an explicit migration/error
 state; it must not silently acquire new meaning.
 
-See [release mechanics](../docs/production-architecture.md#compatibility-and-deployment)
-for the proposed implementation and tests.

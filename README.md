@@ -1,8 +1,7 @@
 # Market Screener
 
 Owner decisions: [product.md](product.md). Target design:
-[production architecture](docs/production-architecture.md) and
-[personal calculations](docs/personal-calculations.md).
+[agent data tools](docs/agent-data-tools.md); data path: [docs/data-path.md](docs/data-path.md).
 The design describes planned work. The implementation below remains the current
 local application.
 

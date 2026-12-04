@@ -120,7 +120,6 @@ S3 objects are immutable captured revisions. The external source is not assumed
 immutable. A changed source object receives a new content hash and revision;
 its earlier bytes remain separate evidence, subject to withdrawal/access policy.
 
-The implementation details are in [the architecture](../docs/production-architecture.md).
 
 ## Acceptance checks
 

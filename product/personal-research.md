@@ -125,8 +125,6 @@ Non-OpenAI provider connections require verification of supported
 authentication, terms, and billing. Do not assume a consumer subscription can
 fund third-party application API calls. No provider integration is promised yet.
 
-Detailed contract: [personal calculations](../docs/personal-calculations.md).
-
 ## Acceptance checks
 
 - The agent can find a supported ticker, inspect fundamentals and revision history,

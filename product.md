@@ -73,8 +73,7 @@ These are genuine product choices, not implied answers:
   before promising existing account/subscription access.
 
 Technical recommendations and proposed defaults are in
-[the architecture](docs/production-architecture.md),
-[the personal-calculation design](docs/personal-calculations.md), and
+[the agent data tools design](docs/agent-data-tools.md) and
 [compatibility requirements](product/compatibility.md). They remain proposals
 unless explicitly identified above as accepted owner decisions.
 
