@@ -1,8 +1,5 @@
 # Agent data tools (design for review)
 
-Status: proposal agreed in conversation 2026-12-03; not built. Owner decisions are in
-`product.md` (2026-12-03 entries, P-22).
-
 ## Goal
 
 An AI agent screens, filters and computes over thousands of companies and returns

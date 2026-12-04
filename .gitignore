@@ -14,4 +14,5 @@ api/screener/static/dashboard.json
 *.png
 FINDINGS.md
 HOW-IT-WORKS.md
-local/
+# local storage: code is tracked, data stays on each machine
+local/data/
