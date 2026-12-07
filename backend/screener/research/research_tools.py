@@ -1,8 +1,8 @@
 """Run-scoped shared company reads; no provider or production handler registration."""
 from pydantic import Field, model_validator
 
-from .company_queries import CompanyQuery, CompanyQueryRepository, MAX_CURSOR_LENGTH
-from .durable_jobs import LeaseToken
+from ..company_queries import CompanyQuery, CompanyQueryRepository, MAX_CURSOR_LENGTH
+from ..durable_jobs import LeaseToken
 from .research_runs import ResearchRunRepository, RunConflict
 from .workspace_config import PresentationModel
 

@@ -12,7 +12,7 @@ from screener.durable_jobs import DurableJobRepository, LeaseLost
 from screener.postgres import (active_data_release, durable_job, durable_job_item, issuer,
     company_snapshot, research_run, source_item, source_observation)
 from screener.publication import PublicationRepository
-from screener.research_runs import ResearchRunRepository
+from screener.research.research_runs import ResearchRunRepository
 from screener.shared_companies import SharedCompanyRepository
 from screener.source_observations import SourceItemIdentity, SourceObservationRepository
 

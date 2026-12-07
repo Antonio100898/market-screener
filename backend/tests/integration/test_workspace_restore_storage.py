@@ -23,8 +23,8 @@ from sqlalchemy.exc import IntegrityError, OperationalError
 
 from screener.postgres import research_user, research_workspace, research_workspace_revision
 from screener.storage.storage_config import StorageSettings
-from screener.workspace_config import validate_config
-from screener.workspaces import DisabledResearchUser, VerifiedPrincipal, WorkspaceConflict, WorkspaceNotFound, WorkspaceRepository
+from screener.research.workspace_config import validate_config
+from screener.research.workspaces import DisabledResearchUser, VerifiedPrincipal, WorkspaceConflict, WorkspaceNotFound, WorkspaceRepository
 from test_workspace_storage import _client, _serve_test_api
 
 pytestmark = pytest.mark.skipif(os.getenv("RUN_STORAGE_INTEGRATION") != "1", reason="requires real local PostgreSQL")

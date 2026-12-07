@@ -5,8 +5,8 @@ from datetime import datetime, timezone
 
 from sqlalchemy import insert, select, text, update
 
-from .durable_jobs import DurableJobRepository, LeaseLost, LeaseToken
-from .postgres import data_release, durable_job, research_run, research_run_event
+from ..durable_jobs import DurableJobRepository, LeaseLost, LeaseToken
+from ..postgres import data_release, durable_job, research_run, research_run_event
 from .workspaces import (_active_user, _owned_workspace, _view, _digest, DisabledResearchUser,
                          WorkspaceConflict, WorkspaceNotFound)
 

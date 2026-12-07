@@ -80,15 +80,16 @@ def test_submissions_new_consumer_byte_quota_precedes_parse(fixture):
 
 def test_quarterly_actual_api_wrapper_preserves_network_error_and_pure_ties(monkeypatch):
     from screener.api import app as api
+    from screener.api.routes import routes
     calls=[]
-    monkeypatch.setattr(api,'_quarterly_cache',{})
-    monkeypatch.setattr(api._edgar,'submissions',lambda cik:calls.append(cik) or submissions())
-    actual=api._latest_quarterly_filing('0000000001')
+    monkeypatch.setattr(routes, '_quarterly_cache',{})
+    monkeypatch.setattr(routes._edgar,'submissions',lambda cik:calls.append(cik) or submissions())
+    actual=routes._latest_quarterly_filing('0000000001')
     assert actual==owner.latest_quarterly_from_submissions('0000000001',submissions())
     assert actual['url']=='https://www.sec.gov/Archives/edgar/data/1/000000000126000003/0000000001-26-000003-index.htm'
-    assert api._latest_quarterly_filing('E12345') is None and calls==['0000000001']
-    monkeypatch.setattr(api._edgar,'submissions',lambda *a:(_ for _ in ()).throw(RuntimeError('fixture error')))
-    assert api._latest_quarterly_filing('1') is api.UNAVAILABLE
+    assert routes._latest_quarterly_filing('E12345') is None and calls==['0000000001']
+    monkeypatch.setattr(routes._edgar,'submissions',lambda *a:(_ for _ in ()).throw(RuntimeError('fixture error')))
+    assert routes._latest_quarterly_filing('1') is routes.UNAVAILABLE
 
 
 @pytest.mark.parametrize('form',['10-Q','10-Q/A','6-K','6-K/A'])

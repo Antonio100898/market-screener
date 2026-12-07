@@ -4,7 +4,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy.exc import OperationalError
 
 from screener.api.research_api import require_principal, router, workspace_repository
-from screener.workspaces import (DisabledResearchUser, VerifiedPrincipal, WorkspaceConflict,
+from screener.research.workspaces import (DisabledResearchUser, VerifiedPrincipal, WorkspaceConflict,
                                 WorkspaceNotFound)
 
 
@@ -191,7 +191,7 @@ def test_actual_app_supported_private_methods_still_require_identity(monkeypatch
 
 def test_actual_app_default_and_separate_workspace_get_put_restore_handlers_remain_reachable(monkeypatch):
     from screener.api import app as api
-    from screener.workspace_config import WorkspaceConfig
+    from screener.research.workspace_config import WorkspaceConfig
 
     class Repository:
         def resolve_identity(self, principal):

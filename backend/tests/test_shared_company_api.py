@@ -14,6 +14,7 @@ from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.pool import StaticPool
 
 from screener.api import app as api
+from screener.api.routes import routes
 from screener.postgres import evidence_artifact, metadata
 from screener.shared_companies import (
     AmbiguousCurrentTicker,
@@ -158,7 +159,7 @@ def test_company_endpoint_serializes_revision_ratio_and_artifacts(
             artifacts=(SnapshotArtifact(facts_hash, "official_api_facts"),),
         )
     )
-    monkeypatch.setattr(api, "_shared_company_repository", lambda: repository)
+    monkeypatch.setattr(routes, "_shared_company_repository", lambda: repository)
 
     response = TestClient(api.app).get("/companies/ntes")
 
@@ -189,9 +190,9 @@ def test_company_endpoint_returns_404_without_old_runtime_fallback(monkeypatch):
     def forbidden(*_args, **_kwargs):
         raise AssertionError("old runtime path must not be called")
 
-    monkeypatch.setattr(api, "_shared_company_repository", MissingRepository)
-    monkeypatch.setattr(api.store, "connect", forbidden)
-    monkeypatch.setattr(api.sync, "_derive_evidence", forbidden)
+    monkeypatch.setattr(routes, "_shared_company_repository", MissingRepository)
+    monkeypatch.setattr(routes.store, "connect", forbidden)
+    monkeypatch.setattr(routes.sync, "_derive_evidence", forbidden)
 
     response = TestClient(api.app).get("/companies/MISSING")
 
@@ -206,7 +207,7 @@ def test_company_endpoint_reports_ambiguous_current_ticker(monkeypatch):
                 f"current ticker {ticker.upper()} selects more than one security"
             )
 
-    monkeypatch.setattr(api, "_shared_company_repository", AmbiguousRepository)
+    monkeypatch.setattr(routes, "_shared_company_repository", AmbiguousRepository)
 
     response = TestClient(api.app).get("/companies/dupe")
 
@@ -228,8 +229,8 @@ def test_postgres_failure_stays_visible_without_fallback(monkeypatch):
     def forbidden(*_args, **_kwargs):
         raise AssertionError("old runtime path must not be called")
 
-    monkeypatch.setattr(api, "_shared_company_repository", UnavailableRepository)
-    monkeypatch.setattr(api.store, "connect", forbidden)
+    monkeypatch.setattr(routes, "_shared_company_repository", UnavailableRepository)
+    monkeypatch.setattr(routes.store, "connect", forbidden)
     response = TestClient(api.app, raise_server_exceptions=False).get(
         "/companies/NTES"
     )

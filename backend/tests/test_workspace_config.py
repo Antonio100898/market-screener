@@ -1,7 +1,7 @@
 import pytest
 from pydantic import ValidationError
 
-from screener.workspace_config import COLUMN_IDS, validate_config
+from screener.research.workspace_config import COLUMN_IDS, validate_config
 
 
 def test_existing_unfiltered_view_and_columns_have_known_defaults():

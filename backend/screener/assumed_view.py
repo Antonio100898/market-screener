@@ -79,7 +79,7 @@ def assumed_row(conn, base: Mapping, *, client, captured_fx: bool = True,
     with only those never reaches a source.
     With ``captured_fx`` the current rate is the one the strict row captured, else the latest stored rate.
     ``canonical_sha256`` names the strict snapshot and lets an unchanged company reuse its derivation."""
-    from .api.app import _STRICT_KEYS, _assumed_fields, _fill_assumed_ratio_gaps
+    from .api.routes.routes import _STRICT_KEYS, _assumed_fields, _fill_assumed_ratio_gaps
     try:
         status, derived = _derive_assumed(conn, base, client, canonical_sha256)
     except Exception:

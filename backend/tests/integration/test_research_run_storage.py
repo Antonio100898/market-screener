@@ -29,9 +29,9 @@ from screener.job_runtime import DurableJobRuntime
 from screener.postgres import data_release, durable_job, research_run, research_run_event, research_user
 from screener.api.research_api import require_principal, workspace_repository
 from screener.api.research_run_api import router, require_research_dispatch, run_repository
-from screener.research_runs import ResearchRunRepository, RESEARCH_JOB_KIND, RunConflict, TERMINAL
+from screener.research.research_runs import ResearchRunRepository, RESEARCH_JOB_KIND, RunConflict, TERMINAL
 from screener.storage.storage_config import StorageSettings
-from screener.workspaces import VerifiedPrincipal, WorkspaceRepository, WorkspaceNotFound, DisabledResearchUser
+from screener.research.workspaces import VerifiedPrincipal, WorkspaceRepository, WorkspaceNotFound, DisabledResearchUser
 
 
 pytestmark = pytest.mark.skipif(os.getenv("RUN_STORAGE_INTEGRATION") != "1", reason="requires real local PostgreSQL")

@@ -6,12 +6,14 @@ from types import SimpleNamespace
 from fastapi.testclient import TestClient
 
 from screener.api import app as api
+from screener.api.routes import routes
+from screener import evidence
 from screener.api.research_api import workspace_repository
 
 
 @pytest.fixture(autouse=True)
 def fresh_quarterly_cache(monkeypatch):
-    monkeypatch.setattr(api, "_quarterly_cache", {})
+    monkeypatch.setattr(routes, "_quarterly_cache", {})
 
 
 @pytest.fixture
@@ -101,9 +103,9 @@ def test_assumption_detail_failure_returns_strict_row_not_http_500(monkeypatch):
         def load(self, cik, ticker):
             raise RuntimeError("cached filing bundle is unavailable")
 
-    monkeypatch.setattr(api, "_dashboard_payload", lambda: {"rows": [base]})
-    monkeypatch.setattr(api.store, "connect", Connection)
-    monkeypatch.setattr(api.evidence, "EvidenceLoader", lambda conn, edgar: BrokenLoader())
+    monkeypatch.setattr(routes, "_dashboard_payload", lambda: {"rows": [base]})
+    monkeypatch.setattr(routes.store, "connect", Connection)
+    monkeypatch.setattr(evidence, "EvidenceLoader", lambda conn, edgar: BrokenLoader())
 
     response = TestClient(api.app).get("/company/TEST/dashboard")
 
@@ -118,7 +120,7 @@ def test_ratio_gap_overlay_uses_zero_or_not_measurable_without_dashes():
                              2024: {"pe": 9.0, "current_ratio": 2.0, "price": 9.0},
                              2016: {}}}
 
-    api._fill_assumed_ratio_gaps(row)
+    routes._fill_assumed_ratio_gaps(row)
     cell = row["annual_ratios"][2025]
 
     assert cell["net_margin"] == 12.5
@@ -145,8 +147,8 @@ def test_latest_quarterly_filing_uses_newest_10q_or_6k(monkeypatch):
                 "primaryDocument": ["q1.htm", "current.htm", "q2.htm"],
             }}}
 
-    monkeypatch.setattr(api, "_edgar", Edgar())
-    filing = api._latest_quarterly_filing("0000000001")
+    monkeypatch.setattr(routes, "_edgar", Edgar())
+    filing = routes._latest_quarterly_filing("0000000001")
 
     assert filing["form"] == "10-Q/A"
     assert filing["filed"] == "2026-08-01"
@@ -156,14 +158,14 @@ def test_latest_quarterly_filing_uses_newest_10q_or_6k(monkeypatch):
 
 def test_company_detail_includes_latest_quarterly_filing(monkeypatch):
     base = {"ticker": "TEST", "cik": "0000000001", "annual_ratios": {}}
-    monkeypatch.setattr(api, "_dashboard_payload", lambda: {"rows": [base]})
-    monkeypatch.setattr(api, "_latest_quarterly_filing", lambda cik: {
+    monkeypatch.setattr(routes, "_dashboard_payload", lambda: {"rows": [base]})
+    monkeypatch.setattr(routes, "_latest_quarterly_filing", lambda cik: {
         "form": "10-Q", "filed": "2026-08-01", "period": "2026-06-30",
         "accession": "0000000001-26-000003", "document": "testq.htm",
         "url": "https://www.sec.gov/Archives/edgar/data/1/testq-index.htm",
     })
 
-    monkeypatch.setattr(api.evidence, "EvidenceLoader", lambda conn, edgar: SimpleNamespace(
+    monkeypatch.setattr(evidence, "EvidenceLoader", lambda conn, edgar: SimpleNamespace(
         load=lambda cik, ticker: (_ for _ in ()).throw(RuntimeError("no cache"))))
 
     response = TestClient(api.app).get("/company/TEST/dashboard")

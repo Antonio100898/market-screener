@@ -12,6 +12,9 @@ Done 2026-12-07 (second step): group 3 moved to `screener/storage/`, group 5 to
 `screener/checks/` (commands are now `python -m screener.checks.audit`, `.regress`,
 `.quick`, `.gate`, `.coverage`).
 
+Done 2026-12-07 (third step): group 9 moved to `screener/research/`. Its web
+routes stay in `screener/api/`.
+
 This file checks every file in the backend against the code: what it does, who
 uses it, and which group it belongs to.
 
@@ -25,7 +28,10 @@ Line counts are in brackets. A module listed under one group may be used by
 others; the group is where its main job belongs.
 
 ### 1. Web API (`backend/screener/api/`, moved)
-- `app.py` [833] (was `api.py`): FastAPI app, routes and serialisation.
+- `app.py` (was `api.py`): the starting point. It creates the FastAPI app, starts and
+  stops background work, adds middleware, plugs in the routers and serves the built UI.
+- `routes/routes.py`: the app's own routes (companies, sync, tracked, portfolio,
+  crypto, company dashboard, `dashboard.json`, config, health) and their helpers.
 - `auth.py` [39]: write protection when the app is not on localhost.
 - `company_query_api.py` [284]: public company query routes.
 - `research_api.py` [144]: private research routes.
@@ -87,7 +93,7 @@ the engine.
 - `durable_jobs.py` [1,065], `job_runtime.py` [395]: Postgres job queue.
 - `refresh.py` [396]: daily refresh, the full checked run, then a new release.
 
-### 9. Private research and workspaces
+### 9. Private research and workspaces (`screener/research/`, moved)
 - `workspaces.py` [218], `workspace_config.py` [83], `research_runs.py` [231],
   `research_tools.py` [66] (used only by tests).
 

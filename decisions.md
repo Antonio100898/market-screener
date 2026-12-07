@@ -45,6 +45,13 @@ the moment it is taken, as a dated line. Product requirements (P-xx) stay in
 - 2026-12-07: Move the checks (`audit`, `regress`, `quick`, `gate`, `coverage`) into
   `screener/checks/` and file storage (`source_files`, `object_store`,
   `storage_config`, `artifacts`) into `screener/storage/`.
+- 2026-12-07: Keep the workspace and research code (`workspace_config`,
+  `workspaces`, `research_runs`, `research_tools`, research routes); no legacy
+  folder. Target product: a UI where a user sees all companies, opens a company's
+  details and filters companies, plus an AI agent that works in the user's own
+  workspace. The four files move into `screener/research/`.
+- 2026-12-07: The routes in `api/app.py` move to `api/routes/routes.py`; `app.py`
+  stays the app's starting point.
 
 ## Current work
 

@@ -16,9 +16,9 @@ from screener.durable_jobs import DurableJobRepository, LeaseLost, RetryPolicy
 from screener.job_runtime import DurableJobRuntime
 from screener.postgres import (company_snapshot, durable_job,
     research_run, research_run_event, research_user, research_workspace_revision)
-from screener.research_runs import ResearchRunRepository, RESEARCH_JOB_KIND, TERMINAL, RunConflict
-from screener.research_tools import ResearchCompanyTools, ResearchToolStopped
-from screener.workspaces import VerifiedPrincipal, WorkspaceRepository
+from screener.research.research_runs import ResearchRunRepository, RESEARCH_JOB_KIND, TERMINAL, RunConflict
+from screener.research.research_tools import ResearchCompanyTools, ResearchToolStopped
+from screener.research.workspaces import VerifiedPrincipal, WorkspaceRepository
 
 
 @pytest.fixture(autouse=True)

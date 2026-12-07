@@ -23,7 +23,7 @@ from screener.postgres import (active_data_release, issuer, research_identity, r
                               research_workspace, research_workspace_revision)
 from screener.api.research_api import require_principal, router, workspace_repository
 from screener.storage.storage_config import StorageSettings
-from screener.workspaces import (DisabledResearchUser, VerifiedPrincipal, WorkspaceConflict,
+from screener.research.workspaces import (DisabledResearchUser, VerifiedPrincipal, WorkspaceConflict,
                                 WorkspaceNotFound, WorkspaceRepository)
 
 

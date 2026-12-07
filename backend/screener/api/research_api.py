@@ -14,8 +14,8 @@ from starlette.exceptions import HTTPException as RoutingHTTPException
 from starlette.routing import Match, get_route_path
 
 from ..postgres import create_postgres_engine
-from ..workspace_config import PresentationModel, WorkspaceConfig
-from ..workspaces import (DisabledResearchUser, VerifiedPrincipal, WorkspaceConflict,
+from ..research.workspace_config import PresentationModel, WorkspaceConfig
+from ..research.workspaces import (DisabledResearchUser, VerifiedPrincipal, WorkspaceConflict,
                          WorkspaceNotFound, WorkspaceRepository)
 
 logger = logging.getLogger(__name__)

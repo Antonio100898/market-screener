@@ -12,6 +12,7 @@ from sqlalchemy.engine import make_url
 
 from screener import store
 from screener.api import app as api
+from screener.api.routes import routes
 from screener.storage.artifacts import SqlArtifactRepository
 from screener.company_import import CompanyImporter, _read_only_sqlite
 from screener.storage.object_store import ImmutableObjectStore, create_s3_client
@@ -78,7 +79,7 @@ def test_real_three_company_import_is_read_through_fastapi(monkeypatch):
             )
         }
         dashboard_rows = _dashboard_rows(sqlite_payloads)
-        api._shared_company_repository.cache_clear()
+        routes._shared_company_repository.cache_clear()
         client = TestClient(api.app)
         responses = {}
 
@@ -130,7 +131,7 @@ def test_real_three_company_import_is_read_through_fastapi(monkeypatch):
             for item in panasonic["artifacts"]
         }["raw_filing"] == retained["6752.T"]["raw_filing"]
 
-        api_repository = api._shared_company_repository()
+        api_repository = routes._shared_company_repository()
         print(
             json.dumps(
                 {
@@ -155,7 +156,7 @@ def test_real_three_company_import_is_read_through_fastapi(monkeypatch):
             sqlite_connection.close()
         if api_repository is not None:
             api_repository.engine.dispose()
-        api._shared_company_repository.cache_clear()
+        routes._shared_company_repository.cache_clear()
         if import_engine is not None:
             import_engine.dispose()
         with admin_engine.connect() as connection:
@@ -164,7 +165,7 @@ def test_real_three_company_import_is_read_through_fastapi(monkeypatch):
 
 
 def _dashboard_rows(sqlite_payloads):
-    path = Path(api.__file__).parent / "static" / "dashboard.json"
+    path = routes.STATIC / "dashboard.json"
     if not path.exists():
         return {}
     with path.open(encoding="utf-8") as handle:

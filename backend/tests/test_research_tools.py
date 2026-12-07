@@ -3,8 +3,8 @@ from pydantic import ValidationError
 
 from screener.company_queries import QueryUnavailable, RestartQuery
 from screener.durable_jobs import LeaseLost, LeaseToken
-from screener.research_runs import RunConflict
-from screener.research_tools import ResearchCompanyTools, ResearchToolStopped
+from screener.research.research_runs import RunConflict
+from screener.research.research_tools import ResearchCompanyTools, ResearchToolStopped
 
 
 LEASE = LeaseToken(7, "worker", 3)

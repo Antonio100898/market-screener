@@ -180,6 +180,9 @@ def test_audit_missing_bridge_never_certifies_stored_conversion_or_dependent_rat
 def test_detail_uses_qualified_pairs(monkeypatch):
     from fastapi.testclient import TestClient
     from screener.api import app as api
+    from screener.api.routes import routes
+    from screener import profiles
+    from screener import evidence
     base = priced_row("CAD", "JPY")
     base.update(price=20, annual_ratios={}, currency="JPY")
     calls, reads = [], []
@@ -190,15 +193,15 @@ def test_detail_uses_qualified_pairs(monkeypatch):
         def execute(self, *args): return Cursor()
         def close(self): calls.append("closed")
     monkeypatch.delenv("SCREENER_TOKEN", raising=False)
-    monkeypatch.setattr(api, "_dashboard_payload", lambda: {"rows": [base]})
-    monkeypatch.setattr(api, "_latest_quarterly_filing", lambda cik: None)
-    monkeypatch.setattr(api.store, "connect", Connection)
-    monkeypatch.setattr(api.evidence, "EvidenceLoader", lambda *a: SimpleNamespace(load=lambda *a: None))
-    monkeypatch.setattr(api.sync, "_derive_evidence", lambda *a, **k: calls.append("derive") or ("ok", dict(annual_ratios={})))
-    monkeypatch.setattr(api.store, "price_history", lambda *a: [])
-    monkeypatch.setattr(api.store, "fx_history", lambda conn, base, counter:
+    monkeypatch.setattr(routes, "_dashboard_payload", lambda: {"rows": [base]})
+    monkeypatch.setattr(routes, "_latest_quarterly_filing", lambda cik: None)
+    monkeypatch.setattr(routes.store, "connect", Connection)
+    monkeypatch.setattr(evidence, "EvidenceLoader", lambda *a: SimpleNamespace(load=lambda *a: None))
+    monkeypatch.setattr(routes.sync, "_derive_evidence", lambda *a, **k: calls.append("derive") or ("ok", dict(annual_ratios={})))
+    monkeypatch.setattr(routes.store, "price_history", lambda *a: [])
+    monkeypatch.setattr(routes.store, "fx_history", lambda conn, base, counter:
         reads.append((base, counter)) or record(base, counter, 150 if base == "USD" else 108))
-    monkeypatch.setattr(api.profiles, "enrich", lambda row: {})
+    monkeypatch.setattr(profiles, "enrich", lambda row: {})
     client = TestClient(api.app)
     default = client.get("/company/CONTROL/dashboard")
     assert default.status_code == 200
