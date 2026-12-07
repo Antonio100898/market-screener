@@ -16,3 +16,5 @@ FINDINGS.md
 HOW-IT-WORKS.md
 # local storage: code is tracked, data stays on each machine
 local/data/
+# git worktrees for parallel branches
+.worktrees/
