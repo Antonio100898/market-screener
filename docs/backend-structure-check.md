@@ -21,6 +21,14 @@ The check of every file (what it does, who uses it) was done before the move.
 | `data/` | `filing_corrections.json`, `quick_check.json`. |
 | `static/` | Built UI and `dashboard.json` (not in git). |
 
+## Tests
+
+Each folder has its own `tests/` with the tests for its code, including the
+Postgres tests (named `*_storage.py` and `*_migration.py`) and their saved data
+in `tests/fixtures/`. Shared helpers stay in `backend/tests/helpers.py`.
+`backend/pytest.ini` lists every `tests/` folder, so tests can load helpers from
+one another by name.
+
 ## Commands that changed
 
 `python -m screener.engine.sync ...`, `screener.checks.audit`, `.regress`, `.quick`,

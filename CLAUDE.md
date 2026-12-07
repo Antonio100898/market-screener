@@ -110,7 +110,8 @@ make dev       # API :8000 + Vite :5173
 
 ## Conventions
 
-- Python tests in `backend/tests/`, JS tests in `web/test/` (`node --test`, zero deps).
+- Python tests in `backend/screener/<folder>/tests/` next to their code (shared helpers in
+  `backend/tests/helpers.py`), JS tests in `web/test/` (`node --test`, zero deps).
 - Every extracted figure carries provenance (tag, form, accession, period end);
   new figures must too.
 - Disclose rather than guess: when a number rests on an assumption or a weaker

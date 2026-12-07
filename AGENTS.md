@@ -76,7 +76,8 @@ that its services or features already exist.
 
 ## Validation
 
-- Python tests live in `backend/tests/`; JavaScript tests live in `web/test/`.
+- Python tests live next to their code in `backend/screener/<folder>/tests/`
+  (shared helpers in `backend/tests/helpers.py`); JavaScript tests live in `web/test/`.
 - Run `make test` for the normal suite (pytest plus `node --test`).
 - After an engine change, also run `make regress`, `make audit`, and
   `make audit-filings`. These validate real-company output and filing provenance,

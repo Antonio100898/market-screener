@@ -54,6 +54,8 @@ the moment it is taken, as a dated line. Product requirements (P-xx) stay in
   stays the app's starting point.
 - 2026-12-07: All remaining flat modules move into folders: `engine/`, `ingest/`,
   `publish/`, `db/`, `scheduler/`. Layout: `docs/backend-structure-check.md`.
+- 2026-12-07: Tests move next to their code: each folder in `backend/screener/`
+  gets its own `tests/`. Shared helpers stay in `backend/tests/helpers.py`.
 
 ## Current work
 
