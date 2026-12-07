@@ -10,7 +10,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 $repoRoot = $PSScriptRoot
-$apiDir = Join-Path $repoRoot "api"
+$apiDir = Join-Path $repoRoot "backend"
 $python = Join-Path $apiDir ".venv\Scripts\python.exe"
 $uiIndex = Join-Path $apiDir "screener\static\ui\index.html"
 
@@ -67,7 +67,7 @@ $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
 $apiOut = Join-Path $env:TEMP "graham-api-$stamp.out.log"
 $apiErr = Join-Path $env:TEMP "graham-api-$stamp.err.log"
 $apiProcess = Start-Process -FilePath $python `
-    -ArgumentList @("-m", "uvicorn", "screener.api:app", "--host", "127.0.0.1", "--port", $Port) `
+    -ArgumentList @("-m", "uvicorn", "screener.api.app:app", "--host", "127.0.0.1", "--port", $Port) `
     -WorkingDirectory $apiDir `
     -WindowStyle Hidden `
     -RedirectStandardOutput $apiOut `

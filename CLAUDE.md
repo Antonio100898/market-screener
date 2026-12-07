@@ -18,8 +18,8 @@ with per-figure provenance.
 ## Layout
 
 ```
-api/   Python. Layers: sources/ (EDGAR, Yahoo, index lists) -> normalize.py
-       (facts -> Snapshot) -> sync.py (derive/export) -> api.py (FastAPI).
+backend/   Python. Layers: sources/ (EDGAR, Yahoo, index lists) -> normalize.py
+       (facts -> Snapshot) -> sync.py (derive/export) -> api/ (FastAPI).
        store.py: SQLite at ~/.cache/graham-screener/screener.db; raw filings cached as files.
 web/   React SPA (Vite, no runtime deps beyond React). One fetch of dashboard.json,
        all filtering/sorting client-side.
@@ -77,10 +77,10 @@ names, that computed figures are the arithmetic they claim, and that no figure i
 assembled from components struck at different balance-sheet dates.
 
 After each engine edit, run the quick check first; before release, the gated full
-run. `make` is not available on the Windows machine; run from `api/`:
+run. `make` is not available on the Windows machine; run from `backend/`:
 
 ```sh
-.venv/Scripts/python -m screener.quick   # ~200 hard companies (api/screener/data/quick_check.json):
+.venv/Scripts/python -m screener.quick   # ~200 hard companies (backend/screener/data/quick_check.json):
                                          # recompute, diff vs stored snapshots, offline audit; exit 1 on audit failure
 .venv/Scripts/python -m screener.gate [--accept changes.json] [--no-prices]
                                          # derive --every, regress --all, export a candidate, audit it;
@@ -96,18 +96,18 @@ in `~/.cache/graham-screener/edinet-parsed/`; it invalidates itself.
 ## Commands
 
 ```sh
-make test      # pytest (api/.venv) + node --test (web), both required green
+make test      # pytest (backend/.venv) + node --test (web), both required green
 make derive    # recompute dashboard-eligible snapshots after an engine change
 make derive-all # recompute every cached snapshot, including deferred filers
 make export    # live prices + rebuild dashboard.json (python -m screener.sync export [--no-prices] [--out FILE])
-python -m screener.quick   # seconds-long check of an engine change (from api/)
+python -m screener.quick   # seconds-long check of an engine change (from backend/)
 python -m screener.gate    # gated full run: derive, regress, export candidate, audit, then ship
 make dev       # API :8000 + Vite :5173
 ```
 
 ## Conventions
 
-- Python tests in `api/tests/`, JS tests in `web/test/` (`node --test`, zero deps).
+- Python tests in `backend/tests/`, JS tests in `web/test/` (`node --test`, zero deps).
 - Every extracted figure carries provenance (tag, form, accession, period end);
   new figures must too.
 - Disclose rather than guess: when a number rests on an assumption or a weaker

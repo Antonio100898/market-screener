@@ -1,12 +1,12 @@
 """Comparison point for the switch to storage (docs/source-storage-plan.md, step 1).
 
 Fills a temporary cache folder in today's layout from ``local/data`` for the
-companies in ``api/screener/data/quick_check.json`` (each company's latest stored
+companies in ``backend/screener/data/quick_check.json`` (each company's latest stored
 annual report), runs today's per-company derive on it, and writes every result,
 with the checksums of the files it read, to one JSON file. After the switch, the same companies derived from storage must
 give the same results.
 
-    api/.venv/bin/python -m local.baseline OUT.json
+    backend/.venv/bin/python -m local.baseline OUT.json
 """
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "api"))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "backend"))
 
 from screener import sync  # noqa: E402
 from screener.sources.cover import primary_document_cache_path  # noqa: E402
@@ -23,7 +23,7 @@ from screener.sources.edinet_mapper import build_edinet_companyfacts, merge_comp
 
 from screener.source_files import open_local  # noqa: E402
 
-QUICK = Path(__file__).resolve().parent.parent / "api/screener/data/quick_check.json"
+QUICK = Path(__file__).resolve().parent.parent / "backend/screener/data/quick_check.json"
 
 
 def main(out: str) -> int:

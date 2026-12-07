@@ -39,6 +39,9 @@ the moment it is taken, as a dated line. Product requirements (P-xx) stay in
 - 2026-12-05: Agent tables are Parquet files queried with DuckDB (as in
   `docs/agent-data-tools.md`). Owner asked why; answered: column reads, no server,
   same file later in S3.
+- 2026-12-07: Rename the `api/` folder to `backend/`. The web API code goes in
+  `backend/screener/api/` (the `screener` package stays). Remove unused files.
+  Check of every file and what moved: `docs/backend-structure-check.md`.
 
 ## Current work
 

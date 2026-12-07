@@ -12,7 +12,7 @@ file is downloaded the same way here and in the engine. A filing already stored
 is not downloaded again; lists and Company Facts are stored again when changed.
 
 Run from the repo root:
-    api/.venv/bin/python -m local.download [--history] [--only sec|datasets|edinet] [--limit N]
+    backend/.venv/bin/python -m local.download [--history] [--only sec|datasets|edinet] [--limit N]
 EDINET needs EDINET_API_KEY in the environment; without it EDINET is skipped.
 """
 from __future__ import annotations
@@ -23,8 +23,8 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-# ponytail: the engine lives under api/; installing it as a package would replace this line.
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "api"))
+# ponytail: the engine lives under backend/; installing it as a package would replace this line.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "backend"))
 
 from screener.source_files import SourceFiles, open_local  # noqa: E402
 from screener.sources import dera, edinet, insiders, jpx  # noqa: E402

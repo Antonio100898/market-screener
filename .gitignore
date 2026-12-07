@@ -8,8 +8,8 @@ __pycache__/
 tmp/
 dist/
 # build artifacts and data, all reproducible from `make build` / `make export`
-api/screener/static/ui/
-api/screener/static/dashboard.json
+backend/screener/static/ui/
+backend/screener/static/dashboard.json
 *.db
 *.png
 FINDINGS.md

@@ -11,10 +11,10 @@ PORT="${PORT:-8000}"
 export SCREENER_TOKEN="${SCREENER_TOKEN:-$(python3 -c 'import secrets; print(secrets.token_urlsafe(12))')}"
 
 command -v ngrok >/dev/null || { echo "ngrok not installed: brew install ngrok"; exit 1; }
-[ -f api/screener/static/ui/index.html ] || { echo "UI not built — run: make build"; exit 1; }
+[ -f backend/screener/static/ui/index.html ] || { echo "UI not built — run: make build"; exit 1; }
 
-pkill -f "uvicorn screener.api:app.*--port ${PORT}" 2>/dev/null || true
-( cd api && .venv/bin/uvicorn screener.api:app --host 127.0.0.1 --port "$PORT" >/tmp/screener-api.log 2>&1 & )
+pkill -f "uvicorn screener.api.app:app.*--port ${PORT}" 2>/dev/null || true
+( cd backend && .venv/bin/uvicorn screener.api.app:app --host 127.0.0.1 --port "$PORT" >/tmp/screener-api.log 2>&1 & )
 
 for _ in $(seq 30); do
   curl -sf "http://127.0.0.1:${PORT}/health" >/dev/null && break

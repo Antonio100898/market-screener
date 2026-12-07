@@ -72,7 +72,7 @@ Backends: local = `LocalObjectStore` + SQLite index shaped like the cloud tables
 ## Steps
 
 1. Baseline: before any switch, today's code derives the ~200 hard companies
-   (`api/screener/data/quick_check.json`) from a cache folder filled from `local/`.
+   (`backend/screener/data/quick_check.json`) from a cache folder filled from `local/`.
    Kept as the comparison point.
 2. `source_files` with the local backend; the existing `local/data/index.db` rows
    move into it.
@@ -89,4 +89,4 @@ Backends: local = `LocalObjectStore` + SQLite index shaped like the cloud tables
 ## Decided
 
 2026-12-05 owner: the backend code (`LocalObjectStore`, the SQLite index) moves into
-`api/screener`; `local/` keeps the download command and the data folder `local/data/`.
+`backend/screener`; `local/` keeps the download command and the data folder `local/data/`.

@@ -21,8 +21,8 @@ that its services or features already exist.
 
 ## Repository map
 
-- `api/`: Python. Data flows from `sources/` through `normalize.py` into
-  `screens/`, then through `api.py` (FastAPI). `store.py` manages SQLite at
+- `backend/`: Python. Data flows from `sources/` through `normalize.py` and
+  `sync.py`, then out through `screener/api/` (FastAPI). `store.py` manages SQLite at
   `~/.cache/graham-screener/screener.db`; raw filings are cached as files.
 - `web/`: React/Vite SPA. It fetches `dashboard.json` once and performs filtering
   and sorting client-side.
@@ -74,7 +74,7 @@ that its services or features already exist.
 
 ## Validation
 
-- Python tests live in `api/tests/`; JavaScript tests live in `web/test/`.
+- Python tests live in `backend/tests/`; JavaScript tests live in `web/test/`.
 - Run `make test` for the normal suite (pytest plus `node --test`).
 - After an engine change, also run `make regress`, `make audit`, and
   `make audit-filings`. These validate real-company output and filing provenance,
@@ -106,7 +106,7 @@ before treating it as release-ready.
 ## Common commands
 
 ```sh
-make install   # create api/.venv and install Python and Node dependencies
+make install   # create backend/.venv and install Python and Node dependencies
 make test      # Python and web tests
 make derive    # recompute dashboard-eligible snapshots, without refetching
 make derive-all # recompute every cached snapshot, including deferred filers
