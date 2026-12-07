@@ -9,15 +9,15 @@ from datetime import timedelta
 
 import pytest
 
-from screener import sec_ingestion
+from screener.ingest import sec_ingestion
 from screener.storage.artifacts import store_evidence
-from screener.durable_jobs import DurableJobRepository, LeaseLost, LeaseToken
-from screener.job_runtime import JobContext
-from screener.source_observations import (
+from screener.scheduler.durable_jobs import DurableJobRepository, LeaseLost, LeaseToken
+from screener.scheduler.job_runtime import JobContext
+from screener.ingest.source_observations import (
     SourceAcquisitionReceipt, SourceItemIdentity, SourceItemRecord, SourceObservationRecord,
     StoredSourceObservation, SourceObservationRepository, SourceObservationIdentityConflict, observation_sha256,
 )
-from screener.source_validity import SourceDeliveryRecord
+from screener.ingest.source_validity import SourceDeliveryRecord
 from screener.sources.edgar import EdgarTransportResult
 from test_sec_ingestion import NOW, RootObjectStore, RootArtifacts, _job, _root_payloads
 from test_sec_submission_documents import _document, _submission
@@ -232,9 +232,9 @@ import json
 
 import pytest
 
-from screener import sec_ingestion
+from screener.ingest import sec_ingestion
 from screener.storage.artifacts import store_evidence
-from screener.source_observations import SourceItemIdentity
+from screener.ingest.source_observations import SourceItemIdentity
 from screener.sources import sec_submission
 
 
@@ -326,11 +326,11 @@ from threading import Event
 
 import pytest
 
-from screener import sec_ingestion
-from screener.durable_jobs import LeaseToken
-from screener.job_runtime import JobContext
-from screener.source_observations import SourceAcquisitionReceipt, SourceItemIdentity, observation_sha256
-from screener.source_validity import SourceDeliveryRecord
+from screener.ingest import sec_ingestion
+from screener.scheduler.durable_jobs import LeaseToken
+from screener.scheduler.job_runtime import JobContext
+from screener.ingest.source_observations import SourceAcquisitionReceipt, SourceItemIdentity, observation_sha256
+from screener.ingest.source_validity import SourceDeliveryRecord
 
 
 def test_actual_hot_fingerprints_bind_decoder_and_reset_each_pair(monkeypatch):
@@ -352,8 +352,8 @@ def test_actual_hot_fingerprints_bind_decoder_and_reset_each_pair(monkeypatch):
     assert len(set(opened[initial_count:])) == len(opened[initial_count:])
     assert sec_ingestion._SUBMISSION_PART_FINGERPRINT_PAIR.get() is None
     assert sec_ingestion._SUBMISSION_PART_FINGERPRINT_BUDGET.get() is None
-    from screener.captured_assembly import engine_identity
-    from screener.sec_inventory_plan import producer_build_sha256
+    from screener.ingest.captured_assembly import engine_identity
+    from screener.ingest.sec_inventory_plan import producer_build_sha256
     assert second["engine_identity_sha256"] == engine_identity()
     assert second["producer_build_sha256"] == producer_build_sha256()
 
@@ -390,7 +390,7 @@ class _PinPairFile:
 
 
 def test_pin_pair_overlap_sha_once_import_snapshot_and_next_pair_change(monkeypatch):
-    from screener import captured_assembly, sec_inventory_plan
+    from screener.ingest import captured_assembly, sec_inventory_plan
     path, hashed = _PinPairFile(), []
     actual_sha = hashlib.sha256
     def tracked_sha(raw=b""):
@@ -426,7 +426,7 @@ def test_pin_pair_overlap_sha_once_import_snapshot_and_next_pair_change(monkeypa
 
 @pytest.mark.parametrize("inner_error", [False, True])
 def test_nested_pin_pairs_restore_outer_verified_hashes_on_success_or_error(monkeypatch, inner_error):
-    from screener import captured_assembly, sec_inventory_plan
+    from screener.ingest import captured_assembly, sec_inventory_plan
     path, depth = _PinPairFile(), []
     def owner_hash(owner):
         return sec_ingestion._submission_part_source_hashes((("pair.py", path),),
@@ -521,7 +521,7 @@ def test_receipt_preflight_type_flip_refuses_before_authoritative_getter(flipped
 
 
 def _receipt_getter_fixture(flow, monkeypatch):
-    from screener import source_observations as owner_module
+    from screener.ingest import source_observations as owner_module
     raw = json.loads(json.dumps(flow.context.job.parameters["acquisitions"][0]))
     receipt = SourceAcquisitionReceipt.from_outcome(raw)
     stored = flow.observations.records[receipt.observation_sha256]
@@ -617,7 +617,7 @@ def test_actual_getter_default_and_budgeted_receipt_are_identical(submission_par
 
 
 def test_actual_getter_oversized_receipt_refuses_before_json_emission(submission_parts_flow, monkeypatch):
-    from screener import source_observations as owner_module
+    from screener.ingest import source_observations as owner_module
     fixture = _receipt_getter_fixture(submission_parts_flow(), monkeypatch)
     fixture.raw["source_item"]["source_key"] = "x" * 9000
     def forbidden_dump(*args, **kwargs):
@@ -628,7 +628,7 @@ def test_actual_getter_oversized_receipt_refuses_before_json_emission(submission
 
 
 def test_actual_getter_observation_frontier_refuses_before_hash(submission_parts_flow, monkeypatch):
-    from screener import source_observations as owner_module
+    from screener.ingest import source_observations as owner_module
     fixture = _receipt_getter_fixture(submission_parts_flow(), monkeypatch)
     fixture.row["canonical_metadata"] = dict(padding="x" * 65500)
     def forbidden_hash(**kwargs):
@@ -639,7 +639,7 @@ def test_actual_getter_observation_frontier_refuses_before_hash(submission_parts
 
 
 def test_actual_getter_work_capacity_refuses_before_receipt_emission(submission_parts_flow, monkeypatch):
-    from screener import source_observations as owner_module
+    from screener.ingest import source_observations as owner_module
     fixture = _receipt_getter_fixture(submission_parts_flow(), monkeypatch)
     def forbidden_dump(*args, **kwargs):
         raise AssertionError("work refusal reached JSON emission")
@@ -650,7 +650,7 @@ def test_actual_getter_work_capacity_refuses_before_receipt_emission(submission_
 
 
 def test_receipt_serialization_size_drift_is_refused(submission_parts_flow, monkeypatch):
-    from screener import source_observations as owner_module
+    from screener.ingest import source_observations as owner_module
     raw = submission_parts_flow().context.job.parameters["acquisitions"][0]
     original_dump = owner_module.json.dumps
     monkeypatch.setattr(owner_module.json, "dumps", lambda value, **kwargs: original_dump(value, **kwargs) + " ")
@@ -659,7 +659,7 @@ def test_receipt_serialization_size_drift_is_refused(submission_parts_flow, monk
 
 
 def test_receipt_noninteger_reservation_refuses_before_emission(submission_parts_flow, monkeypatch):
-    from screener import source_observations as owner_module
+    from screener.ingest import source_observations as owner_module
     raw = submission_parts_flow().context.job.parameters["acquisitions"][0]
     def forbidden_dump(*args, **kwargs):
         raise AssertionError("invalid reservation reached JSON emission")

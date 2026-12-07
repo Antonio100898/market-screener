@@ -52,6 +52,8 @@ the moment it is taken, as a dated line. Product requirements (P-xx) stay in
   workspace. The four files move into `screener/research/`.
 - 2026-12-07: The routes in `api/app.py` move to `api/routes/routes.py`; `app.py`
   stays the app's starting point.
+- 2026-12-07: All remaining flat modules move into folders: `engine/`, `ingest/`,
+  `publish/`, `db/`, `scheduler/`. Layout: `docs/backend-structure-check.md`.
 
 ## Current work
 
@@ -101,7 +103,7 @@ the moment it is taken, as a dated line. Product requirements (P-xx) stay in
 - Cover tags from the main filing document (decision 2026-12-04). Done on this Mac:
   `cover.securities` reads the tags from the main document; the cover step
   (`sync.py`), SEC ingestion, company import and evidence use it; cover-page
-  parsing removed. `python -m screener.sync cover --every` re-reads every company's
+  parsing removed. `python -m screener.engine.sync cover --every` re-reads every company's
   cover from its main document and downloads the ones not yet kept (the one-time
   download for older companies). Checked: 12 real filings give the same tickers,
   titles and ratios as the cover pages; live run on ZLAB, GOOGL, AMRN; full test
@@ -126,7 +128,7 @@ the moment it is taken, as a dated line. Product requirements (P-xx) stay in
   `run_python` sandbox, MCP server and sign-in, switching off the old HTTP API.
 - Open questions in `docs/agent-data-tools.md`: result caps, workspace storage
   limit, agent model and hosting (P-15), the web screen's future.
-- Python test fails on Mac: `api/screener/workers.py:36` uses `SC_AVPHYS_PAGES`,
+- Python test fails on Mac: `api/screener/engine/workers.py:36` uses `SC_AVPHYS_PAGES`,
   which macOS lacks (`tests/test_audit.py`).
 - Web test `test/publicRender.test.mjs` fails: the `next` package is not installed
   locally.

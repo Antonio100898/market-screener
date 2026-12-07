@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 
 from screener.api import app as api
 from screener.api import company_query_api
-from screener.company_queries import CompanyQuery, CursorCodec, InvalidQuery, QueryUnavailable, RestartQuery
+from screener.publish.company_queries import CompanyQuery, CursorCodec, InvalidQuery, QueryUnavailable, RestartQuery
 
 
 SECRET = b"query-test-key-persist-across-restarts-123456"
@@ -138,7 +138,7 @@ def test_sql_oracle_executes_actual_app_callbacks_on_small_payload(tmp_path):
 ])
 def test_unset_range_bounds_add_no_condition(bounds, expected):
     from sqlalchemy.dialects import postgresql
-    from screener.company_queries import _filters
+    from screener.publish.company_queries import _filters
     # The search condition is always first; the remaining ones are the market-cap bounds.
     conditions = _filters(CompanyQuery(**bounds))[1:]
     rendered = [str(c.compile(dialect=postgresql.dialect())) for c in conditions]

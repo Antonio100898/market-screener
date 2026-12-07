@@ -6,7 +6,7 @@ import hashlib
 import json
 import math
 
-from ..models import CapturedSource, RawFactOrigin
+from ..engine.models import CapturedSource, RawFactOrigin
 
 
 ORIGIN_KEY = "_exact_sec_origin"

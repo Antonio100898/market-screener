@@ -6,8 +6,8 @@ from sqlalchemy import event, text
 from fastapi.testclient import TestClient
 from screener.api import app as api
 from screener.api import company_query_api
-from screener.company_queries import CompanyQueryRepository, InvalidQuery, HistoryNotFound
-from screener.figure_history import FigureHistoryRepository, history_name_digest
+from screener.publish.company_queries import CompanyQueryRepository, InvalidQuery, HistoryNotFound
+from screener.ingest.figure_history import FigureHistoryRepository, history_name_digest
 from tests.test_figure_history import validate_changed
 from test_publication_storage import storage, NOW, pytestmark
 from test_publication_exact_binding_storage import setup, register, publish, record
@@ -89,7 +89,7 @@ def test_real_catalog301_batch_coverage_seek_and_long_multibyte_selector(storage
 
 def test_legacy_gap_unknown_period_conservative_and_unbound_origin(storage):
     parts=setup(storage);node=parts[3].selections[0]
-    from screener.figure_history import Period
+    from screener.ingest.figure_history import Period
     unknown=node.model_copy(update={"period":Period(kind="UNKNOWN",origin="UNKNOWN"),"view":"CONSERVATIVE","state":"NOT_ASSESSED","value_decimal_text":None,"observation_key":None,"reason":"fixture-no-native-binding"})
     coverage=parts[3].coverage[0].model_copy(update={"view":"CONSERVATIVE","assessment":"NOT_ASSESSED","reason":"fixture-no-native-binding"})
     graph=validate_changed(parts[3],selections=(unknown,),coverage=(coverage,),pipeline_run_key="unknown")
@@ -110,7 +110,7 @@ def test_legacy_gap_unknown_period_conservative_and_unbound_origin(storage):
 
 def test_actual_staged_foreign_and_unpublished_catalog_admission(storage):
     parts=setup(storage);repo=reader(parts)
-    from screener.company_queries import QueryUnavailable, RestartQuery
+    from screener.publish.company_queries import QueryUnavailable, RestartQuery
     with pytest.raises(QueryUnavailable):repo.figure_catalog(security_id=parts[2].security_id)
     # The exact companion already exists and is sealed; publication is still required.
     candidate=register(parts)

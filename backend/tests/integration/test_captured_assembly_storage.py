@@ -13,17 +13,17 @@ import pytest
 from sqlalchemy import event, func, select, update
 
 from test_publication_storage import storage, pytestmark
-from screener import store
+from screener.engine import store
 from screener.storage.artifacts import SqlArtifactRepository, store_evidence
-from screener.captured_assembly import CapturedCanonicalPreparer, CapturedPreparationHandler, PreparationUnavailable, engine_identity
-from screener.company_import import CompanyImporter, _canonical_json, _read_only_sqlite
-from screener.durable_jobs import DurableJobRepository, LeaseLost, RetryPolicy
-from screener.job_runtime import JobContext
-from screener.market_captures import retain_recipe, retain_response
+from screener.ingest.captured_assembly import CapturedCanonicalPreparer, CapturedPreparationHandler, PreparationUnavailable, engine_identity
+from screener.ingest.company_import import CompanyImporter, _canonical_json, _read_only_sqlite
+from screener.scheduler.durable_jobs import DurableJobRepository, LeaseLost, RetryPolicy
+from screener.scheduler.job_runtime import JobContext
+from screener.ingest.market_captures import retain_recipe, retain_response
 from screener.storage.object_store import ImmutableObjectStore, create_s3_client
-from screener.postgres import active_data_release, durable_job, durable_job_item, data_release
-from screener.shared_companies import SharedCompanyRepository
-from screener.source_observations import SourceObservationRepository
+from screener.db.postgres import active_data_release, durable_job, durable_job_item, data_release
+from screener.ingest.shared_companies import SharedCompanyRepository
+from screener.ingest.source_observations import SourceObservationRepository
 from screener.storage.storage_config import StorageSettings
 
 ROOT=Path(__file__).parents[3]
@@ -223,7 +223,7 @@ def test_replacement_after_preparation_cannot_commit_old_checkpoint(storage,monk
 
 
 def test_existing_durable_runtime_prepares_completes_and_does_not_reclaim_terminal(storage):
-    from screener.job_runtime import DurableJobRuntime
+    from screener.scheduler.job_runtime import DurableJobRuntime
     engine=storage[0];service=_owners(engine);item=_import(service,'ABT');digest=_recipe(service,item)
     jobs=DurableJobRepository(engine);now=datetime.now(timezone.utc)
     jobs.enqueue_scheduled(schedule_key='actual-runtime-preparation',scheduled_for=now,

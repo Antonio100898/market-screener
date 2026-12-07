@@ -8,14 +8,14 @@ import sys
 
 import pytest
 
-from screener import sec_inventory_plan as owner
-from screener.sec_ingestion import SecResourceFetchHandler, _root_resources
+from screener.ingest import sec_inventory_plan as owner
+from screener.ingest.sec_ingestion import SecResourceFetchHandler, _root_resources
 from test_sec_inventory_plan_storage import setup, complete
 from test_sec_completed_capture_storage import rows
 from test_sec_completed_capture import Fixture
 from test_sec_ingestion_storage import database_url, storage
 from test_publication_storage import NOW, LEASE
-from screener.job_runtime import JobContext
+from screener.scheduler.job_runtime import JobContext
 from threading import Event
 
 
@@ -80,12 +80,12 @@ def test_fresh_process_pending_row_result_matches_and_no_mutation(storage,monkey
         script="""
 import json,sys
 from datetime import datetime
-from screener import sec_inventory_plan as owner
+from screener.ingest import sec_inventory_plan as owner
 from screener.storage.storage_config import StorageSettings
-from screener.postgres import create_postgres_engine
+from screener.db.postgres import create_postgres_engine
 from screener.storage.artifacts import SqlArtifactRepository
-from screener.durable_jobs import DurableJobRepository
-from screener.source_observations import SourceObservationRepository
+from screener.scheduler.durable_jobs import DurableJobRepository
+from screener.ingest.source_observations import SourceObservationRepository
 from screener.storage.object_store import ImmutableObjectStore,create_s3_client
 class NoFetch:
  def fetch(self,*a,**kw):raise AssertionError('inspection fetched')

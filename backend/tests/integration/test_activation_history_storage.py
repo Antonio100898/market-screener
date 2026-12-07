@@ -12,12 +12,12 @@ import pytest
 from sqlalchemy import create_engine, event, func, select, text, update
 from sqlalchemy.exc import IntegrityError
 
-from screener.durable_jobs import DurableJobRepository, LeaseLost
-from screener.figure_history import FigureHistoryRepository, OutputGraphProjection, activation_inventory, Period, BundleSource
-from screener.postgres import (figure_activation_transition as transitions, data_release, release_company,
+from screener.scheduler.durable_jobs import DurableJobRepository, LeaseLost
+from screener.ingest.figure_history import FigureHistoryRepository, OutputGraphProjection, activation_inventory, Period, BundleSource
+from screener.db.postgres import (figure_activation_transition as transitions, data_release, release_company,
     exact_figure_bundle, figure_selection, source_item_current, source_item, durable_job_item,
     release_company_source, active_data_release, release_candidate, release_company_lineage)
-from screener.publication import PublicationRepository, StalePublicationParent
+from screener.publish.publication import PublicationRepository, StalePublicationParent
 from test_publication_storage import storage, NOW, _claim, _company, _source, pytestmark
 from test_publication_exact_binding_storage import setup, register, publish, record, lineage
 from tests.test_activation_history import reported, partial_period
@@ -62,7 +62,7 @@ def test_exact_100_90_95_release_pointers_restart_and_sealed_replay(storage):
 import json
 from sqlalchemy import create_engine,select
 from screener.storage.storage_config import StorageSettings
-from screener.postgres import figure_activation_transition
+from screener.db.postgres import figure_activation_transition
 engine=create_engine(StorageSettings.from_env().database_url)
 with engine.connect() as c:
  print(json.dumps([dict(r) for r in c.execute(select(figure_activation_transition).order_by(figure_activation_transition.c.transition_id)).mappings()],default=str))

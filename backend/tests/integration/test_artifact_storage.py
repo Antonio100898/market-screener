@@ -9,7 +9,7 @@ from sqlalchemy import func, select
 
 from screener.storage.artifacts import SqlArtifactRepository, store_evidence
 from screener.storage.object_store import ImmutableObjectStore, create_s3_client
-from screener.postgres import create_postgres_engine, evidence_artifact
+from screener.db.postgres import create_postgres_engine, evidence_artifact
 from screener.storage.storage_config import StorageSettings
 
 

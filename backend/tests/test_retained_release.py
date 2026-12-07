@@ -1,9 +1,9 @@
 import pytest
 from types import SimpleNamespace
 
-from screener.company_import import ImportedCompany, RetainedArtifact
-from screener.company_queries import _changes
-from screener.retained_release import RETRIEVAL, RetainedReleaseError, source_records
+from screener.ingest.company_import import ImportedCompany, RetainedArtifact
+from screener.publish.company_queries import _changes
+from screener.publish.retained_release import RETRIEVAL, RetainedReleaseError, source_records
 
 
 def _company(system, issuer, roles, ticker="ABT"):

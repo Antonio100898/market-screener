@@ -11,9 +11,9 @@ from alembic.config import Config
 from sqlalchemy import create_engine, func, select, text
 from sqlalchemy.engine import make_url
 
-from screener.durable_jobs import DurableJobRepository, RetryPolicy
-from screener.job_runtime import DurableJobRuntime, ScheduledOccurrence
-from screener.postgres import create_postgres_engine, durable_job, job_schedule_occurrence
+from screener.scheduler.durable_jobs import DurableJobRepository, RetryPolicy
+from screener.scheduler.job_runtime import DurableJobRuntime, ScheduledOccurrence
+from screener.db.postgres import create_postgres_engine, durable_job, job_schedule_occurrence
 from screener.storage.storage_config import StorageSettings
 
 

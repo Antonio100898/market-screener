@@ -8,8 +8,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from screener.durable_jobs import DurableJobRepository, JobIdentityConflict, _bounded_schedule_parameters, _bounded_schedule_text
-from screener.sec_ingestion import SecResourceFetchHandler
+from screener.scheduler.durable_jobs import DurableJobRepository, JobIdentityConflict, _bounded_schedule_parameters, _bounded_schedule_text
+from screener.ingest.sec_ingestion import SecResourceFetchHandler
 from test_sec_ingestion import _job, NOW
 
 

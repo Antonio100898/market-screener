@@ -19,7 +19,7 @@ from sqlalchemy import create_engine, func, select, text, update
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
 
-from screener.postgres import (active_data_release, issuer, research_identity, research_user,
+from screener.db.postgres import (active_data_release, issuer, research_identity, research_user,
                               research_workspace, research_workspace_revision)
 from screener.api.research_api import require_principal, router, workspace_repository
 from screener.storage.storage_config import StorageSettings

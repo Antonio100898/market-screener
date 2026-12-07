@@ -6,8 +6,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from screener import sync
-from screener.models import Quote
+from screener.engine import sync
+from screener.engine.models import Quote
 
 
 def record(base="USD", counter="JPY", rate=150, closes=None):
@@ -145,8 +145,8 @@ def test_regression_reads_actual_directed_pair_and_native_has_no_fx_lookup(monke
 
 def test_audit_portfolio_and_capture_keep_the_valuation_pair_and_wrong_target_fails():
     from screener.checks import audit
-    from screener import portfolio
-    from screener.display_publication import capture_fields
+    from screener.engine import portfolio
+    from screener.publish.display_publication import capture_fields
     row = priced_row("CAD", "JPY")
     row.update(price=20, price_reporting_currency=2160)
     sync._set_fx(row, record())
@@ -181,8 +181,8 @@ def test_detail_uses_qualified_pairs(monkeypatch):
     from fastapi.testclient import TestClient
     from screener.api import app as api
     from screener.api.routes import routes
-    from screener import profiles
-    from screener import evidence
+    from screener.engine import profiles
+    from screener.engine import evidence
     base = priced_row("CAD", "JPY")
     base.update(price=20, annual_ratios={}, currency="JPY")
     calls, reads = [], []

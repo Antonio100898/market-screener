@@ -4,7 +4,7 @@ from decimal import Decimal
 import pytest
 from fastapi.testclient import TestClient
 
-from screener import portfolio, store
+from screener.engine import portfolio, store
 from screener.api import app as api
 from screener.api.routes import routes
 from screener.sources.crypto import CryptoQuote

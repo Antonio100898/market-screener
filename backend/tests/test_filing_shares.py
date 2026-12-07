@@ -1,6 +1,6 @@
 """Class share counts read from a filing's own XBRL instance, retained at ingest
 and read offline by derive."""
-from screener import sync
+from screener.engine import sync
 from screener.sources import filing_shares
 from helpers import dur, inst, source_files, store_filing_shares_instance, tagdata
 

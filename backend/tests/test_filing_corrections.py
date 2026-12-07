@@ -4,7 +4,7 @@ from decimal import Decimal
 
 import pytest
 
-from screener import filing_corrections
+from screener.engine import filing_corrections
 
 # A company (CIK) or one exact filing (accession number).
 CIK = re.compile(r"^\d{10}(-\d{2}-\d{6})?$")

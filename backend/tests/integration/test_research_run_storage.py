@@ -23,10 +23,10 @@ from sqlalchemy import create_engine, func, select, text, update
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
 
-from screener.durable_jobs import DurableJobRepository, LeaseLost, RetryPolicy
+from screener.scheduler.durable_jobs import DurableJobRepository, LeaseLost, RetryPolicy
 from screener.api import auth
-from screener.job_runtime import DurableJobRuntime
-from screener.postgres import data_release, durable_job, research_run, research_run_event, research_user
+from screener.scheduler.job_runtime import DurableJobRuntime
+from screener.db.postgres import data_release, durable_job, research_run, research_run_event, research_user
 from screener.api.research_api import require_principal, workspace_repository
 from screener.api.research_run_api import router, require_research_dispatch, run_repository
 from screener.research.research_runs import ResearchRunRepository, RESEARCH_JOB_KIND, RunConflict, TERMINAL

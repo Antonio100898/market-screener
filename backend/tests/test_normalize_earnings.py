@@ -5,7 +5,7 @@ from decimal import Decimal
 
 import pytest
 
-from screener.normalize import UnsupportedFilerError, _fy_label, build_snapshot
+from screener.engine.normalize import UnsupportedFilerError, _fy_label, build_snapshot
 from helpers import *  # noqa: F403 — the shared fixtures, by design
 from helpers import EPS, GAAP, build, dur, facts_doc, inst, tagdata, texts
 from helpers import _dimensioned, _reported, _shares, _years, _yr  # underscored, so `import *` skips them
@@ -22,7 +22,7 @@ from helpers import _dimensioned, _reported, _shares, _years, _yr  # underscored
     ([('2023-03-01', '10'), ('2024-03-01', '1')], [('2023-03-01', '100'), ('2024-03-01', '200')], [], ('1', '1')),
 ])
 def test_occurrence_metadata_preserves_period_events_and_scalar_factors(rows, share_rows, events, factors):
-    from screener import normalize as current
+    from screener.engine import normalize as current
     entries = [dict(start='2022-01-01', end='2022-12-31', filed=f, val=v) for f, v in rows]
     counts = [dict(start='2022-01-01', end='2022-12-31', filed=f, val=v) for f, v in share_rows]
     periods = current._by_period(entries, tag='eps')
@@ -40,8 +40,8 @@ def test_occurrence_metadata_preserves_period_events_and_scalar_factors(rows, sh
 def test_occurrence_metadata_retains_duplicate_pointer_identity_and_merge_rejection(monkeypatch, metadata_failure):
     import hashlib
     import json
-    from screener import normalize as current
-    from screener.models import CapturedSource
+    from screener.engine import normalize as current
+    from screener.engine.models import CapturedSource
     from screener.sources.sec_json import decode_company_facts, ORIGIN_KEY
     entry = dict(start='2020-01-01', end='2020-12-31', filed='2021-03-01', form='10-K', accn='k', val=2)
     raw = json.dumps({'cik':1234, 'facts':{'us-gaap':{'EarningsPerShareDiluted':tagdata('USD/shares', [entry, entry])}}}).encode()
@@ -84,7 +84,7 @@ def test_occurrence_metadata_retains_duplicate_pointer_identity_and_merge_reject
 
 
 def test_decision_support_uses_one_numeric_invocation_and_explicit_existing_frontier(monkeypatch):
-    from screener import normalize as current
+    from screener.engine import normalize as current
     periods = current._by_period([
         dict(start='2020-01-01', end='2020-12-31', filed='2021-03-01', val=10),
         dict(start='2020-01-01', end='2020-12-31', filed='2022-03-01', val=1)], tag='eps')
@@ -105,7 +105,7 @@ def test_decision_support_uses_one_numeric_invocation_and_explicit_existing_fron
 
 @pytest.mark.parametrize('assume', [False, True])
 def test_private_decision_support_preserves_public_snapshot_and_scalar_callers(assume):
-    from screener import normalize as current
+    from screener.engine import normalize as current
     import copy
     from helpers import OE_GAAP
     document = facts_doc(copy.deepcopy(OE_GAAP))
@@ -193,7 +193,7 @@ def test_current_continuing_series_beats_longer_dead_plain_series():
 
 def test_later_exact_scale_comparative_cannot_corrupt_statement_history():
     """GSUN's later 20-F repeated whole-dollar digits under a false thousands header."""
-    from screener.normalize import (
+    from screener.engine.normalize import (
         _annual_gross_profit, _annual_net_income, _annual_operating_income,
         _annual_revenue,
     )
@@ -231,7 +231,7 @@ def test_later_exact_scale_comparative_cannot_corrupt_statement_history():
 
 def test_two_earlier_filings_prove_a_cash_flow_scale_error_without_smooth_neighbors():
     """GSUN's lumpy OCF is proved by two filings, not a company-size heuristic."""
-    from screener.normalize import _annual_union
+    from screener.engine.normalize import _annual_union
 
     tag = "NetCashProvidedByUsedInOperatingActivities"
     gaap = {tag: tagdata("USD", [
@@ -256,7 +256,7 @@ def test_two_earlier_filings_prove_a_cash_flow_scale_error_without_smooth_neighb
 
 def test_unreviewed_alternating_scale_history_is_not_automatically_rewritten():
     """IOR proves that adjacent malformed filings can point in opposite directions."""
-    from screener.normalize import _annual_net_income
+    from screener.engine.normalize import _annual_net_income
 
     gaap = {"NetIncomeLoss": tagdata("USD", [
         dur("2009-01-01", "2009-12-31", 920,
@@ -305,7 +305,7 @@ def test_eighteen_day_bankruptcy_stub_is_not_a_redated_fiscal_year():
     """Weatherford's predecessor ended December 13 and its successor covered the
     remaining 18 days.  Those are separate reporting periods, not two 52/53-week
     renditions of one year, so only one may own FY2019."""
-    from screener.normalize import _fy_labels
+    from screener.engine.normalize import _fy_labels
 
     ends = ["2019-12-13", "2019-12-31", "2020-12-31"]
     by_end = {
@@ -357,7 +357,7 @@ def test_fresh_start_balance_dates_do_not_replace_the_fiscal_year_end():
                  filed="2026-03-16"),
         ]),
     }
-    from screener.normalize import _annual_net_income, annual_ratios, fiscal_year_ends
+    from screener.engine.normalize import _annual_net_income, annual_ratios, fiscal_year_ends
 
     income = _annual_net_income(gaap)
     assert fiscal_year_ends(gaap)[2025] == "2025-12-31"
@@ -601,7 +601,7 @@ def test_january_filer_uses_one_filing_declared_calendar_across_every_series():
             for y in (2024, 2025, 2026)]),
     }
 
-    from screener.normalize import (
+    from screener.engine.normalize import (
         _annual_eps, _annual_net_income, _annual_operating_income,
         _annual_revenue, annual_ratios, fiscal_year_ends,
     )
@@ -624,7 +624,7 @@ def test_january_filer_uses_one_filing_declared_calendar_across_every_series():
 
 
 def test_ratio_history_defaults_to_latest_ten_fiscal_years():
-    from screener.normalize import _annual_net_income, _annual_revenue, annual_ratios
+    from screener.engine.normalize import _annual_net_income, _annual_revenue, annual_ratios
 
     years = range(2015, 2027)
     gaap = {
@@ -659,7 +659,7 @@ def test_current_january_convention_overrides_inconsistent_old_sec_fy_metadata()
         {**dur("2025-02-01", "2026-01-31", 5.0, accn="k26", filed="2026-03-15"),
          "fy": 2026, "frame": "CY2025"},
     ]
-    from screener.normalize import _annual_eps
+    from screener.engine.normalize import _annual_eps
     series = _annual_eps({"EarningsPerShareDiluted": tagdata("USD/shares", entries)})
     assert sorted(series) == [2022, 2023, 2026]
 
@@ -671,7 +671,7 @@ def test_current_retail_convention_labels_january_with_the_prior_year():
         {**dur("2025-02-02", "2026-01-31", 3.0, accn="k25", filed="2026-03-15"),
          "fy": 2025},
     ]
-    from screener.normalize import _annual_eps
+    from screener.engine.normalize import _annual_eps
     series = _annual_eps({"EarningsPerShareDiluted": tagdata("USD/shares", entries)})
     assert sorted(series) == [2023, 2025]
 
@@ -731,7 +731,7 @@ def test_filing_that_explicitly_restated_a_split_is_not_adjusted_twice():
                 form="10-Q", accn="q1-restated", filed="2025-11-14"),
         ]),
     }
-    from screener.normalize import _annual_eps, _with_fiscal_calendar
+    from screener.engine.normalize import _annual_eps, _with_fiscal_calendar
 
     eps = _annual_eps(_with_fiscal_calendar(gaap, cik="0001854275"))
 
@@ -779,7 +779,7 @@ def test_conversion_exchange_ratio_is_not_rounded_into_a_stock_split():
                 form="10-Q", accn="conversion-q", filed="2025-11-12"),
         ]),
     }
-    from screener.normalize import _annual_eps, _with_fiscal_calendar
+    from screener.engine.normalize import _annual_eps, _with_fiscal_calendar
 
     wrapped = _with_fiscal_calendar(gaap, cik="0001835385")
     assert _annual_eps(wrapped)[2025].value == Decimal("0.02")
@@ -844,7 +844,7 @@ def test_a_dollar_total_tagged_as_earnings_per_share_is_discarded():
 
 
 def test_vintage_ttm_sees_only_what_was_filed():
-    from screener.normalize import vintage_ttm_eps
+    from screener.engine.normalize import vintage_ttm_eps
     v = {d: float(x) for d, x in vintage_ttm_eps(GAAP).items()}
     # end of 2025: FY2025's 10-K (filed Feb 2026) is future knowledge; the newest
     # filed figure is FY2024, and Q1'25 has no prior-year comparative to roll with
@@ -1088,7 +1088,7 @@ def test_a_listed_lp_unit_class_supplies_the_reported_eps_paa_style():
     """PAA reports per-unit EPS only on the standard partnership class axis.
     Company Facts drops it, but the cover names Common Units and the DERA sidecar
     carries the exact filed figure. A preferred cover must not inherit it."""
-    from screener.normalize import _annual_eps, _unambiguous_dimensioned
+    from screener.engine.normalize import _annual_eps, _unambiguous_dimensioned
 
     sidecar = {"facts": {"us-gaap": {
         "NetIncomeLossNetOfTaxPerOutstandingLimitedPartnershipUnitDiluted": {
@@ -1133,7 +1133,7 @@ def test_continuing_operations_eps_never_falls_back_to_an_ancient_share_basis():
             dur("2025-01-01", "2025-12-31", 171.258e6, accn="k25", filed="2026-02-09"),
         ]),
     }
-    from screener.normalize import (
+    from screener.engine.normalize import (
         _annual_eps, _annual_net_income, _basis_conflict, _implied_shares,
     )
     eps, income = _annual_eps(gaap), _annual_net_income(gaap)
@@ -1292,7 +1292,7 @@ def test_fiscal_years_end_when_the_company_says_they_do():
     price history for a December that has not arrived, so the newest P/E column was
     blank for 206 companies, and every older column divided a June balance sheet
     into the following December's market."""
-    from screener.normalize import fiscal_year_ends
+    from screener.engine.normalize import fiscal_year_ends
     ends = fiscal_year_ends(JUNE_FILER)
     assert ends[2025] == "2025-06-30"
     assert ends[2026] == "2026-06-30"
@@ -1301,7 +1301,7 @@ def test_fiscal_years_end_when_the_company_says_they_do():
 def test_vintage_earnings_are_cut_at_those_same_ends():
     """One helper feeds both series, so the keys cannot drift apart — and the newest
     fiscal year now HAS a figure, which is what the blank column was missing."""
-    from screener.normalize import vintage_ttm_eps
+    from screener.engine.normalize import vintage_ttm_eps
     v = {d: float(x) for d, x in vintage_ttm_eps(JUNE_FILER).items()}
     assert "2026-06-30" in v          # the year the December cutoff could not reach
     # no look-ahead: the FY2026 10-K was filed in August, so a reader on 2026-06-30
@@ -1329,7 +1329,7 @@ def test_an_eps_its_own_filing_contradicts_is_replaced():
             dur("2019-12-29", "2021-01-02", 6264521, accn="k21", filed="2022-03-17"),
         ]),
     }
-    from screener.normalize import _annual_eps
+    from screener.engine.normalize import _annual_eps
     assert float(_annual_eps(gaap)[2020].value) == 0.86
 
 
@@ -1351,7 +1351,7 @@ def test_a_real_restatement_moves_the_income_with_it_and_is_kept():
             dur("2022-01-01", "2022-12-31", 75686406, accn="k23", filed="2024-03-27"),
         ]),
     }
-    from screener.normalize import _annual_eps
+    from screener.engine.normalize import _annual_eps
     assert float(_annual_eps(gaap)[2022].value) == 0.03
 
 
@@ -1388,7 +1388,7 @@ def test_a_common_class_eps_replaces_a_proven_mis_scaled_bare_fact(monkeypatch):
                  filed="2026-01-13"), segments="ClassOfStock=CommonClassA;"),
     ])
 
-    from screener import normalize as current
+    from screener.engine import normalize as current
     original = current._annual_eps
     gathered = []
     def collect(*args, **kwargs):
@@ -1424,7 +1424,7 @@ def test_a_preferred_dividend_is_not_a_contradiction():
         "PreferredStockDividendsAndOtherAdjustments": tagdata("USD", [
             dur("2020-01-01", "2020-12-31", 47060000, accn="k20", filed="2021-02-19")]),
     }
-    from screener.normalize import _annual_eps
+    from screener.engine.normalize import _annual_eps
     assert float(_annual_eps(gaap)[2020].value) == 55.63
 
 
@@ -1440,7 +1440,7 @@ def test_income_available_to_common_does_not_redefine_parent_profit():
             dur("2025-01-01", "2025-12-31", 479613, accn="k25", filed="2026-06-15")]),
     }
 
-    from screener.normalize import _annual_net_income
+    from screener.engine.normalize import _annual_net_income
 
     income = _annual_net_income(gaap)
 
@@ -1459,7 +1459,7 @@ def test_statement_share_scale_is_reconciled_from_same_filing_arithmetic():
         "WeightedAverageNumberOfDilutedSharesOutstanding": tagdata("shares", [
             dur("2025-01-01", "2025-12-31", 716.4, accn="k25", filed="2026-02-24")]),
     }
-    from screener.normalize import (
+    from screener.engine.normalize import (
         _annual_eps, _annual_net_income, _annual_share_counts, _basis_conflict,
     )
     eps, income = _annual_eps(gaap), _annual_net_income(gaap)
@@ -1494,7 +1494,7 @@ def test_eps_sign_can_use_direct_common_income_even_with_nci():
         "MinorityInterest": tagdata("USD", [
             inst("2020-12-31", 1_000_000, accn=accession)]),
     }
-    from screener.normalize import (
+    from screener.engine.normalize import (
         _annual_eps, _annual_net_income, _annual_share_counts,
         _with_fiscal_calendar,
     )
@@ -1521,7 +1521,7 @@ def test_common_income_xbrl_sign_does_not_override_unreviewed_eps():
             dur("2025-01-01", "2025-12-31", 10_000_000,
                 accn="unreviewed", filed="2026-03-01")]),
     }
-    from screener.normalize import _annual_eps
+    from screener.engine.normalize import _annual_eps
 
     assert _annual_eps(gaap)[2025].value == Decimal("0.34")
 
@@ -1553,7 +1553,7 @@ def test_share_comparative_scale_does_not_use_current_count_as_period_proof():
         "CommonStockSharesOutstanding": tagdata("shares", [
             inst("2022-12-31", 8_500_000, accn="k22-fixed")]),
     }
-    from screener.normalize import _annual_share_counts
+    from screener.engine.normalize import _annual_share_counts
 
     counts = _annual_share_counts(gaap, {}, {}, {})
 
@@ -1581,7 +1581,7 @@ def test_filing_local_rounded_eps_proves_a_thousands_share_scale():
                 accn="k21", filed="2022-03-01"),
         ]),
     }
-    from screener.normalize import (
+    from screener.engine.normalize import (
         _annual_eps, _annual_net_income, _annual_share_counts,
     )
 
@@ -1612,7 +1612,7 @@ def test_zero_diluted_count_falls_back_but_contradictory_eps_is_withheld():
             dur("2017-01-01", "2017-12-31", 11,
                 accn=accession, filed="2019-04-01")]),
     }
-    from screener.normalize import (
+    from screener.engine.normalize import (
         _annual_eps, _annual_net_income, _annual_share_counts,
         _with_fiscal_calendar,
     )
@@ -1635,7 +1635,7 @@ def test_share_scale_uses_raw_filing_eps_before_later_split_restatement():
     selected public series cannot be the evidence used to recover the scale.
     """
     from dataclasses import replace
-    from screener.normalize import (
+    from screener.engine.normalize import (
         _annual_eps, _annual_net_income, _annual_share_counts,
     )
 
@@ -1664,7 +1664,7 @@ def test_share_scale_uses_raw_filing_eps_before_later_split_restatement():
 def test_share_scale_reconciliation_repairs_an_over_scaled_raw_fact():
     """Northern Trust's renderer displays 224,053,430 shares while its raw
     comparative carries 224,053,430,000,000 under the plain shares unit."""
-    from screener.normalize import (
+    from screener.engine.normalize import (
         _annual_eps, _annual_net_income, _annual_share_counts,
     )
 
@@ -1695,7 +1695,7 @@ def test_a_bad_income_eps_pair_cannot_shrink_a_continuous_share_count():
     TCI's surrounding reports keep the weighted count near 8.1M; a filing-local
     loss/EPS pair implying 8.1 thousand therefore cannot rescale that count.
     """
-    from screener.normalize import (
+    from screener.engine.normalize import (
         _annual_eps, _annual_net_income, _annual_share_counts,
     )
 
@@ -1730,7 +1730,7 @@ def test_reconciled_income_scale_cannot_be_transferred_into_share_count():
     already retained the corroborated original value, so the malformed raw
     numerator is not independent evidence for changing 1.443M filed shares.
     """
-    from screener.normalize import (
+    from screener.engine.normalize import (
         _annual_eps, _annual_net_income, _annual_share_counts,
         _with_fiscal_calendar,
     )
@@ -1774,7 +1774,7 @@ def test_diluted_share_scale_can_use_same_filing_if_converted_numerator():
     shares and $1.19 diluted EPS.  The basic numerator must not hide the exact
     diluted identity carried by the same report.
     """
-    from screener.normalize import (
+    from screener.engine.normalize import (
         _annual_eps, _annual_net_income, _annual_share_counts,
     )
 
@@ -1805,7 +1805,7 @@ def test_diluted_share_scale_can_use_same_filing_if_converted_numerator():
 
 def test_direct_common_identity_blocks_malformed_preferred_fallback():
     """A bad preferred-dividend fact cannot inflate NOTVQ's sound 7.96M count."""
-    from screener.normalize import (
+    from screener.engine.normalize import (
         _annual_eps, _annual_net_income, _annual_share_counts,
     )
 
@@ -1841,7 +1841,7 @@ def test_rounded_eps_recovers_scale_without_inventing_false_precision():
     one cent.  Testing the displayed EPS interval recovers the exact thousands
     scale without pretending that the rounded cent is infinitely precise.
     """
-    from screener.normalize import (
+    from screener.engine.normalize import (
         _annual_eps, _annual_net_income, _annual_share_counts,
     )
 
@@ -1882,8 +1882,8 @@ def test_rounded_eps_recovers_scale_without_inventing_false_precision():
 def test_berkshire_old_derived_history_is_put_on_class_b_basis():
     """Berkshire's statement expressly makes one Class A share equal to 1,500
     Class B shares. Old whole-company arithmetic must use the priced B basis."""
-    from screener.models import Fact, Provenance
-    from screener.normalize import _restate_verified_equivalent_class_history
+    from screener.engine.models import Fact, Provenance
+    from screener.engine.normalize import _restate_verified_equivalent_class_history
 
     source = Provenance(
         concept="EarningsPerShare (derived: earnings available to common / share count)",
@@ -1932,7 +1932,7 @@ def test_wrong_common_income_scale_cannot_rescale_a_correct_share_count():
             dur("2023-07-01", "2024-06-30", 8098715,
                 accn="0001213900-25-093967", filed="2025-09-30")]),
     }
-    from screener.normalize import (
+    from screener.engine.normalize import (
         _annual_eps, _annual_net_income, _annual_share_counts,
         _common_owner_earnings, _with_fiscal_calendar,
     )
@@ -1962,7 +1962,7 @@ def test_verified_statement_share_scale_handles_rounded_one_cent_eps():
             dur("2025-01-01", "2025-12-31", 1083276,
                 accn="0001437749-26-009073", filed="2026-03-19")]),
     }
-    from screener.normalize import (
+    from screener.engine.normalize import (
         _annual_eps, _annual_net_income, _annual_share_counts,
         _with_fiscal_calendar,
     )
@@ -1995,7 +1995,7 @@ def test_verified_statement_share_scale_can_reduce_a_pre_ipo_comparative():
             dur("2023-01-01", "2023-12-31", 580_109_000,
                 accn=accession, filed="2025-03-27")]),
     }
-    from screener.normalize import (
+    from screener.engine.normalize import (
         _annual_eps, _annual_net_income, _annual_share_counts,
         _with_fiscal_calendar,
     )
@@ -2019,7 +2019,7 @@ def test_verified_statement_share_scale_is_exactly_accession_scoped():
                 accn="unreviewed-accession", filed="2025-04-25"),
         ]),
     }
-    from screener.normalize import _annual_share_counts, _with_fiscal_calendar
+    from screener.engine.normalize import _annual_share_counts, _with_fiscal_calendar
 
     gaap = _with_fiscal_calendar(gaap, cik="0001712807")
     counts = _annual_share_counts(gaap, {}, {}, {})
@@ -2042,7 +2042,7 @@ def test_verified_cross_tag_eps_scale_uses_the_primary_statement_value():
             dur("2022-01-01", "2022-12-31", -0.12,
                 accn="k22", filed="2024-03-20")]),
     }
-    from screener.normalize import _annual_eps, _with_fiscal_calendar
+    from screener.engine.normalize import _annual_eps, _with_fiscal_calendar
 
     eps = _annual_eps(_with_fiscal_calendar(gaap, cik="0001131312"))
 
@@ -2061,7 +2061,7 @@ def test_verified_eps_scale_is_exactly_accession_scoped():
                 accn="unreviewed-accession", filed="2024-05-11", form="20-F"),
         ]),
     }
-    from screener.normalize import _annual_eps, _with_fiscal_calendar
+    from screener.engine.normalize import _annual_eps, _with_fiscal_calendar
 
     eps = _annual_eps(_with_fiscal_calendar(gaap, cik="0001879248"))
 
@@ -2089,7 +2089,7 @@ def test_verified_monetary_table_scale_repairs_income_and_operating_profit():
             dur("2010-01-01", "2010-12-31", 8_113_575,
                 accn=accession, filed="2013-03-28")]),
     }
-    from screener.normalize import (
+    from screener.engine.normalize import (
         _annual_eps, _annual_net_income, _annual_operating_income,
         _annual_share_counts, _with_fiscal_calendar,
     )
@@ -2119,7 +2119,7 @@ def test_verified_monetary_scale_is_exactly_tag_and_accession_scoped():
                 accn="0001010549-13-000233", filed="2015-03-28"),
         ]),
     }
-    from screener.normalize import _annual_net_income, _with_fiscal_calendar
+    from screener.engine.normalize import _annual_net_income, _with_fiscal_calendar
 
     income = _annual_net_income(_with_fiscal_calendar(gaap, cik="0000733590"))
 
@@ -2134,7 +2134,7 @@ def test_verified_amendment_scale_can_restore_a_loss_sign():
         dur("2020-01-01", "2020-12-31", 428_700,
             accn=accession, filed="2025-04-30", form="10-K/A"),
     ])}
-    from screener.normalize import _annual_net_income, _with_fiscal_calendar
+    from screener.engine.normalize import _annual_net_income, _with_fiscal_calendar
 
     income = _annual_net_income(_with_fiscal_calendar(gaap, cik="0001498710"))
 
@@ -2152,7 +2152,7 @@ def test_verified_apptech_comparative_restores_money_scale_and_loss_sign():
             dur("2021-01-01", "2021-12-31", 77_320,
                 accn=accession, filed="2023-03-24")]),
     }
-    from screener.normalize import (
+    from screener.engine.normalize import (
         _annual_gross_profit, _annual_operating_income, _with_fiscal_calendar,
     )
 
@@ -2176,7 +2176,7 @@ def test_verified_amendment_cannot_replace_repeated_income_at_a_million_x():
         dur("2021-01-01", "2021-12-31", 1620000000000,
             accn="0001193125-24-122187", filed="2024-04-29", form="10-K/A"),
     ])}
-    from screener.normalize import _annual_net_income
+    from screener.engine.normalize import _annual_net_income
 
     income = _annual_net_income(gaap)
 
@@ -2207,7 +2207,7 @@ def test_dover_continuing_eps_repairs_the_comparative_share_scale():
             "shares", [dur("2009-01-01", "2009-12-31", 186_736,
                            accn="0000029905-12-000008", filed="2012-02-10")]),
     }
-    from screener.normalize import (
+    from screener.engine.normalize import (
         _annual_eps, _annual_net_income, _annual_share_counts,
     )
 
@@ -2239,7 +2239,7 @@ def test_non_decimal_security_basis_mismatch_is_not_scaled_away():
         "WeightedAverageNumberOfDilutedSharesOutstanding": tagdata("shares", [
             dur("2025-01-01", "2025-12-31", 55e6, accn="k25", filed="2026-02-24")]),
     }
-    from screener.normalize import (
+    from screener.engine.normalize import (
         _annual_eps, _annual_net_income, _annual_share_counts, _basis_conflict,
     )
     eps, income = _annual_eps(gaap), _annual_net_income(gaap)
@@ -2264,7 +2264,7 @@ def test_the_parents_own_profit_outranks_a_longer_group_series():
             dur(f"{y}-01-01", f"{y}-12-31", 443.1e6, accn=f"k{y}", filed=f"{y+1}-02-15")
             for y in range(2010, 2026)]),
     }
-    from screener.normalize import _annual_net_income
+    from screener.engine.normalize import _annual_net_income
     series = _annual_net_income(gaap)
     assert float(series[2025].value) == 411.5e6
     assert "NetIncomeLoss" in series[2025].provenance.tag
@@ -2282,7 +2282,7 @@ def test_a_dead_parent_series_still_yields_to_a_live_group_one():
             dur(f"{y}-01-01", f"{y}-12-31", 120e6, accn=f"k{y}", filed=f"{y+1}-02-15")
             for y in range(2015, 2026)]),
     }
-    from screener.normalize import _annual_net_income
+    from screener.engine.normalize import _annual_net_income
     assert float(_annual_net_income(gaap)[2025].value) == 120e6
 
 
@@ -2298,7 +2298,7 @@ def test_revenue_takes_the_total_over_its_own_contract_component():
             dur(f"{y}-01-01", f"{y}-12-31", 8908e6, accn=f"k{y}", filed=f"{y+1}-02-15")
             for y in range(2020, 2026)]),
     }
-    from screener.normalize import _annual_revenue
+    from screener.engine.normalize import _annual_revenue
     assert float(_annual_revenue(gaap)[2025].value) == 8908e6
 
 
@@ -2311,7 +2311,7 @@ def test_a_year_nobody_reported_stays_missing_and_older_years_stay():
     gaap = {"Revenues": tagdata("USD", [
         dur(f"{y}-01-01", f"{y}-12-31", v, accn=f"k{y}", filed=f"{y+1}-02-15")
         for y, v in years.items()])}
-    from screener.normalize import _annual_revenue
+    from screener.engine.normalize import _annual_revenue
     series = _annual_revenue(gaap)
     assert sorted(series) == [2018, 2019, 2020, 2021, 2022, 2024, 2025]
 
@@ -2335,7 +2335,7 @@ def test_regulated_utility_revenue_continues_after_generic_tag_stops():
             )
         ]),
     }
-    from screener.normalize import _annual_revenue
+    from screener.engine.normalize import _annual_revenue
     series = _annual_revenue(gaap)
 
     assert {year: float(series[year].value) for year in (2023, 2024, 2025)} == {
@@ -2361,7 +2361,7 @@ def test_regulated_and_unregulated_total_outranks_its_regulated_part():
             for y in range(2013, 2026)
         ]),
     }
-    from screener.normalize import _annual_revenue
+    from screener.engine.normalize import _annual_revenue
     series = _annual_revenue(gaap)
 
     assert float(series[2025].value) == 15e9
@@ -2382,7 +2382,7 @@ def test_and_the_other_way_round_when_the_umbrella_tag_is_the_narrow_one():
             dur(f"{y}-01-01", f"{y}-12-31", 4755618e3, accn=f"k{y}", filed=f"{y+1}-02-15")
             for y in range(2020, 2026)]),
     }
-    from screener.normalize import _annual_revenue
+    from screener.engine.normalize import _annual_revenue
     assert float(_annual_revenue(gaap)[2025].value) == 5601482e3
 
 
@@ -2398,7 +2398,7 @@ def test_sales_tax_collected_for_the_state_is_never_revenue():
             dur(f"{y}-01-01", f"{y}-12-31", 1080e6, accn=f"k{y}", filed=f"{y+1}-02-15")
             for y in range(2020, 2026)]),
     }
-    from screener.normalize import _annual_revenue
+    from screener.engine.normalize import _annual_revenue
     assert float(_annual_revenue(gaap)[2025].value) == 1000e6
 
 
@@ -2415,7 +2415,7 @@ def test_a_brokers_top_line_is_revenue_net_of_interest_expense():
             dur(f"{y}-01-01", f"{y}-12-31", 6205e6, accn=f"k{y}", filed=f"{y+1}-02-15")
             for y in range(2020, 2026)]),
     }
-    from screener.normalize import _annual_revenue
+    from screener.engine.normalize import _annual_revenue
     series = _annual_revenue(gaap)
     assert float(series[2025].value) == 6205e6
 
@@ -2428,7 +2428,7 @@ def test_interest_income_still_stands_where_there_is_no_net_line():
             dur(f"{y}-01-01", f"{y}-12-31", 500e6, accn=f"k{y}", filed=f"{y+1}-02-15")
             for y in range(2020, 2026)]),
     }
-    from screener.normalize import _annual_revenue
+    from screener.engine.normalize import _annual_revenue
     assert float(_annual_revenue(gaap)[2025].value) == 500e6
 
 
@@ -2445,7 +2445,7 @@ def test_verified_nonoperating_interest_is_not_published_as_revenue():
                 accn="0001079973-25-001516", filed="2025-09-29"),
         ]),
     }
-    from screener.normalize import _annual_revenue, _with_fiscal_calendar
+    from screener.engine.normalize import _annual_revenue, _with_fiscal_calendar
 
     wrapped = _with_fiscal_calendar(gaap, cik="0000875729")
     assert _annual_revenue(wrapped) == {}
@@ -2470,7 +2470,7 @@ def test_newer_basic_only_filing_supersedes_obsolete_diluted_comparative():
                 accn="0001213900-26-046211", filed="2026-04-21"),
         ]),
     }
-    from screener.normalize import _annual_eps, _with_fiscal_calendar
+    from screener.engine.normalize import _annual_eps, _with_fiscal_calendar
 
     series = _annual_eps(_with_fiscal_calendar(gaap, cik="0001706524"))
     assert series[2024].value == Decimal("-73.12")
@@ -2492,7 +2492,7 @@ def test_sales_tax_cannot_be_larger_than_the_sale():
         "RevenueFromContractWithCustomerIncludingAssessedTax": tagdata("USD", [
             dur(f"{y}-01-01", f"{y}-12-31", 53.492e6, accn=f"k{y}") for y in range(2020, 2026)]),
     }
-    from screener.normalize import _annual_revenue
+    from screener.engine.normalize import _annual_revenue
     assert float(_annual_revenue(gaap)[2025].value) == 24.246e6
 
 
@@ -2507,7 +2507,7 @@ def test_a_real_sales_tax_leaves_the_pair_whole_and_the_chain_decides():
         "RevenueFromContractWithCustomerIncludingAssessedTax": tagdata("USD", [
             dur(f"{y}-01-01", f"{y}-12-31", 107e6, accn=f"k{y}") for y in range(2020, 2026)]),
     }
-    from screener.normalize import _annual_revenue
+    from screener.engine.normalize import _annual_revenue
     assert float(_annual_revenue(gaap)[2025].value) == 100e6   # excluding the tax
 
 
@@ -2528,7 +2528,7 @@ def test_a_retail_year_is_labelled_the_way_its_own_filer_labels_it():
             inst(end, 2e9, form="10-K", accn="k25"),
             inst(prior, 1.8e9, form="10-K", accn="k24")]),
     }
-    from screener.normalize import fiscal_year_ends
+    from screener.engine.normalize import fiscal_year_ends
     ends = fiscal_year_ends(gaap)
     assert ends[2025] == end and ends[2024] == prior
     # ...and one date is claimed by one year only, never by two
@@ -2539,7 +2539,7 @@ def test_old_calendar_dates_do_not_shift_the_current_filing_calendar():
     """MAMA retains two old December periods alongside its January fiscal years.
     They cannot all fit in the company map, but their absence must not make the
     operating-income tag abandon the current filing's FY2024/FY2025 labels."""
-    from screener.normalize import _FiscalTaxonomy, _annual_series
+    from screener.engine.normalize import _FiscalTaxonomy, _annual_series
 
     current = [
         {**dur("2023-02-01", "2024-01-31", 8.890e6,
@@ -2571,7 +2571,7 @@ def test_tag_local_calendar_collision_does_not_shift_shared_statement_years():
     """Value Line carries two calendar-year NetIncomeLoss contexts beside its
     April fiscal years.  Those isolated dates must lose to the company-wide
     statement calendar instead of shifting every April result backward a year."""
-    from screener.normalize import _FiscalTaxonomy, _annual_series
+    from screener.engine.normalize import _FiscalTaxonomy, _annual_series
 
     correct = [
         {**dur("2018-05-01", "2019-04-30", 12.009e6,
@@ -2616,7 +2616,7 @@ def test_tag_local_calendar_collision_does_not_shift_shared_statement_years():
 def test_unmatched_element_date_cannot_reuse_a_company_wide_fiscal_year():
     """A predecessor/calendar context on one tag must not enter beside a different
     company-wide year end merely because that tag lacks the winning date."""
-    from screener.normalize import _FiscalTaxonomy, _annual_series
+    from screener.engine.normalize import _FiscalTaxonomy, _annual_series
 
     gaap = _FiscalTaxonomy({
         "GrossProfit": tagdata("USD", [
@@ -2632,7 +2632,7 @@ def test_unmatched_element_date_cannot_reuse_a_company_wide_fiscal_year():
 def test_nearby_unmatched_element_date_keeps_the_shared_fiscal_year():
     """A statement row may end a few days from the dominant 52/53-week date.
     It is the same fiscal year, not a reason to erase that row from history."""
-    from screener.normalize import _FiscalTaxonomy, _annual_series
+    from screener.engine.normalize import _FiscalTaxonomy, _annual_series
 
     gaap = _FiscalTaxonomy({
         "GrossProfit": tagdata("USD", [
@@ -2651,7 +2651,7 @@ def test_nearby_unmatched_element_date_keeps_the_shared_fiscal_year():
 def test_note_only_calendar_dates_cannot_hijack_the_statement_calendar():
     """Caleres' statements end in January/February while annual note contexts
     also end on December 31.  A note date cannot evict the audited statement."""
-    from screener.normalize import _with_fiscal_calendar
+    from screener.engine.normalize import _with_fiscal_calendar
 
     gaap = {
         "NetIncomeLoss": tagdata("USD", [
@@ -2679,7 +2679,7 @@ def test_note_only_calendar_dates_cannot_hijack_the_statement_calendar():
 def test_early_january_53_week_end_does_not_skip_a_fiscal_year():
     """A late-December year followed 371 days later by early January crosses two
     calendar numbers, but it is still one ordinary successive fiscal year."""
-    from screener.normalize import _with_fiscal_calendar
+    from screener.engine.normalize import _with_fiscal_calendar
 
     gaap = {
         "NetIncomeLoss": tagdata("USD", [
@@ -2702,7 +2702,7 @@ def test_each_historical_early_january_close_keeps_its_local_frame():
     """A later March calendar must not shift old Saturday-nearest-December
     periods forward. V.F. Corp has several independent Jan 1-3 year ends, and
     each SEC frame supplies the missing local anchor."""
-    from screener.normalize import _with_fiscal_calendar
+    from screener.engine.normalize import _with_fiscal_calendar
 
     entries = [
         {**dur("2007-12-30", "2009-01-03", 1.0,
@@ -2740,7 +2740,7 @@ def test_abnormal_gap_anchors_both_sides_of_a_fiscal_calendar_change():
     """A short transition period is not a comparable annual fact, but it leaves
     the surrounding full years more than 400 days apart. Their own filing labels
     keep the pre-change and post-change calendars from shifting each other."""
-    from screener.normalize import _with_fiscal_calendar
+    from screener.engine.normalize import _with_fiscal_calendar
 
     old = {
         **dur("2017-01-01", "2017-12-30", 1.0,
@@ -2775,7 +2775,7 @@ def test_post_transition_regime_uses_its_latest_filing_convention():
     Company Facts labels the first three post-transition annual accessions one
     year behind. A later correct filing must settle the whole January regime
     without shifting the old July regime or inventing a full FY2018."""
-    from screener.normalize import _annual_net_income, _with_fiscal_calendar
+    from screener.engine.normalize import _annual_net_income, _with_fiscal_calendar
 
     transition = {
         **dur("2017-07-30", "2018-01-27", 68.835e6,
@@ -2818,7 +2818,7 @@ def test_verified_filing_end_rejects_a_contradictory_sibling_context():
     """RBC Bearings' FY2022 10-K/A contains stray April-30 revenue and gross-
     profit contexts, while the audited statements and period of report end April
     2. The verified filing date must not erase net income, EPS and cash flow."""
-    from screener.normalize import _annual_net_income, _with_fiscal_calendar
+    from screener.engine.normalize import _annual_net_income, _with_fiscal_calendar
 
     def annual(tag_value, end="2022-04-02"):
         return {
@@ -2853,7 +2853,7 @@ def test_pre_ipo_comparative_before_short_transition_uses_right_anchor():
     """ServiceNow's June-2011 year has no annual accession of its own; the next
     10-K anchors December-2012 after a six-month transition. The last full year
     before that transition is FY2011, not FY2010."""
-    from screener.normalize import _with_fiscal_calendar
+    from screener.engine.normalize import _with_fiscal_calendar
 
     prior = dur("2010-07-01", "2011-06-30", 1.0,
                 accn="comparative", filed="2013-03-01")
@@ -2879,7 +2879,7 @@ def test_variable_january_retail_calendar_uses_the_filers_preceding_year():
     """Build-A-Bear's SEC metadata says FY2026 for the 10-K ending 2026-01-31,
     while the audited report calls it fiscal 2025.  A Saturday-nearest-January
     calendar crosses Jan/Feb without skipping or duplicating an issuer year."""
-    from screener.normalize import _with_fiscal_calendar
+    from screener.engine.normalize import _with_fiscal_calendar
 
     gaap = {
         "NetIncomeLoss": tagdata("USD", [
@@ -2904,7 +2904,7 @@ def test_variable_january_retail_calendar_uses_the_filers_preceding_year():
 def test_latest_filing_wins_a_distant_same_year_period_collision():
     """RUSHA has a stale 2022-12-12 ProfitLoss context beside the later-filed
     audited 2022-12-31 statements. Traversal order must not preserve the typo."""
-    from screener.normalize import _annual_net_income, _with_fiscal_calendar
+    from screener.engine.normalize import _annual_net_income, _with_fiscal_calendar
 
     gaap = {
         "ProfitLoss": tagdata("USD", [
@@ -2950,7 +2950,7 @@ def test_latest_filing_wins_a_distant_same_year_period_collision():
 def test_primary_statement_breadth_wins_a_same_filing_period_collision():
     """CODI and Timken contain one note-like concept on a wrong annual end in
     the same accession as many rows on the audited statement end."""
-    from screener.normalize import _with_fiscal_calendar
+    from screener.engine.normalize import _with_fiscal_calendar
 
     gaap = {
         "Revenues": tagdata("USD", [
@@ -2982,7 +2982,7 @@ def test_primary_statement_breadth_wins_a_same_filing_period_collision():
 def test_the_balance_sheet_follows_the_earnings_labelling():
     """The whole table has to agree on which year a date is, or a column pairs a
     balance sheet with the wrong year's profit."""
-    from screener.normalize import _annual_balances
+    from screener.engine.normalize import _annual_balances
     gaap = {"Assets": tagdata("USD", [inst("2026-02-01", 5e9, form="10-K", accn="k25")])}
     naive = _annual_balances(gaap, ("Assets",))
     assert 2026 in naive                                    # by the month it ends in

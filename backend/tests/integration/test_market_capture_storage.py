@@ -17,9 +17,9 @@ from sqlalchemy import create_engine, func, select, text
 from sqlalchemy.engine import make_url
 
 from screener.storage.artifacts import SqlArtifactRepository
-from screener.market_captures import MarketReplay, retain_recipe, retain_response
+from screener.ingest.market_captures import MarketReplay, retain_recipe, retain_response
 from screener.storage.object_store import ImmutableObjectStore, create_s3_client
-from screener.postgres import evidence_artifact
+from screener.db.postgres import evidence_artifact
 from screener.sources.prices import YahooPriceProvider
 from screener.storage.storage_config import StorageSettings
 
@@ -47,7 +47,7 @@ def test_genuine_capture_sql_artifacts_restart_and_offline_replay(monkeypatch, s
     objects = ImmutableObjectStore(create_s3_client(settings), settings.s3_bucket)
     try:
         monkeypatch.setenv("SCREENER_DATABASE_URL", url.render_as_string(hide_password=False))
-        command.upgrade(Config(str(root / "api/alembic.ini")), "head")
+        command.upgrade(Config(str(root / "backend/alembic.ini")), "head")
         repository = SqlArtifactRepository(engine)
         prior = (json.loads((root / "local/market-replay-2026-10-04.json").read_bytes())
                  if stamp == "20261004T081958687901Z" else None)

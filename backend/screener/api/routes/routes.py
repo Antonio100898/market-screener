@@ -17,11 +17,11 @@ from pydantic import BaseModel
 from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
 
-from ... import assumed_view, jobs, portfolio, store, sync
+from ...engine import assumed_view, jobs, portfolio, store, sync
 from .. import auth
-from ...captured_metadata import latest_quarterly_from_submissions
-from ...postgres import company_snapshot, create_postgres_engine, release_company
-from ...shared_companies import (
+from ...ingest.captured_metadata import latest_quarterly_from_submissions
+from ...db.postgres import company_snapshot, create_postgres_engine, release_company
+from ...ingest.shared_companies import (
     AmbiguousCurrentTicker,
     SelectedCompany,
     SharedCompanyRepository,
@@ -186,15 +186,15 @@ def _dashboard_payload_cached(path: str, modified_ns: int) -> dict:
 def _dashboard_payload() -> dict:
     path = STATIC / "dashboard.json"
     if not path.exists():
-        raise HTTPException(404, "dashboard.json not built — run: python -m screener.sync export")
+        raise HTTPException(404, "dashboard.json not built — run: python -m screener.engine.sync export")
     return _dashboard_payload_cached(str(path), path.stat().st_mtime_ns)
 
 
 def _portfolio_rows(ciks) -> tuple[dict, dict[str, dict]]:
     """The active release's rows for these companies, live prices included (P-22), so the
     portfolio and the research table show one price; and the release they come from."""
-    from ...company_query_schema import company_projection_live as view
-    from ...postgres import active_data_release, data_release
+    from ...db.company_query_schema import company_projection_live as view
+    from ...db.postgres import active_data_release, data_release
     wanted = sorted({str(cik) for cik in ciks if cik})
     try:
         with _shared_company_repository().engine.connect() as connection:
@@ -710,7 +710,7 @@ def dashboard():
     """The whole universe in one payload — the UI fetches it once and filters locally."""
     path = STATIC / "dashboard.json"
     if not path.exists():
-        raise HTTPException(404, "dashboard.json not built — run: python -m screener.sync export")
+        raise HTTPException(404, "dashboard.json not built — run: python -m screener.engine.sync export")
     return FileResponse(path, media_type="application/json")
 
 

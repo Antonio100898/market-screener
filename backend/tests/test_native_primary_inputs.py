@@ -8,10 +8,10 @@ from decimal import Decimal, localcontext
 
 import pytest
 
-from screener import evidence, store, sync
-from screener.figure_history import (ActionEvidence, DateWitness, DocumentEvidence,
+from screener.engine import evidence, store, sync
+from screener.ingest.figure_history import (ActionEvidence, DateWitness, DocumentEvidence,
                                      DocumentSpan, ShareBasis, SourceOccurrenceRef)
-from screener.models import (AdmittedPrimaryInput, CapturedSource, Fact, NativeContext, NativeDimension,
+from screener.engine.models import (AdmittedPrimaryInput, CapturedSource, Fact, NativeContext, NativeDimension,
                              NativeInlineOrdinalLocation, NativeNumericRequest, NativeSource,
                              NativeXmlOrdinalLocation, PrimaryInputMapping, Provenance,
                              UnavailablePrimaryInput)
@@ -599,7 +599,7 @@ def test_absent_bundle_preserves_old_positional_repr_and_explicit_serializers():
     assert repr(bundle) == ("EvidenceBundle(cik='0001066923', ticker='FTFT', facts={}, dimensioned=None, "
                            "receipt=None, supplement_state=None, captured_sources=(), original_company_facts=None)")
     assert bundle == pickle.loads(pickle.dumps(bundle)) == copy.deepcopy(bundle)
-    from screener.figure_history import SourceOccurrenceRef
+    from screener.ingest.figure_history import SourceOccurrenceRef
     body, request = fixture()
     with pytest.raises(ValueError):
         SourceOccurrenceRef(artifact_sha256=request.source.artifact_sha256, extraction_revision="native-private",

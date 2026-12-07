@@ -1,5 +1,5 @@
 def test_a_renamed_investment_line_continues_only_on_the_filings_own_proof():
-    from screener.normalize import _with_renamed_balance_lines
+    from screener.engine.normalize import _with_renamed_balance_lines
     accn = "0000000001-26-000001"
     gaap = {
         "MarketableSecuritiesCurrent": {"units": {"USD": [

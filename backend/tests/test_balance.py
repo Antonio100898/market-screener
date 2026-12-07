@@ -3,9 +3,9 @@ from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 
-from screener.balance import (oldest_end, settled_debt, tangible_book_inputs,
+from screener.engine.balance import (oldest_end, settled_debt, tangible_book_inputs,
                               tangible_book_refusal)
-from screener.models import Fact, FinancialSnapshot, Provenance
+from screener.engine.models import Fact, FinancialSnapshot, Provenance
 
 
 def F(concept, value, end=date(2026, 3, 31)):
@@ -60,7 +60,7 @@ def test_assumed_zero_debt_settles_at_zero():
 def test_a_rollup_smaller_than_its_parts_does_not_win():
     """PANL: a $38.5M current-line rollup beside $276.8M of tagged parts. The
     engine never offers such a fragment as the total; the parts settle it."""
-    from screener.normalize import build_snapshot
+    from screener.engine.normalize import build_snapshot
     from helpers import GAAP, facts_doc, inst, tagdata
     gaap = dict(GAAP)
     for tag, value in (

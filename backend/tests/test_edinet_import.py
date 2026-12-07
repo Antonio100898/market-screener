@@ -1,6 +1,6 @@
 from datetime import date
 
-from screener import store, sync
+from screener.engine import store, sync
 from screener.sources import edinet_mapper
 from screener.sources.edinet import EdinetError
 

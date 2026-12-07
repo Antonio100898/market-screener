@@ -40,14 +40,14 @@ from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 
-from .. import balance, evidence
+from ..engine import balance, evidence
 from ..storage import source_files
-from ..normalize import _is_annual_form, _is_financial_form
+from ..engine.normalize import _is_annual_form, _is_financial_form
 from ..sources import dera, edinet_mapper, filing_shares, inline_xbrl, statements
 from ..sources.edgar import EdgarClient
-from ..payload import PayloadRows
-from ..sync import DASHBOARD_JSON, _fx_rate, _valuation_fx_record, bridge_point_source
-from ..workers import ordered_map, worker_count
+from ..engine.payload import PayloadRows
+from ..engine.sync import DASHBOARD_JSON, _fx_rate, _valuation_fx_record, bridge_point_source
+from ..engine.workers import ordered_map, worker_count
 
 # A displayed figure and the sources entry that must vouch for it. Only figures
 # that come straight from one tagged fact appear here; anything summed or chosen

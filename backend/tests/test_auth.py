@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 
 from screener.api import app as api
 from screener.api.routes import routes
-from screener import evidence
+from screener.engine import evidence
 from screener.api.research_api import workspace_repository
 
 

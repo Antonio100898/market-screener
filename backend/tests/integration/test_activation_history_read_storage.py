@@ -13,12 +13,12 @@ from sqlalchemy import event, text
 
 from screener.api import app as api
 from screener.api import company_query_api
-from screener.company_queries import CompanyQueryRepository, HistoryQuery, InvalidQuery, RestartQuery, HistoryNotFound, QueryUnavailable
+from screener.publish.company_queries import CompanyQueryRepository, HistoryQuery, InvalidQuery, RestartQuery, HistoryNotFound, QueryUnavailable
 from test_publication_storage import storage, pytestmark
 from test_publication_exact_binding_storage import setup, register, publish, record
 from test_activation_history_storage import change
 from test_publication_storage import NOW
-from screener.figure_history import FigureHistoryRepository, CalculationDependency
+from screener.ingest.figure_history import FigureHistoryRepository, CalculationDependency
 from tests.test_figure_history import validate_changed
 from test_figure_history_contract2_storage import prepared_bundle, objects
 
@@ -113,7 +113,7 @@ def test_fresh_process_handles_replay_and_constant_statement_batch(storage):
 import json,sys
 from sqlalchemy import create_engine
 from screener.storage.storage_config import StorageSettings
-from screener.company_queries import CompanyQueryRepository
+from screener.publish.company_queries import CompanyQueryRepository
 r=CompanyQueryRepository(create_engine(StorageSettings.from_env().database_url),cursor_secret=bytes.fromhex(sys.argv[1]))
 print(json.dumps(r.figure_support(security_id=int(sys.argv[2]),handle=sys.argv[3]),default=str))
 ''',SECRET.hex(),str(parts[2].security_id),handle],capture_output=True,text=True,check=True,timeout=15)
@@ -182,7 +182,7 @@ def test_source_snapshot_ignores_uncommitted_and_mid_read_checks(storage,monkeyp
 
 @pytest.mark.parametrize('commit',[False,True])
 def test_actual_source_owner_transaction_wait_keeps_uncommitted_journal_hidden(storage,monkeypatch,commit):
-    from screener.source_observations import SourceObservationRepository
+    from screener.ingest.source_observations import SourceObservationRepository
     parts=setup(storage); publish(parts,register(parts)); record(storage,'visible',1)
     repository=reader(parts); args=dict(security_id=parts[2].security_id,source_item_id=parts[3].sources[0].source_item_id,limit=1)
     first=repository.figure_source_events(**args)
@@ -248,7 +248,7 @@ def test_legacy_member_and_staged_catalog_are_explicit_gaps(storage):
 
 @pytest.mark.parametrize('kind',['UNKNOWN','DURATION'])
 def test_actual_period_selector_does_not_match_same_amount_other_period(storage,kind):
-    from screener.figure_history import Period
+    from screener.ingest.figure_history import Period
     from tests.test_activation_history import reported,partial_period
     parts=setup(storage); first=publish(parts,register(parts))
     period=Period(kind='UNKNOWN',origin='UNKNOWN') if kind=='UNKNOWN' else Period(kind='DURATION',start=date(2025,1,1),end=date(2025,12,31),origin='REPORTED')
@@ -291,7 +291,7 @@ def test_no_association_is_inferred_from_retained_catalog_and_amount(storage):
 def test_documents_actions_and_intermediate_keep_endpoint_root_and_unproved_basis(storage):
     engine,lease,company,graph,owner,prepared=prepared_bundle(storage,graph='basis')
     identifier=owner.store(lease,request_key='basis',bundle=graph,prepared_documents=prepared)
-    from screener.publication import PublicationRepository
+    from screener.publish.publication import PublicationRepository
     parts=(engine,lease,company,graph,identifier,PublicationRepository(engine,clock=lambda:NOW))
     release=publish(parts,register(parts)); page=timeline(parts); repository=reader(parts)
     assert page['coverage']['assessment']=='PARTIAL' and page['coverage']['reason']=='validator-unavailable'
@@ -313,7 +313,7 @@ def test_documents_actions_and_intermediate_keep_endpoint_root_and_unproved_basi
 def test_assumed_view_exposes_declared_assumption_without_strict_override(storage):
     engine,lease,company,graph,owner,prepared=prepared_bundle(storage,graph='assumed')
     identifier=owner.store(lease,request_key='assumed',bundle=graph,prepared_documents=prepared)
-    from screener.publication import PublicationRepository
+    from screener.publish.publication import PublicationRepository
     parts=(engine,lease,company,graph,identifier,PublicationRepository(engine,clock=lambda:NOW)); publish(parts,register(parts))
     page=reader(parts).figure_history(HistoryQuery(**SELECTOR,view='ASSUMED'),security_id=company.security_id)
     rows=reader(parts).figure_support(security_id=company.security_id,handle=page['endpoint']['supporting_records']['assumptions'])['rows']
@@ -394,7 +394,7 @@ def test_metadata_projection_paginates_actual_action_document_and_assumption_key
         date_witnesses=tuple(w.model_copy(update=dict(evidence_key=manifest_witness.key)) for w in actions[0].date_witnesses))) for i in range(1000))
     graph=validate_changed(graph,document_evidence=(*documents,manifest_witness),actions=(*actions,*unused),selections=(raw,output),observations=(graph.observations[0].model_copy(update=dict(share_basis=before)),))
     prepared=owner.prepare_documents(graph,objects()); identifier=owner.store(lease,request_key='metadata-long',bundle=graph,prepared_documents=prepared)
-    from screener.publication import PublicationRepository
+    from screener.publish.publication import PublicationRepository
     parts=(engine,lease,company,graph,identifier,PublicationRepository(engine,clock=lambda:NOW)); publish(parts,register(parts)); repository=reader(parts)
     handles=timeline(parts)['endpoint']['supporting_records']
     for kind in ('actions','documents'):

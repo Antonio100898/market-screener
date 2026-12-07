@@ -4,8 +4,8 @@ import pytest
 from fastapi.testclient import TestClient
 from screener.api import app as api
 from screener.api import company_query_api
-from screener.company_queries import CompanyQueryRepository, InvalidQuery, HistoryNotFound
-from screener.figure_history import FigureHistoryRepository
+from screener.publish.company_queries import CompanyQueryRepository, InvalidQuery, HistoryNotFound
+from screener.ingest.figure_history import FigureHistoryRepository
 SECRET=b"catalog-unit-persistent-secret-1234567890"
 
 @pytest.mark.parametrize("path,params",[("figures",{"limit":301}),("selected",{}),("selected",{"handle":"x","metric_path":"forbidden"}),("figures",{"unknown":"x"})])
@@ -39,7 +39,7 @@ def test_selector_constructs_actual_period_in_same_transaction(monkeypatch,view)
     monkeypatch.setattr(repo,"_read_snapshot",snapshot);monkeypatch.setattr(repo,"_history_timeout",lambda c:None)
     node=dict(view=view,metric_path="名"*40000)
     monkeypatch.setattr(repo,"_history_output_admission",lambda c,**kw: node)
-    monkeypatch.setattr("screener.company_queries.history_selection_record",lambda n:dict(period=dict(kind="DURATION",start="2024-10-01",end="2025-09-30")))
+    monkeypatch.setattr("screener.publish.company_queries.history_selection_record",lambda n:dict(period=dict(kind="DURATION",start="2024-10-01",end="2025-09-30")))
     def read(c,**kw):
         assert c is connection;seen.append("read");return kw
     monkeypatch.setattr(repo,"_figure_history_on_connection",read)

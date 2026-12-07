@@ -5,7 +5,7 @@ fixture that drifts in three of them.
 from datetime import date, timedelta
 from decimal import Decimal
 import pytest
-from screener.normalize import UnsupportedFilerError, _fy_label, build_snapshot
+from screener.engine.normalize import UnsupportedFilerError, _fy_label, build_snapshot
 def _reported(end: str, weeks: int = 6) -> str:
     """A filing date that comes AFTER the period it reports on.
 

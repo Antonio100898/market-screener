@@ -14,8 +14,8 @@ from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.engine import make_url
 
-from screener.postgres import create_postgres_engine, evidence_artifact
-from screener.shared_companies import SharedCompanyRepository, SnapshotArtifact
+from screener.db.postgres import create_postgres_engine, evidence_artifact
+from screener.ingest.shared_companies import SharedCompanyRepository, SnapshotArtifact
 from screener.storage.storage_config import StorageSettings
 
 

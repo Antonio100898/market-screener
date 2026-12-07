@@ -7,13 +7,13 @@ import pytest
 from sqlalchemy import event, func, select
 
 from screener.storage.artifacts import store_evidence
-from screener.display_publication import (CAPTURE_FIELDS, DisplayCompanyInput, DisplayReleasePreparer,
+from screener.publish.display_publication import (CAPTURE_FIELDS, DisplayCompanyInput, DisplayReleasePreparer,
     canonical_bytes, capture_fields)
-from screener.postgres import publication_candidate, data_release, source_observation
-from screener.primary_input_plan import MAXIMUM_BYTES, encode_primary_plan
-from screener.shared_companies import SnapshotArtifact
-from screener.publication import PublicationRepository
-from screener.source_observations import SourceItemIdentity
+from screener.db.postgres import publication_candidate, data_release, source_observation
+from screener.ingest.primary_input_plan import MAXIMUM_BYTES, encode_primary_plan
+from screener.ingest.shared_companies import SnapshotArtifact
+from screener.publish.publication import PublicationRepository
+from screener.ingest.source_observations import SourceItemIdentity
 from test_primary_input_transport_storage import planned_flow, storage, database_url, pytestmark
 from test_sec_ingestion_storage import NOW, LEASE, _context
 
@@ -205,7 +205,7 @@ def test_arbitrary_registered_plan_and_pair_role_cannot_replace_transport_admiss
 
 
 def test_legacy_bootstrap_cannot_admit_a_plan_without_its_bound_pair(storage):
-    from screener.postgres import current_company_snapshot
+    from screener.db.postgres import current_company_snapshot
     case=staged(storage)
     with case.flow.engine.begin() as connection:
         connection.execute(current_company_snapshot.insert().values(security_id=case.checkpoint['security_id'],snapshot_id=case.checkpoint['snapshot_id']))

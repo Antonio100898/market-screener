@@ -1,6 +1,6 @@
 """Known supplied graphs cannot hide incomplete nodes or contradictory actions."""
 import pytest
-from screener.figure_history import CalculationDependency, Period, Unit
+from screener.ingest.figure_history import CalculationDependency, Period, Unit
 from tests.test_figure_history import validate_changed
 from tests.test_figure_history_contract2 import document_bundle, basis_graph
 

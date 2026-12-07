@@ -12,17 +12,17 @@ from alembic.config import Config
 from sqlalchemy import create_engine, func, select, text
 from sqlalchemy.engine import make_url
 
-from screener import store
+from screener.engine import store
 from screener.storage.artifacts import SqlArtifactRepository
-from screener.company_import import (
+from screener.ingest.company_import import (
     CompanyImporter,
     _canonical_json,
     _read_only_sqlite,
     main,
 )
-from screener.evidence import EvidenceLoader
+from screener.engine.evidence import EvidenceLoader
 from screener.storage.object_store import ImmutableObjectStore, create_s3_client
-from screener.postgres import (
+from screener.db.postgres import (
     company_snapshot,
     company_snapshot_artifact,
     create_postgres_engine,
@@ -31,7 +31,7 @@ from screener.postgres import (
     issuer,
     priced_security,
 )
-from screener.shared_companies import SharedCompanyRepository
+from screener.ingest.shared_companies import SharedCompanyRepository
 from tests.helpers import ixbrl_cover
 from screener.sources import cover, dera, filing_shares, inline_xbrl
 from screener.storage.storage_config import StorageSettings

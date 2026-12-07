@@ -1,7 +1,7 @@
 """Portable authentic SEC heading/row excerpts; full retained day is a separate control."""
 from datetime import date
 import pytest
-from screener.sec_ingestion import parse_all_form_index, parse_form_index
+from screener.ingest.sec_ingestion import parse_all_form_index, parse_form_index
 from test_sec_ingestion import HEADER, _index
 
 # Exact retained9830 physical lines8/9/10/11/132; the excerpt has its own positions.

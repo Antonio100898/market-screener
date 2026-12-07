@@ -4,8 +4,8 @@ import sqlite3
 
 import pytest
 
-from screener import assumed_view
-from screener.display_publication import digest
+from screener.engine import assumed_view
+from screener.publish.display_publication import digest
 
 BASE = dict(ticker="ABT", cik="0000001800", price=10, fx={"base": "USD", "counter": "JPY", "rate": 150},
             annual_ratios={"2025": {"pe": 5}})
@@ -67,7 +67,7 @@ def test_current_rate_is_the_captured_one_while_the_stored_series_prices_history
 
 def test_assumed_view_ships_the_engine_201_fields(monkeypatch):
     from types import SimpleNamespace
-    from screener import sync
+    from screener.engine import sync
     ttm = dict(ttm_net_income=12.0, ttm_operating_cash_flow=20.0, ttm_free_cash_flow=15.0, ttm_fcf_margin=0.15,
                ttm_cash_flow_basis="ttm", dividend_sources={"per_share_withheld": {"2024": "withheld"}},
                sources={"ttm_net_income": {"tag": "us-gaap:NetIncomeLoss"}})

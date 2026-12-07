@@ -3,8 +3,8 @@ from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 
-from screener import normalize, sync
-from screener.models import Fact, Provenance
+from screener.engine import normalize, sync
+from screener.engine.models import Fact, Provenance
 from tests.helpers import OE_GAAP, build, inst, tagdata
 
 

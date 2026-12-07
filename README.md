@@ -49,7 +49,7 @@ From the dashboard toolbar or the command line — same jobs either way:
 | `make derive` | recompute dashboard-eligible snapshots after an engine change — no refetching |
 | `make derive-all` | recompute every cached snapshot, including deferred filers |
 
-For Japanese annual filings, run `cd backend && .venv/bin/python -m screener.sync edinet-import --from YYYY-MM-DD --to YYYY-MM-DD`.
+For Japanese annual filings, run `cd backend && .venv/bin/python -m screener.engine.sync edinet-import --from YYYY-MM-DD --to YYYY-MM-DD`.
 The command asks for the EDINET API key without echoing or saving it. Add
 `--edinet-code 6752` to limit the import to one Tokyo-listed company. Run
 `make export` afterward to update Research.

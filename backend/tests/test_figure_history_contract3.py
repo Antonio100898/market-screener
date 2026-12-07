@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 import pytest
 from pydantic import ValidationError
 
-from screener import figure_history as owner
+from screener.ingest import figure_history as owner
 from tests.test_figure_history import example_bundle, validate_changed
 from tests.test_figure_history_contract2 import document_bundle, basis_graph, assumed_graph
 
@@ -53,7 +53,16 @@ def old_owner():
     spec = importlib.util.spec_from_file_location("screener._native_contract3_before", path)
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
+    # The frozen copy imports its siblings from their old flat locations.
+    from screener.db import postgres
+    from screener.scheduler import durable_jobs
+    aliases = {"screener.durable_jobs": durable_jobs, "screener.postgres": postgres}
+    sys.modules.update(aliases)
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        for name in aliases:
+            sys.modules.pop(name, None)
     return module
 
 
@@ -388,7 +397,7 @@ def test_history_publication_header_and_replay_contract_refuse3_before_source_re
 
 
 def test_final_membership_contract_gate_precedes_all_activation_writes():
-    from screener.publication import PublicationRepository
+    from screener.publish.publication import PublicationRepository
     class Connection:
         def scalar(self, statement): return 3
         def execute(self, statement): raise AssertionError("contract3 reached activation write")

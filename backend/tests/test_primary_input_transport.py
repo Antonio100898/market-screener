@@ -6,10 +6,10 @@ from types import SimpleNamespace
 import pytest
 
 from screener.storage.artifacts import read_registered_artifact, store_evidence
-from screener.models import CapturedSource, UnavailablePrimaryInput
-from screener.primary_input_plan import PlanDependency, encode_primary_plan
-from screener.primary_input_transport import PrimaryInputTransport, PLAN_ROLE, DEPENDENCY_ROLE
-from screener.source_validity import SourceDeliveryRecord
+from screener.engine.models import CapturedSource, UnavailablePrimaryInput
+from screener.ingest.primary_input_plan import PlanDependency, encode_primary_plan
+from screener.ingest.primary_input_transport import PrimaryInputTransport, PLAN_ROLE, DEPENDENCY_ROLE
+from screener.ingest.source_validity import SourceDeliveryRecord
 from test_market_captures import Repository
 from test_object_store import MemoryS3
 from screener.storage.object_store import ImmutableObjectStore, ObjectVerificationError

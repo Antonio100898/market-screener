@@ -9,10 +9,10 @@ import pytest
 from tests.helpers import ixbrl_cover
 
 from screener.storage.artifacts import EvidenceArtifact
-from screener.durable_jobs import DurableJobRecord, LeaseLost, LeaseToken
-from screener.job_runtime import JobContext
+from screener.scheduler.durable_jobs import DurableJobRecord, LeaseLost, LeaseToken
+from screener.scheduler.job_runtime import JobContext
 from screener.storage.object_store import VerifiedObject
-from screener.sec_ingestion import (
+from screener.ingest.sec_ingestion import (
     SecCandidateStageHandler,
     SecDiscoveryStopped,
     SecQuarterlyReconciliationHandler,
@@ -21,7 +21,7 @@ from screener.sec_ingestion import (
     SecResourcePending,
     parse_form_index,
 )
-from screener.source_observations import SourceItemIdentityConflict
+from screener.ingest.source_observations import SourceItemIdentityConflict
 from screener.sources.edgar import (
     EdgarClient,
     EdgarError,
@@ -2007,9 +2007,9 @@ def test_candidate_stage_routes_direct_20f_through_inline_bytes(monkeypatch):
         captured.append((manifest, payloads))
         return {"cik": ROOT_CIK, "facts": {}, "_inline_xbrl": {}}
 
-    monkeypatch.setattr("screener.sec_ingestion._parse_inline_manifest", parse)
+    monkeypatch.setattr("screener.ingest.sec_ingestion._parse_inline_manifest", parse)
     monkeypatch.setattr(
-        "screener.sec_ingestion.normalize._current_supported_foreign_annual",
+        "screener.ingest.sec_ingestion.normalize._current_supported_foreign_annual",
         lambda _facts: (("2026-09-28", ROOT_ACCESSION), "ifrs-full"),
     )
     handler, context, _repository, _observations, companies = _candidate_handler(
@@ -2121,9 +2121,9 @@ def test_candidate_stage_routes_40f_to_incorporated_6k(monkeypatch):
         captured.append((manifest, payloads))
         return {"cik": ROOT_CIK, "facts": {}, "_inline_xbrl": {}}
 
-    monkeypatch.setattr("screener.sec_ingestion._parse_inline_manifest", parse)
+    monkeypatch.setattr("screener.ingest.sec_ingestion._parse_inline_manifest", parse)
     monkeypatch.setattr(
-        "screener.sec_ingestion.normalize._current_supported_foreign_annual",
+        "screener.ingest.sec_ingestion.normalize._current_supported_foreign_annual",
         lambda _facts: (("2026-09-28", ROOT_ACCESSION), "us-gaap"),
     )
     handler, context, _repository, observations, companies = _candidate_handler(

@@ -4,7 +4,7 @@ from decimal import Decimal
 from types import SimpleNamespace
 
 from screener.checks import coverage
-from screener.models import Fact, Provenance
+from screener.engine.models import Fact, Provenance
 
 
 def test_fiscal_calendar_regression_companies_stay_in_coverage_sample():

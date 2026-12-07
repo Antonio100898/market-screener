@@ -13,11 +13,11 @@ from starlette.routing import Match
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.exc import SQLAlchemyError
 
-from ..company_projection import PROJECTION_REVISION
-from ..company_queries import (CompanyQuery, CompanyQueryRepository, InvalidQuery, QueryUnavailable,
+from ..publish.company_projection import PROJECTION_REVISION
+from ..publish.company_queries import (CompanyQuery, CompanyQueryRepository, InvalidQuery, QueryUnavailable,
     RestartQuery, SORT_COLUMNS, HistoryQuery, HistoryNotFound)
-from ..figure_history import FigureHistoryConflict
-from ..postgres import create_postgres_engine
+from ..ingest.figure_history import FigureHistoryConflict
+from ..db.postgres import create_postgres_engine
 
 
 router = APIRouter(prefix="/api/v1")

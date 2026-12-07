@@ -4,8 +4,8 @@ import math
 import pytest
 from sqlalchemy import create_engine
 
-from screener.company_projection import project_companies
-from screener.display_publication import DisplayReleasePreparer, canonical_bytes, typed_projection
+from screener.publish.company_projection import project_companies
+from screener.publish.display_publication import DisplayReleasePreparer, canonical_bytes, typed_projection
 
 
 def projected_row():
@@ -44,7 +44,7 @@ def test_capture_mode_and_financial_gate_limits_are_explicit(mode, limitations):
 
 
 def test_projection_bytes_equal_the_canonical_row_with_its_assumed_payload():
-    from screener.display_publication import canonical_bytes, projection_bytes
+    from screener.publish.display_publication import canonical_bytes, projection_bytes
     row = typed_projection(projected_row(), ordinal=0, security_id=1, input_bundle_sha256="a" * 64)
     assumed = {"ticker": "ABT", "name": "Åbt 株式会社", "assumed_zero": {"fields": ["goodwill"], "ratios": {}}}
     assert projection_bytes(row, None) == canonical_bytes(row)
@@ -53,7 +53,7 @@ def test_projection_bytes_equal_the_canonical_row_with_its_assumed_payload():
 
 
 def test_row_stream_reads_prepared_rows_one_at_a_time_or_a_whole_array():
-    from screener.display_publication import PreparedDisplayRelease, RowStream, canonical_bytes, joined_rows
+    from screener.publish.display_publication import PreparedDisplayRelease, RowStream, canonical_bytes, joined_rows
     rows = [{"ticker": "A", "note": "a},{b"}, {"ticker": "B", "name": "株式会社"}]
     prepared = PreparedDisplayRelease(1, "a" * 64, b"{}", tuple(canonical_bytes(row) for row in rows))
     assert joined_rows(prepared) == canonical_bytes(rows)

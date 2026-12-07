@@ -7,10 +7,10 @@ from time import monotonic, sleep
 import pytest
 from sqlalchemy import select, text, update
 
-from screener import source_observations as owner
-from screener.durable_jobs import DurableJobRepository, LeaseLost, _SOURCE_RECEIPT_PREFIX
-from screener.postgres import durable_job_item, source_item
-from screener.source_observations import SourceItemIdentity, SourceObservationRepository, SourceObservationIdentityConflict
+from screener.ingest import source_observations as owner
+from screener.scheduler.durable_jobs import DurableJobRepository, LeaseLost, _SOURCE_RECEIPT_PREFIX
+from screener.db.postgres import durable_job_item, source_item
+from screener.ingest.source_observations import SourceItemIdentity, SourceObservationRepository, SourceObservationIdentityConflict
 from test_publication_storage import storage, NOW, LEASE, _claim, pytestmark
 from test_source_delivery_storage import current, state
 

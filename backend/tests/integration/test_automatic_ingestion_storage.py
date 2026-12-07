@@ -14,11 +14,11 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select, text
 
-from screener import automatic_ingestion as owner
+from screener.ingest import automatic_ingestion as owner
 from screener.api import app as api
-from screener.durable_jobs import DurableJobRepository
-from screener.figure_history import FigureHistoryRepository
-from screener.postgres import (active_data_release, company_snapshot, current_company_snapshot,
+from screener.scheduler.durable_jobs import DurableJobRepository
+from screener.ingest.figure_history import FigureHistoryRepository
+from screener.db.postgres import (active_data_release, company_snapshot, current_company_snapshot,
                               data_release, durable_job, exact_figure_bundle, source_observation)
 from screener.sources.edgar import EdgarTransportResult, NoXbrlDataError
 from screener.storage.storage_config import AutomaticIngestionSettings
@@ -263,8 +263,8 @@ def test_unavailable_root_defers_without_snapshot_or_zero(storage,tmp_path):
 
 def test_pre_retained_synthetic_recipe1_uses_composed_handler_with_no_live_http(storage,tmp_path,monkeypatch,preparation):
     from screener.storage.artifacts import store_evidence
-    from screener.company_import import _canonical_json
-    from screener.shared_companies import SnapshotArtifact
+    from screener.ingest.company_import import _canonical_json
+    from screener.ingest.shared_companies import SnapshotArtifact
     from test_captured_assembly_storage import _owners
     engine=storage[0];seed,_,recipe,company=preparation
     service=_owners(engine);objects=service.objects;artifacts=service.artifacts;companies=service.companies
@@ -301,7 +301,7 @@ def test_pre_retained_synthetic_recipe1_uses_composed_handler_with_no_live_http(
 
 
 def test_exact_versioned_occurrence_identity_and_integer_sql_neighbors(storage,tmp_path):
-    from screener.durable_jobs import JobIdentityConflict
+    from screener.scheduler.durable_jobs import JobIdentityConflict
     engine=storage[0];jobs=DurableJobRepository(engine)
     current,old=plan(tmp_path,kind='sec-recent-discovery',key='identity')
     old=owner.read_plan(current.plan_path)[0]
@@ -333,14 +333,14 @@ def test_finite_discoveries_record_index_A_B_A_and_preserve_completed_child_dedu
                     latest=max((r for r in rows if r['kind']=='sec-resource-fetch-v2'),key=lambda r:r['job_id'])
                     observed.append(latest['checkpoint'])
             finally:owner.stop_automatic_ingestion(assembly)
-        from screener.postgres import source_item,source_check_occurrence
+        from screener.db.postgres import source_item,source_check_occurrence
         with engine.connect() as connection:
             checks=connection.execute(select(source_check_occurrence).join(source_item)
                 .where(source_item.c.item_kind=='filing',source_item.c.source_key==RESOURCE_ACCESSION)
                 .order_by(source_check_occurrence.c.occurrence_id)).mappings().all()
         assert len(checks)==3
         assert checks[0]['source_observation_id']==checks[2]['source_observation_id']!=checks[1]['source_observation_id']
-        from screener.source_observations import SourceObservationRepository
+        from screener.ingest.source_observations import SourceObservationRepository
         source=SourceObservationRepository(engine)
         deliveries=[]
         for checkpoint in observed:

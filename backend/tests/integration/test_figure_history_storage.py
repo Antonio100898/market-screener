@@ -16,12 +16,12 @@ from sqlalchemy import create_engine, event, func, select, text, update
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
 
-from screener.durable_jobs import DurableJobRepository, LeaseLost
-from screener.figure_history import FigureHistoryConflict, FigureHistoryRepository, ExactFigureBundle, XmlLocation
-from screener.postgres import (company_snapshot, durable_job, exact_figure_bundle, figure_observation,
+from screener.scheduler.durable_jobs import DurableJobRepository, LeaseLost
+from screener.ingest.figure_history import FigureHistoryConflict, FigureHistoryRepository, ExactFigureBundle, XmlLocation
+from screener.db.postgres import (company_snapshot, durable_job, exact_figure_bundle, figure_observation,
     figure_selection, figure_dependency, figure_bundle_coverage, figure_bundle_source, publication_candidate,
     source_item_current, source_check_occurrence, source_item, release_company)
-from screener.source_observations import SourceObservationRepository, SourceItemIdentity
+from screener.ingest.source_observations import SourceObservationRepository, SourceItemIdentity
 from screener.storage.storage_config import StorageSettings
 from tests.test_figure_history import example_bundle, derived_graph
 from test_publication_storage import NOW, _claim, _company, _source, _setup, storage
@@ -57,7 +57,7 @@ def test_exact_values_replay_restart_and_immutable_storage(storage, value):
 import sys
 from sqlalchemy import create_engine
 from screener.storage.storage_config import StorageSettings
-from screener.figure_history import FigureHistoryRepository
+from screener.ingest.figure_history import FigureHistoryRepository
 engine = create_engine(StorageSettings.from_env().database_url)
 try:
     print(FigureHistoryRepository(engine).load(int(sys.argv[1])).model_dump_json())
@@ -182,7 +182,7 @@ def test_real_lock_wait_expiry_rolls_back_all_exact_records(storage, lock_kind):
     claim = jobs.claim_next(owner="history", lease_duration=timedelta(seconds=1.7), allowed_kinds={"history"})
     assert claim is not None
     # Existing fixture writers use a fixed clock seam; supply the real claim time explicitly.
-    from screener.shared_companies import SharedCompanyRepository, SnapshotArtifact
+    from screener.ingest.shared_companies import SharedCompanyRepository, SnapshotArtifact
     company = SharedCompanyRepository(engine).store_candidate(claim.lease, issuer_source="SEC", issuer_identifier="1800",
         security_identifier="sec:0000001800:primary", ticker="ABT", source_accession="filing-1", security_title="Common Stock",
         security_basis="PRIMARY_COMMON_SHARE", engine_revision=187, canonical_payload={"value": 100},
@@ -207,7 +207,7 @@ def test_real_lock_wait_expiry_rolls_back_all_exact_records(storage, lock_kind):
     elif lock_kind == "snapshot":
         blocker.execute(select(company_snapshot).where(company_snapshot.c.snapshot_id == company.snapshot_id).with_for_update()).all()
     else:
-        from screener.figure_history import _digest
+        from screener.ingest.figure_history import _digest
         observed = bundle.observations[0]
         record = observed.model_dump(mode="json")
         record.pop("key")
@@ -276,7 +276,7 @@ def test_empty_and_populated_0011_upgrade_preserves_legacy_and_single_head(monke
             _, lease, _, bundle = bound_bundle((engine, artifact), value="-0.0000")
             repository = FigureHistoryRepository(engine, clock=lambda: NOW)
             # Build the literal previous-schema fixture without calling newer runtime SQL.
-            from screener.figure_history import _digest
+            from screener.ingest.figure_history import _digest
             observed = bundle.observations[0]
             record = observed.model_dump(mode="json")
             record.pop("key")
@@ -441,7 +441,7 @@ def test_unknown_entity_scheme_retained_without_inventing_full_issuer_mapping(st
 def test_native_edinet_context_preserves_filer_encoding_and_rejects_other_filer(storage):
     engine, artifact = storage
     lease = _claim(engine, "edinet-native")
-    from screener.shared_companies import SharedCompanyRepository, SnapshotArtifact
+    from screener.ingest.shared_companies import SharedCompanyRepository, SnapshotArtifact
     company = SharedCompanyRepository(engine, clock=lambda: NOW).store_candidate(lease, issuer_source="EDINET", issuer_identifier="E03475",
         security_identifier="edinet:E03475:primary", ticker="3028.T", source_accession="S100Z2YO", security_title="Common Stock",
         security_basis="PRIMARY_COMMON_SHARE", engine_revision=187, canonical_payload={"value": 100},

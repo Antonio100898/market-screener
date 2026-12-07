@@ -6,9 +6,9 @@ from time import monotonic, sleep
 import pytest
 from sqlalchemy import select, text
 
-from screener.durable_jobs import DurableJobRepository, LeaseLost
-from screener.postgres import source_item
-from screener.source_observations import SourceItemIdentity, SourceObservationRepository
+from screener.scheduler.durable_jobs import DurableJobRepository, LeaseLost
+from screener.db.postgres import source_item
+from screener.ingest.source_observations import SourceItemIdentity, SourceObservationRepository
 from test_publication_storage import storage, NOW, _claim, pytestmark
 from test_source_delivery_storage import state
 from test_source_observation_storage import _sec_filing_metadata

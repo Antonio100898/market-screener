@@ -16,14 +16,14 @@ from sqlalchemy.exc import IntegrityError
 
 from screener.api import app as api
 from screener.api import company_query_api
-from screener.company_projection import project_companies
-from screener.company_queries import CompanyQuery, CompanyQueryRepository, InvalidQuery, QueryUnavailable, RestartQuery
-from screener.company_query_schema import QUERY_COLLATION, release_company_projection as p
-from screener.durable_jobs import DurableJobRepository
-from screener.postgres import (active_data_release, data_release, evidence_artifact, release_company,
+from screener.publish.company_projection import project_companies
+from screener.publish.company_queries import CompanyQuery, CompanyQueryRepository, InvalidQuery, QueryUnavailable, RestartQuery
+from screener.db.company_query_schema import QUERY_COLLATION, release_company_projection as p
+from screener.scheduler.durable_jobs import DurableJobRepository
+from screener.db.postgres import (active_data_release, data_release, evidence_artifact, release_company,
                               release_company_lineage, release_company_source)
-from screener.source_observations import SourceItemIdentity, SourceObservationRepository
-from screener.shared_companies import SharedCompanyRepository
+from screener.ingest.source_observations import SourceItemIdentity, SourceObservationRepository
+from screener.ingest.shared_companies import SharedCompanyRepository
 from screener.storage.storage_config import StorageSettings
 
 
@@ -410,7 +410,7 @@ def test_old_or_invalid_generation_cursor_restarts_and_bootstrap_status_stays_un
 
 def test_page_source_assessment_is_bounded_and_has_indexed_sql_path(witnessed, monkeypatch):
     engine, repository, release, _, _ = witnessed
-    from screener.source_validity import SourceValidityRepository
+    from screener.ingest.source_validity import SourceValidityRepository
     original, seen, statements = SourceValidityRepository.assess_on_connection, [], []
 
     def assess(connection, release_id, security_ids):
@@ -443,7 +443,7 @@ def test_page_source_assessment_is_bounded_and_has_indexed_sql_path(witnessed, m
 
 
 def test_live_market_fields_overlay_the_release_rows_queries_and_detail(storage, monkeypatch):
-    from screener.company_query_schema import live_market, live_market_state
+    from screener.db.company_query_schema import live_market, live_market_state
     engine, repository, release, _, selected, _ = storage
     first, other = selected[0].security_id, selected[1].security_id   # E carries the assumed view
     assert repository.status()["live_prices"]["status"] == "NOT_STARTED"

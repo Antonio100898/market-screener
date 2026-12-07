@@ -10,20 +10,21 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import select, update
 
-from screener import complete_input_plan as owner, store, sync
+from screener.ingest import complete_input_plan as owner
+from screener.engine import store, sync
 from screener.storage.artifacts import SqlArtifactRepository, store_evidence
-from screener.captured_assembly import CapturedCanonicalPreparer, engine_identity
-from screener.durable_jobs import DurableJobRepository, LeaseLost, RetryPolicy
-from screener.figure_history import FigureHistoryRepository
-from screener.job_runtime import JobContext
-from screener.models import CapturedSource
+from screener.ingest.captured_assembly import CapturedCanonicalPreparer, engine_identity
+from screener.scheduler.durable_jobs import DurableJobRepository, LeaseLost, RetryPolicy
+from screener.ingest.figure_history import FigureHistoryRepository
+from screener.scheduler.job_runtime import JobContext
+from screener.engine.models import CapturedSource
 from screener.storage.object_store import ImmutableObjectStore, create_s3_client
-from screener.postgres import durable_job
-from screener.primary_input_plan import PrimaryInputPlan, PlanDependency, encode_primary_plan
-from screener.primary_input_transport import PrimaryInputTransport, PLAN_ROLE, DEPENDENCY_ROLE
-from screener.publication import PublicationRepository
-from screener.shared_companies import SharedCompanyRepository, SnapshotArtifact
-from screener.source_observations import SourceItemIdentity, SourceObservationRepository
+from screener.db.postgres import durable_job
+from screener.ingest.primary_input_plan import PrimaryInputPlan, PlanDependency, encode_primary_plan
+from screener.ingest.primary_input_transport import PrimaryInputTransport, PLAN_ROLE, DEPENDENCY_ROLE
+from screener.publish.publication import PublicationRepository
+from screener.ingest.shared_companies import SharedCompanyRepository, SnapshotArtifact
+from screener.ingest.source_observations import SourceItemIdentity, SourceObservationRepository
 from screener.storage.storage_config import StorageSettings
 from test_publication_storage import storage, pytestmark
 
@@ -71,7 +72,7 @@ def resolved(storage):
         if parent:
             # Fixture-only bootstrap setup through the existing owner, no resolver activation.
             with engine.begin() as connection:
-                from screener.postgres import current_company_snapshot
+                from screener.db.postgres import current_company_snapshot
                 connection.execute(current_company_snapshot.insert().values(security_id=row.security_id,snapshot_id=row.snapshot_id))
             parent_id=publications.bootstrap(claim.lease,request_key='fixture-parent').release_id
         candidate=publications.register_candidate(claim.lease,request_key=f'fixture-candidate-{revision}-{parent}',snapshot_id=row.snapshot_id,
@@ -111,7 +112,7 @@ def prepare_staged_plan_refs(f, *, parent=False):
     assert not parent, 'planned resolver fixture currently covers initial association'
     from test_primary_input_transport_storage import planned_flow
     from test_sec_ingestion_storage import _context, NOW as STAGE_NOW
-    from screener.postgres import source_observation, source_item_current
+    from screener.db.postgres import source_observation, source_item_current
     flow=planned_flow((f.engine,f.objects),'resolver-pair3')
     checkpoint=flow.stage(_context(flow.planned,flow.jobs))
     flow.jobs.complete(flow.planned.lease,final_checkpoint=checkpoint,now=STAGE_NOW)

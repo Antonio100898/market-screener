@@ -8,13 +8,13 @@ import pytest
 from sqlalchemy import event, func, insert, select, update
 
 from test_research_run_storage import storage, _create, _claim, pytestmark
-from screener.durable_jobs import DurableJobRepository, LeaseLost
-from screener.postgres import (active_data_release, durable_job, durable_job_item, issuer,
+from screener.scheduler.durable_jobs import DurableJobRepository, LeaseLost
+from screener.db.postgres import (active_data_release, durable_job, durable_job_item, issuer,
     company_snapshot, research_run, source_item, source_observation)
-from screener.publication import PublicationRepository
+from screener.publish.publication import PublicationRepository
 from screener.research.research_runs import ResearchRunRepository
-from screener.shared_companies import SharedCompanyRepository
-from screener.source_observations import SourceItemIdentity, SourceObservationRepository
+from screener.ingest.shared_companies import SharedCompanyRepository
+from screener.ingest.source_observations import SourceItemIdentity, SourceObservationRepository
 
 
 def _wait(engine, table, identity, operation, *, expires=True, witness_text=None):

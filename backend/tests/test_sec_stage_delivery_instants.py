@@ -5,10 +5,10 @@ from datetime import timedelta, timezone
 from threading import Event
 from types import SimpleNamespace
 import pytest
-from screener.job_runtime import JobContext
-from screener.durable_jobs import LeaseToken
-from screener.sec_ingestion import SecCandidateStageHandler
-from screener.source_observations import SourceAcquisitionReceipt
+from screener.scheduler.job_runtime import JobContext
+from screener.scheduler.durable_jobs import LeaseToken
+from screener.ingest.sec_ingestion import SecCandidateStageHandler
+from screener.ingest.source_observations import SourceAcquisitionReceipt
 from test_sec_resource_partial_acquisition import Fixture as PartialFixture
 from test_sec_completed_capture import Fixture as ExistingFixture, Forbidden
 

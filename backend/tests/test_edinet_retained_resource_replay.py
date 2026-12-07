@@ -9,9 +9,9 @@ import zipfile
 
 import pytest
 
-from screener import evidence, sync
-from screener.edinet_ingestion import EdinetResourceFetchHandler, _archive_metadata
-from screener.shared_companies import SnapshotArtifact
+from screener.engine import evidence, sync
+from screener.ingest.edinet_ingestion import EdinetResourceFetchHandler, _archive_metadata
+from screener.ingest.shared_companies import SnapshotArtifact
 from screener.sources.edinet_mapper import rebuild_companyfacts
 from test_edinet_ingestion import (NOW, ResourceArtifacts, ResourceClient,
                                   ResourceCompanies, ResourceObjects, _resource_context)

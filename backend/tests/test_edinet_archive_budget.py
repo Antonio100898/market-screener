@@ -5,9 +5,9 @@ import zipfile
 
 import pytest
 
-from screener import company_import
-from screener.company_availability import validate_unavailable_row
-from screener.company_import import RetainedInputCeiling, RetainedInputError
+from screener.ingest import company_import
+from screener.ingest.company_availability import validate_unavailable_row
+from screener.ingest.company_import import RetainedInputCeiling, RetainedInputError
 from screener.storage.source_files import SourceFiles
 from screener.sources import edinet
 from tests.helpers import store_edinet_archive

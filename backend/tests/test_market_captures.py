@@ -9,7 +9,7 @@ import httpx
 import pytest
 
 from screener.storage.artifacts import store_evidence
-from screener.market_captures import (MarketCaptureError, MarketCaptureHTTP, MarketReplay,
+from screener.ingest.market_captures import (MarketCaptureError, MarketCaptureHTTP, MarketReplay,
     MAX_RESPONSE_BYTES, RECIPE_MEDIA_TYPE, retain_recipe, retain_response)
 from screener.storage.object_store import ImmutableObjectStore, ObjectVerificationError
 from screener.sources.prices import YahooPriceProvider, YAHOO_URL
@@ -122,7 +122,7 @@ def test_recording_network_failure_and_size_bound_are_explicit(storage, monkeypa
         assert record["failure"] == "TIMEOUT" and record["body_sha256"] is None
         offline = MarketReplay(capture.finish_recipe().content_sha256, objects, repository)
         assert YahooPriceProvider(http=offline, clock=offline.now).quote("ABT") is None
-    monkeypatch.setattr("screener.market_captures.MAX_RESPONSE_BYTES", 5)
+    monkeypatch.setattr("screener.ingest.market_captures.MAX_RESPONSE_BYTES", 5)
     with httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(200, content=b"123456"))) as http:
         capture = MarketCaptureHTTP(objects, repository, http=http, clock=lambda: NOW)
         with pytest.raises(MarketCaptureError, match="size"):
@@ -160,7 +160,7 @@ def test_total_read_deadline_covers_headers_and_empty_or_completed_body(
             elapsed[0] = headers_at
             yield Response()
 
-    monkeypatch.setattr("screener.market_captures.time.monotonic", lambda: elapsed[0])
+    monkeypatch.setattr("screener.ingest.market_captures.time.monotonic", lambda: elapsed[0])
     capture = MarketCaptureHTTP(objects, repository, http=HTTP(), timeout=1, clock=lambda: NOW)
     if expired:
         with pytest.raises(httpx.ReadTimeout, match="deadline"):

@@ -11,11 +11,11 @@ from sqlalchemy import create_engine, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError, OperationalError
 
-from screener import automatic_ingestion
+from screener.ingest import automatic_ingestion
 from screener.storage.artifacts import SqlArtifactRepository, store_evidence
-from screener.figure_history import FigureHistoryRepository
+from screener.ingest.figure_history import FigureHistoryRepository
 from screener.storage.object_store import ImmutableObjectStore, create_s3_client
-from screener.postgres import exact_figure_bundle, figure_selection
+from screener.db.postgres import exact_figure_bundle, figure_selection
 from screener.storage.storage_config import StorageSettings
 from tests.test_figure_history import validate_changed
 from test_figure_history_storage import bound_bundle
@@ -116,7 +116,7 @@ def test_actual_head21_keeps_old_capture2_pair2_runtime_and_exact_recovery(stora
     engine = storage[0]
     with engine.connect() as connection:
         # Head moved past 21 (0022 adapter, 0023 dropped criteria); the native schema is unchanged.
-        from screener.figure_history import NATIVE_SCHEMA_REVISIONS
+        from screener.ingest.figure_history import NATIVE_SCHEMA_REVISIONS
         assert connection.scalar(text("SELECT version_num FROM alembic_version")) in NATIVE_SCHEMA_REVISIONS
     current, _ = plan(tmp_path, kind="sec-recent-discovery-v2", key="old-head21")
     edgar = RetainedTransport(fixture_responses())

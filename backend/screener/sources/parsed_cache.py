@@ -23,9 +23,9 @@ from pathlib import Path
 # Every screener module the mapping imports, at module or function level.
 # tests/test_parsed_cache.py fails when the mapping starts importing another.
 PARSER_FILES = ("sources/edinet_mapper.py", "sources/edinet.py", "sources/inline_xbrl.py",
-                "sources/statements.py", "models.py")
+                "sources/statements.py", "engine/models.py")
 # Engine functions the mapping calls; fingerprinted by source and the globals they read.
-PARSER_FUNCTIONS = (("normalize", "debt_evidence_roles"),)
+PARSER_FUNCTIONS = (("engine.normalize", "debt_evidence_roles"),)
 
 
 def _value_text(value) -> str:

@@ -19,14 +19,14 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
 
 from screener.storage.artifacts import SqlArtifactRepository, store_evidence
-from screener.durable_jobs import DurableJobRepository, LeaseLost, LeaseToken
-from screener.figure_history import (DocumentEvidence, DocumentSpan, ExactFigureBundle,
+from screener.scheduler.durable_jobs import DurableJobRepository, LeaseLost, LeaseToken
+from screener.ingest.figure_history import (DocumentEvidence, DocumentSpan, ExactFigureBundle,
     FigureHistoryConflict, FigureHistoryRepository, PreparedDocumentEvidence, SourceOccurrenceRef, Period, Scope, Unit, _digest)
 from screener.storage.object_store import ImmutableObjectStore, create_s3_client
-from screener.postgres import (document_evidence, exact_figure_bundle, figure_bundle_evidence,
+from screener.db.postgres import (document_evidence, exact_figure_bundle, figure_bundle_evidence,
     figure_observation, figure_selection, company_snapshot, source_item_current, source_check_occurrence)
-from screener.shared_companies import SharedCompanyRepository, SnapshotArtifact
-from screener.source_observations import SourceItemIdentity, SourceObservationRepository
+from screener.ingest.shared_companies import SharedCompanyRepository, SnapshotArtifact
+from screener.ingest.source_observations import SourceItemIdentity, SourceObservationRepository
 from screener.storage.storage_config import StorageSettings
 from tests.test_figure_history import example_bundle
 from tests.test_figure_history_contract2 import document_bundle, basis_graph, assumed_graph
@@ -88,8 +88,8 @@ def test_contract2_real_replay_restart_and_immutable_rows(storage,graph):
     assert repository.store(lease,request_key='v2',bundle=bundle,prepared_documents=prepared)==identifier
     process=subprocess.run([sys.executable,'-c', '''
 import sys
-from screener.figure_history import FigureHistoryRepository
-from screener.postgres import create_postgres_engine
+from screener.ingest.figure_history import FigureHistoryRepository
+from screener.db.postgres import create_postgres_engine
 engine=create_postgres_engine()
 print(FigureHistoryRepository(engine).load(int(sys.argv[1])).model_dump_json())
 engine.dispose()

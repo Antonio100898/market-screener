@@ -9,9 +9,9 @@ import sys
 
 import pytest
 from sqlalchemy import func, select, text
-from screener.durable_jobs import DurableJobRepository, LeaseLost
-from screener.postgres import source_item, source_observation, source_check_occurrence, source_item_current, source_validity_generation, durable_job, durable_job_item
-from screener.source_observations import SourceObservationRepository, SourceItemIdentity, StoredSourceObservation, StaleSourceRevision
+from screener.scheduler.durable_jobs import DurableJobRepository, LeaseLost
+from screener.db.postgres import source_item, source_observation, source_check_occurrence, source_item_current, source_validity_generation, durable_job, durable_job_item
+from screener.ingest.source_observations import SourceObservationRepository, SourceItemIdentity, StoredSourceObservation, StaleSourceRevision
 from test_publication_storage import storage, NOW, _claim, pytestmark
 from test_source_observation_storage import _sec_filing_metadata
 
@@ -147,7 +147,7 @@ from dataclasses import asdict
 import json,sys
 from sqlalchemy import create_engine
 from screener.storage.storage_config import StorageSettings
-from screener.source_observations import SourceObservationRepository
+from screener.ingest.source_observations import SourceObservationRepository
 engine=create_engine(StorageSettings.from_env().database_url)
 try:
  record=SourceObservationRepository(engine).delivery(int(sys.argv[1]),source_item_id=int(sys.argv[2]),source_observation_id=int(sys.argv[3]))

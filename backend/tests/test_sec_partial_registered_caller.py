@@ -8,12 +8,12 @@ import threading
 
 import pytest
 
-from screener import automatic_ingestion as automatic, sec_inventory_plan as owner
+from screener.ingest import automatic_ingestion as automatic, sec_inventory_plan as owner
 from screener.storage.artifacts import store_evidence
-from screener.durable_jobs import DurableJobRepository, LeaseToken
-from screener.job_runtime import JobContext
-from screener.sec_ingestion import SecResourceFetchHandler, _root_resources
-from screener.source_observations import StoredSourceObservation
+from screener.scheduler.durable_jobs import DurableJobRepository, LeaseToken
+from screener.scheduler.job_runtime import JobContext
+from screener.ingest.sec_ingestion import SecResourceFetchHandler, _root_resources
+from screener.ingest.source_observations import StoredSourceObservation
 from test_sec_inventory_plan import fixture, parameters, NOW, finish, fixture_bodies, day_url
 from test_sec_ingestion import _index, _row
 from test_sec_completed_capture import Fixture as CompletedFixture

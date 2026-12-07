@@ -7,14 +7,14 @@ import pytest
 from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 
-from screener import figure_history as owner
+from screener.ingest import figure_history as owner
 from screener.storage.artifacts import SqlArtifactRepository, store_evidence
-from screener.durable_jobs import LeaseLost
+from screener.scheduler.durable_jobs import LeaseLost
 from screener.storage.object_store import ImmutableObjectStore, create_s3_client
-from screener.postgres import (active_data_release, data_release, exact_figure_bundle,
+from screener.db.postgres import (active_data_release, data_release, exact_figure_bundle,
     figure_selection, publication_candidate, release_candidate, release_company, source_observation)
-from screener.publication import PublicationRepository
-from screener.source_observations import SourceItemIdentity, SourceObservationRepository
+from screener.publish.publication import PublicationRepository
+from screener.ingest.source_observations import SourceItemIdentity, SourceObservationRepository
 from screener.storage.storage_config import StorageSettings
 from tests.test_figure_history import example_bundle, validate_changed
 from tests.test_figure_history_contract2 import document_bundle
@@ -194,7 +194,7 @@ def test_changed_legacy_member_cannot_publish_with_unchanged_retained3_parent(st
     company = _company(engine, artifact, ticker="NEW", identifier="1900", lease=lease)
     source_id = _source(engine, artifact, lease, identifier="1900", key="new-filing")
     with engine.connect() as connection:
-        from screener.postgres import source_item_current
+        from screener.db.postgres import source_item_current
         pointer = connection.execute(select(source_item_current).where(source_item_current.c.source_observation_id == source_id)).mappings().one()
     current = example_bundle(security_id=company.security_id, snapshot_id=company.snapshot_id,
         snapshot_sha256=company.snapshot_sha256, artifact_sha256=artifact.content_sha256,

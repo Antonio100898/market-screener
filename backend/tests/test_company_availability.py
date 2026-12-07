@@ -5,11 +5,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from screener import company_availability as availability, sync
-from screener.company_import import DerivationError, RetainedInputMissing
-from screener.company_projection import project_companies
-from screener.display_publication import typed_projection
-from screener.source_observations import SourceItemIdentity, _canonical_url, observation_sha256
+from screener.ingest import company_availability as availability
+from screener.engine import sync
+from screener.ingest.company_import import DerivationError, RetainedInputMissing
+from screener.publish.company_projection import project_companies
+from screener.publish.display_publication import typed_projection
+from screener.ingest.source_observations import SourceItemIdentity, _canonical_url, observation_sha256
 from test_company_import import retained, _sec, _importer
 
 
@@ -154,7 +155,7 @@ def test_captured_remote_unavailability_requires_actual_issuer_state_and_ids():
 
 def test_remote_import_reads_recorded_state_instead_of_trusting_local_missingness(retained, monkeypatch):
     from contextlib import nullcontext
-    from screener.publication import PublicationRepository
+    from screener.publish.publication import PublicationRepository
     _sec(*retained)
     importer, _, _, companies = _importer(retained, lambda bundle: None)
     companies.engine = SimpleNamespace(connect=lambda: nullcontext(object()))
@@ -222,8 +223,8 @@ def test_unavailable_snapshot_binding_does_not_accept_a_different_evidence_set()
 
 
 def test_urn_acquisition_receipt_is_refused_before_any_database_access():
-    from screener.source_observations import SourceObservationRepository
-    from screener.durable_jobs import LeaseToken
+    from screener.ingest.source_observations import SourceObservationRepository
+    from screener.scheduler.durable_jobs import LeaseToken
     from test_source_observations import NoDatabaseEngine
     record = assessment()
     repo = SourceObservationRepository(NoDatabaseEngine())

@@ -8,8 +8,8 @@ import json
 import pytest
 
 from helpers import dur, inst, tagdata
-from screener import normalize, sync
-from screener.models import CapturedSource
+from screener.engine import normalize, sync
+from screener.engine.models import CapturedSource
 from screener.sources import sec_json
 
 

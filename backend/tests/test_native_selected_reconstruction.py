@@ -7,9 +7,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from screener import captured_assembly, exact_annual, figure_history as history, sync
-from screener.company_import import _canonical_json
-from screener.shared_companies import SnapshotArtifact
+from screener.ingest import captured_assembly, exact_annual, figure_history as history
+from screener.engine import sync
+from screener.ingest.company_import import _canonical_json
+from screener.ingest.shared_companies import SnapshotArtifact
 from test_primary_input_transport import registered
 from test_primary_input_transport_callers import planned_preparation
 from test_native_registered_preparation import RegistryEngine
@@ -25,7 +26,7 @@ def reconstruction(planned_preparation, monkeypatch):
     # The SQL JSONB owner returns string object keys, including annual years.
     fixture.company.snapshot.canonical_payload = json.loads(_canonical_json(fixture.company.snapshot.canonical_payload))
     from screener.storage import artifacts
-    from screener import shared_companies, source_observations
+    from screener.ingest import shared_companies, source_observations
     monkeypatch.setattr(artifacts,"SqlArtifactRepository",lambda actual:case.artifacts)
     monkeypatch.setattr(source_observations,"SourceObservationRepository",lambda actual:case.service.observations)
     monkeypatch.setattr(shared_companies,"SharedCompanyRepository",lambda actual:SimpleNamespace(
@@ -64,7 +65,7 @@ def test_public_scalar_actual_two_view_reconstruction_has_unqualified_source_sup
 
 
 def test_private_rejected_decision_support_is_not_published_as_an_operand(reconstruction, monkeypatch):
-    from screener import normalize
+    from screener.engine import normalize
     f = reconstruction
     original = normalize._split_factor
     marker = object()
@@ -167,8 +168,8 @@ def test_final_referenced_snapshot_change_refuses(reconstruction,monkeypatch):
 
 @pytest.mark.parametrize("shape",["cycle","depth","edges","outputs","unavailable"])
 def test_public_actual_run_graph_frontier_and_unavailable_roots(reconstruction,monkeypatch,shape):
-    from screener.models import UnavailablePrimaryInput
-    from screener.normalize import _SelectedAnnualSeries
+    from screener.engine.models import UnavailablePrimaryInput
+    from screener.engine.normalize import _SelectedAnnualSeries
     f=reconstruction
     derive=sync._derive_evidence_result
     def actual_with_graph(*args,**kwargs):
@@ -199,7 +200,7 @@ def test_public_actual_run_graph_frontier_and_unavailable_roots(reconstruction,m
 
 
 def test_public_actual_derived_eps_uses_its_operand_objects_and_preserves_absent_reason(reconstruction,monkeypatch):
-    from screener.models import DerivedEpsInputs
+    from screener.engine.models import DerivedEpsInputs
     f=reconstruction
     derive=sync._derive_evidence_result
     def with_operands(*args,**kwargs):
@@ -225,9 +226,9 @@ def test_unused_admitted_equal_amount_is_not_grafted_into_output(reconstruction)
 
 
 def test_selected_native_target_has_original_cf_and_native_distinct_support(reconstruction):
-    from screener.primary_input_plan import encode_primary_plan
+    from screener.ingest.primary_input_plan import encode_primary_plan
     from screener.sources.sec_json import decode_company_facts, ORIGIN_KEY
-    from screener.evidence import EvidenceBundle
+    from screener.engine.evidence import EvidenceBundle
     f=reconstruction
     old=f.plan.dependencies[0]
     raw=f.case.objects.read_verified("raw/sha256/"+old.artifact_sha256,old.artifact_sha256,old.byte_size)

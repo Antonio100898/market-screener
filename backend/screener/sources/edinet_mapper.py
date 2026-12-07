@@ -315,7 +315,7 @@ def build_edinet_companyfacts(
                       if statement_basis == "jppfs_cor"
                       and any(fact.get("element_ordinal") is not None for fact in raw) else [])
     artifact_digest = hashlib.sha256(archive).hexdigest()
-    from ..normalize import debt_evidence_roles
+    from ..engine.normalize import debt_evidence_roles
     native_presence: dict = defaultdict(lambda: {"units": defaultdict(list)})
     for fact in raw:
         if (_taxonomy(fact["namespace"]) != statement_basis or fact["dimensions"]

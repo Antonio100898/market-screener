@@ -8,10 +8,10 @@ import json
 from datetime import date, datetime, timezone
 import pytest
 
-from screener import normalize
+from screener.engine import normalize
 from helpers import dur, tagdata
-from screener import evidence, sync
-from screener.models import AdmittedPrimaryInput, UnavailablePrimaryInput, CapturedSource
+from screener.engine import evidence, sync
+from screener.engine.models import AdmittedPrimaryInput, UnavailablePrimaryInput, CapturedSource
 from screener.sources import sec_json
 from test_primary_input_targets import plan
 from test_native_primary_inputs import CIK, fixture, mapping, bind
@@ -77,7 +77,7 @@ def test_native_period_occurrence_keeps_bound_original_replacement_and_basis_wit
 
 @pytest.mark.parametrize('classed_present', [False, True])
 def test_class_reconciliation_retains_private_support_with_original_ttm_missingness(classed_present):
-    from screener.models import Fact, Provenance
+    from screener.engine.models import Fact, Provenance
     _, unavailable, _ = admitted_view(unavailable=True)
     assert unavailable.canonical_tag == 'EarningsPerShareDiluted'
     assert unavailable.target_origin.end == '2020-12-31'
@@ -420,7 +420,7 @@ def test_receipt_keeps_selected_unknown_year_and_private_operand_identity():
 
 @pytest.mark.parametrize('assume',[False,True])
 def test_aggregate_unknown_preserves_reported_parts_and_blocks_grade_ev_and_history(assume):
-    from screener.balance import settled_debt
+    from screener.engine.balance import settled_debt
     def instant(value):
         entry=annual(value); entry.pop('start'); return entry
     taxo,outcome=unavailable_taxonomy({'Assets':[instant(200)],'AssetsCurrent':[instant(150)],
@@ -439,7 +439,7 @@ def test_aggregate_unknown_preserves_reported_parts_and_blocks_grade_ev_and_hist
 
 
 def test_ordinary_missing_total_still_uses_known_parts_and_no_private_barrier():
-    from screener.balance import settled_debt
+    from screener.engine.balance import settled_debt
     def instant(value):
         entry=annual(value); entry.pop('start'); return entry
     tree={'facts':{'us-gaap':{tag:tagdata('USD',[instant(value)]) for tag,value in (
@@ -450,7 +450,7 @@ def test_ordinary_missing_total_still_uses_known_parts_and_no_private_barrier():
 
 
 def test_conclusively_newer_complete_debt_parts_survive_old_unknown_rollup():
-    from screener.balance import settled_debt
+    from screener.engine.balance import settled_debt
     def instant(value,end='2024-12-31'):
         entry=annual(value); entry.pop('start'); entry['end']=end; return entry
     taxo,_=unavailable_taxonomy({'Assets':[instant(200)],'AssetsCurrent':[instant(150)],

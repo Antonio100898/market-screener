@@ -2,7 +2,7 @@ import io
 import zipfile
 from datetime import date
 
-from screener import store
+from screener.engine import store
 from screener.sources import edinet, insiders
 
 ISSUER = "0000000001"
@@ -124,7 +124,7 @@ def test_edinet_directors_read_current_board_not_proposal():
 
 def test_insiders_command_uses_the_correction_of_the_latest_report(tmp_path, monkeypatch):
     import json
-    from screener import sync
+    from screener.engine import sync
 
     from helpers import source_files, store_edinet_archive
 

@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from screener.figure_history import (ActionEvidence, Assumption, BasisTransition, CalculationDependency,
+from screener.ingest.figure_history import (ActionEvidence, Assumption, BasisTransition, CalculationDependency,
     DateWitness, DocumentEvidence, DocumentSpan, ExactFigureBundle, ReportedObservation, ShareBasis)
 from tests.test_figure_history import example_bundle, validate_changed
 

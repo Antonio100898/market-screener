@@ -8,8 +8,8 @@ import zipfile
 
 import pytest
 
-from screener import normalize, sync
-from screener.models import Fact
+from screener.engine import normalize, sync
+from screener.engine.models import Fact
 from screener.sources.edinet_mapper import build_edinet_companyfacts
 from screener.sources.edinet import EdinetError, issuer_class_evidence
 

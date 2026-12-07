@@ -2,8 +2,8 @@ import json
 
 import pytest
 
-from screener.complete_accounting import load_accounting
-from screener.display_publication import DisplayReleasePreparer, canonical_bytes
+from screener.ingest.complete_accounting import load_accounting
+from screener.publish.display_publication import DisplayReleasePreparer, canonical_bytes
 
 
 def ledger():
@@ -117,7 +117,7 @@ def test_internal_model_copy_cannot_bypass_validation_at_artifact_boundary():
 
 
 def complete_prepared():
-    from screener.display_publication import PreparedDisplayRelease, digest, typed_projection
+    from screener.publish.display_publication import PreparedDisplayRelease, digest, typed_projection
     from test_display_publication import projected_row
     row = projected_row()
     entry = dict(security_id=1, snapshot_id=11, canonical_input_artifacts=[dict(content_sha256="b" * 64)],

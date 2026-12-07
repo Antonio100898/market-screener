@@ -45,14 +45,14 @@ from datetime import date, timedelta
 from pathlib import Path
 
 from . import audit
-from .. import evidence, profiles, store
+from ..engine import evidence, profiles, store
 from .regress import row_changes
 from ..sources.edgar import EdgarClient
-from ..sync import (
+from ..engine.sync import (
     PRICEABLE_LISTINGS, _derive_cached_worker, _price_the_ratio_history,
     _valuation_fx_history, ship_row,
 )
-from ..workers import worker_count
+from ..engine.workers import worker_count
 
 SET_FILE = Path(__file__).parents[1] / "data" / "quick_check.json"
 PER_CATEGORY = 10

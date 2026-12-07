@@ -11,9 +11,9 @@ import pytest
 from botocore.exceptions import ClientError
 from sqlalchemy import select
 
-from screener import postgres
+from screener.db import postgres
 from screener.storage.artifacts import store_evidence
-from screener.source_observations import SourceItemIdentity
+from screener.ingest.source_observations import SourceItemIdentity
 from test_sec_exact_annotation_storage import setup_flow, revise_parent
 from test_sec_ingestion_storage import storage, database_url, NOW, LEASE, _context, pytestmark
 
@@ -170,9 +170,9 @@ from sqlalchemy import create_engine
 from screener.storage.storage_config import StorageSettings
 from screener.storage.artifacts import SqlArtifactRepository
 from screener.storage.object_store import ImmutableObjectStore,create_s3_client
-from screener.source_observations import SourceObservationRepository
-from screener.durable_jobs import DurableJobRepository
-from screener.sec_ingestion import SecResourceFetchHandler
+from screener.ingest.source_observations import SourceObservationRepository
+from screener.scheduler.durable_jobs import DurableJobRepository
+from screener.ingest.sec_ingestion import SecResourceFetchHandler
 s=StorageSettings.from_env(); e=create_engine(s.database_url)
 h=SecResourceFetchHandler(edgar=None,object_store=ImmutableObjectStore(create_s3_client(s),s.s3_bucket),artifacts=SqlArtifactRepository(e),observations=SourceObservationRepository(e),jobs=DurableJobRepository(e))
 i=json.loads(sys.argv[1]);i['scheduled_for']=datetime.fromisoformat(i['scheduled_for'])

@@ -4,8 +4,8 @@ from datetime import date
 from decimal import Decimal
 
 from screener.checks import audit
-from screener import evidence, sync
-from screener.models import Fact, Provenance
+from screener.engine import evidence, sync
+from screener.engine.models import Fact, Provenance
 from screener.sources import edinet_mapper
 from tests.helpers import GAAP, facts_doc
 from tests.test_edinet_mapper import _s100z3o7_cashflow_rows

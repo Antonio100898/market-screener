@@ -2,7 +2,8 @@
 from datetime import datetime, timezone
 from decimal import Decimal
 
-from screener import live_prices, store
+from screener.publish import live_prices
+from screener.engine import store
 from screener.sources.prices import Quote
 
 
@@ -58,7 +59,7 @@ def test_repricing_uses_the_export_steps(tmp_path):
 
 
 def test_freshness_names_the_newest_filing_used_and_how_far_its_source_was_searched():
-    from screener.company_queries import freshness
+    from screener.publish.company_queries import freshness
     row = {"cik": "0000320193", "sources": {
         "eps": {"form": "10-K", "accn": "A-1", "filed": "2026-11-03", "end": "2026-09-26", "tag": "x"},
         "debt": {"form": "10-Q", "accn": "A-0", "filed": "2026-08-01", "end": "2026-06-27"}, "note": "text"},

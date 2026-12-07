@@ -7,10 +7,10 @@ from types import SimpleNamespace as NS
 import pytest
 from sqlalchemy.dialects import postgresql
 
-from screener import store
-from screener.figure_history import FigureHistoryRepository
-from screener.sec_ingestion import SecCandidateStageHandler, SecResourceFetchHandler
-from screener.shared_companies import (PairReferenceCapacity, SharedCompanyRepository, _artifact_values,
+from screener.engine import store
+from screener.ingest.figure_history import FigureHistoryRepository
+from screener.ingest.sec_ingestion import SecCandidateStageHandler, SecResourceFetchHandler
+from screener.ingest.shared_companies import (PairReferenceCapacity, SharedCompanyRepository, _artifact_values,
     _snapshot_metadata_values, _snapshot_sha256, SnapshotArtifact)
 from test_sec_completed_capture import Fixture, Forbidden
 from test_sec_ingestion import NOW, _job
@@ -228,7 +228,7 @@ def test_end_fences_detect_observed_drift(owner,monkeypatch):
 def test_new_raw_numeric_admission_refuses_exponent_before_decimal_factory(monkeypatch):
     fixture=PairFixture();fixture.snapshot["receipt_ratio"]="1e100000000"
     def forbidden(**values):raise AssertionError("invalid SQL text reached Decimal metadata factory")
-    monkeypatch.setattr("screener.shared_companies._snapshot_metadata_values",forbidden)
+    monkeypatch.setattr("screener.ingest.shared_companies._snapshot_metadata_values",forbidden)
     with pytest.raises(ValueError,match="SQL numeric text"):fixture.recover_pair()
 
 
@@ -288,7 +288,7 @@ def test_normalized_ratio_refuses_carry_beyond_returned_field_limit(digits,monke
     fixture.stage=replace(fixture.stage,checkpoint=checkpoint)
     if digits==4096:
         def forbidden(*args,**kwargs):raise AssertionError("oversized normalized text reached reference hash factory")
-        monkeypatch.setattr("screener.shared_companies._snapshot_sha256",forbidden)
+        monkeypatch.setattr("screener.ingest.shared_companies._snapshot_sha256",forbidden)
     result=fixture.recover_pair()
     if digits==4096:
         assert result["status"] == "CAPACITY_UNAVAILABLE" and "snapshot" not in result

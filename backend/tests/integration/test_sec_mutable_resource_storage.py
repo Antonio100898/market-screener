@@ -7,11 +7,11 @@ import os
 import pytest
 from sqlalchemy import select, func
 
-from screener import automatic_ingestion as owner
-from screener.postgres import durable_job, exact_figure_bundle, source_check_occurrence
-from screener.durable_jobs import DurableJobRepository, RetryPolicy
+from screener.ingest import automatic_ingestion as owner
+from screener.db.postgres import durable_job, exact_figure_bundle, source_check_occurrence
+from screener.scheduler.durable_jobs import DurableJobRepository, RetryPolicy
 from datetime import timedelta
-from screener.sec_ingestion import SecResourceFetchHandler
+from screener.ingest.sec_ingestion import SecResourceFetchHandler
 from test_publication_storage import storage, pytestmark
 from test_automatic_ingestion_storage import (
     RetainedTransport, fixture_responses, plan, pointers, proof_directory, wait,

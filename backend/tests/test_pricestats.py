@@ -2,7 +2,7 @@
 from datetime import date, timedelta
 from decimal import Decimal
 
-from screener.pricestats import compute
+from screener.engine.pricestats import compute
 
 END = date(2026, 8, 14)
 

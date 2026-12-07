@@ -10,11 +10,11 @@ from sqlalchemy import event, func, select, text, update
 
 import test_company_query_storage as query_fixtures
 from test_company_query_storage import storage, witnessed, pytestmark
-from screener.company_queries import CompanyQuery, RestartQuery, QueryUnavailable
-from screener.company_query_schema import release_company_projection
-from screener.durable_jobs import DurableJobRepository, LeaseLost, RetryPolicy
-from screener.job_runtime import DurableJobRuntime
-from screener.postgres import (company_snapshot, durable_job,
+from screener.publish.company_queries import CompanyQuery, RestartQuery, QueryUnavailable
+from screener.db.company_query_schema import release_company_projection
+from screener.scheduler.durable_jobs import DurableJobRepository, LeaseLost, RetryPolicy
+from screener.scheduler.job_runtime import DurableJobRuntime
+from screener.db.postgres import (company_snapshot, durable_job,
     research_run, research_run_event, research_user, research_workspace_revision)
 from screener.research.research_runs import ResearchRunRepository, RESEARCH_JOB_KIND, TERMINAL, RunConflict
 from screener.research.research_tools import ResearchCompanyTools, ResearchToolStopped

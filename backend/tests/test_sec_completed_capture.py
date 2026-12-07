@@ -10,9 +10,9 @@ import pytest
 
 from screener.storage.artifacts import EvidenceArtifact
 from screener.storage.object_store import ObjectVerificationError
-from screener.sec_ingestion import (SecResourceFetchHandler, SecCandidateStageHandler,
+from screener.ingest.sec_ingestion import (SecResourceFetchHandler, SecCandidateStageHandler,
     SecResourcePending, _root_resources, _resource_metadata, _resource_identity)
-from screener.source_validity import SourceDeliveryRecord
+from screener.ingest.source_validity import SourceDeliveryRecord
 from test_sec_ingestion import _job, NOW
 from test_sec_stage_association import inputs, ROLES
 
@@ -312,7 +312,7 @@ def test_untyped_errors_propagate_same_object(error, monkeypatch):
 
 
 def test_pending_subclass_is_not_converted_and_top_structure_truth_is_explicit(monkeypatch):
-    import screener.sec_ingestion as owner
+    import screener.ingest.sec_ingestion as owner
     class OtherPending(SecResourcePending): pass
     error = OtherPending("other owner pending")
     fixture = Fixture()

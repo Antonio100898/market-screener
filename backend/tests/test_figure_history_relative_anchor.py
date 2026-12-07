@@ -4,7 +4,7 @@ import hashlib
 
 import pytest
 
-from screener.figure_history import ExactFigureBundle, OutputGraphProjection, ShareBasis
+from screener.ingest.figure_history import ExactFigureBundle, OutputGraphProjection, ShareBasis
 from tests.test_figure_history import validate_changed
 from tests.test_figure_history_contract2 import basis_graph
 from tests.test_activation_history import inventory

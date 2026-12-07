@@ -5,7 +5,7 @@ from decimal import Decimal
 
 import pytest
 
-from screener.normalize import (PendingFilingFactsError, UnsupportedFilerError,
+from screener.engine.normalize import (PendingFilingFactsError, UnsupportedFilerError,
                                 _fy_label, build_snapshot)
 from helpers import *  # noqa: F403 — the shared fixtures, by design
 from helpers import EPS, GAAP, build, dur, facts_doc, inst, tagdata, texts
@@ -63,7 +63,7 @@ def test_foreign_us_gaap_filer_requires_an_exact_cover_security():
 
 
 def test_new_foreign_annual_without_statements_is_pending_not_unsupported():
-    from screener.sync import _derive
+    from screener.engine.sync import _derive
 
     filed = (date.today() - timedelta(days=1)).isoformat()
     facts = facts_doc(_foreign_gaap(), {
@@ -100,7 +100,7 @@ def test_cover_verified_foreign_ordinary_share_is_supported():
 ])
 def test_retained_cover_repair_flows_through_loader_and_foreign_admission(tmp_path, cik, ticker, title, accession, annual_form, filed, ratio):
     import json
-    from screener import evidence, store
+    from screener.engine import evidence, store
     gaap = _foreign_gaap()
     for tag in gaap.values():
         for entries in tag["units"].values():
@@ -251,7 +251,7 @@ def test_foreign_ifrs_without_a_usd_balance_anchor_remains_unsupported():
 
 
 def test_cover_verified_usd_ifrs_filer_uses_equivalent_concepts_with_original_provenance():
-    from screener.sync import _derive
+    from screener.engine.sync import _derive
 
     facts = {"facts": {"ifrs-full": _foreign_ifrs()}}
     receipt = {"symbol": "IFRS", "title": "Class A common shares",
@@ -283,7 +283,7 @@ def test_cover_verified_usd_ifrs_filer_uses_equivalent_concepts_with_original_pr
 
 
 def test_incorporated_statement_keeps_annual_selection_and_exact_source_provenance():
-    from screener.sync import _derive
+    from screener.engine.sync import _derive
 
     annual_accn = "0000000001-26-000010"
     source_accn = "0000000001-26-000009"
@@ -362,7 +362,7 @@ def test_ifrs_continuing_operations_cash_flow_builds_fcf_with_original_provenanc
 
 
 def test_ifrs_cash_flow_alias_keeps_the_primary_total_for_an_overlapping_period():
-    from screener.normalize import _annual_series, _ifrs_as_us_gaap, _with_fiscal_calendar
+    from screener.engine.normalize import _annual_series, _ifrs_as_us_gaap, _with_fiscal_calendar
 
     annual = lambda value: dur(  # noqa: E731 - filing-shaped fixture
         "2025-01-01", "2025-12-31", value, form="20-F", accn="ifrs25",
@@ -731,7 +731,7 @@ def test_the_series_rule_ranks_meaning_above_depth():
     the element MEANS; then how much of it there is. Starwood files sixteen years of
     the group's profit beside fourteen of its own, and ranking depth second let two
     extra years swap one concept for the other."""
-    from screener.normalize import _best_series
+    from screener.engine.normalize import _best_series
     parent = {y: y for y in range(2012, 2026)}          # 14 years, preferred concept
     group = {y: y for y in range(2010, 2026)}           # 16 years, wrong concept
     order = {"NetIncomeLoss": 0, "ProfitLoss": 2}
@@ -747,7 +747,7 @@ def test_the_series_rule_ranks_meaning_above_depth():
 def test_a_preferred_concept_outranks_the_tag_order_itself():
     """§5.3 prefers continuing operations, which is a statement about scope rather
     than about which element a filer happens to use."""
-    from screener.normalize import _best_series
+    from screener.engine.normalize import _best_series
     a = {y: y for y in range(2012, 2026)}
     b = {y: y for y in range(2012, 2026)}
     tag, _ = _best_series([("first", a), ("second", b)], {"first": 0, "second": 1},

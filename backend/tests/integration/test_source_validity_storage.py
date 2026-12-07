@@ -13,12 +13,12 @@ from sqlalchemy import create_engine, func, select, text, update
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
 
-from screener.durable_jobs import DurableJobRepository
-from screener.postgres import (active_data_release, company_snapshot, data_release, issuer, priced_security,
+from screener.scheduler.durable_jobs import DurableJobRepository
+from screener.db.postgres import (active_data_release, company_snapshot, data_release, issuer, priced_security,
     release_company, release_company_lineage, release_company_source,
     source_check_occurrence, source_item, source_item_current, source_observation, source_validity_generation)
-from screener.source_observations import SourceItemIdentity, SourceObservationRepository
-from screener.source_validity import SourceValidityRepository
+from screener.ingest.source_observations import SourceItemIdentity, SourceObservationRepository
+from screener.ingest.source_validity import SourceValidityRepository
 from screener.storage.storage_config import StorageSettings
 
 from test_publication_storage import NOW, _claim, _company, _setup, _source, storage
@@ -63,7 +63,7 @@ def test_release_bound_lineage_tracks_source_status_and_keeps_financial_values(s
     process = subprocess.run([sys.executable, "-c", """
 import json, sys
 from sqlalchemy import create_engine
-from screener.source_validity import SourceValidityRepository
+from screener.ingest.source_validity import SourceValidityRepository
 from screener.storage.storage_config import StorageSettings
 engine = create_engine(StorageSettings.from_env().database_url)
 try:

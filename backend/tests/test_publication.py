@@ -1,8 +1,8 @@
 import pytest
 from sqlalchemy import create_engine
 
-from screener.durable_jobs import LeaseToken
-from screener.publication import PublicationRepository, release_selection
+from screener.scheduler.durable_jobs import LeaseToken
+from screener.publish.publication import PublicationRepository, release_selection
 
 
 @pytest.mark.parametrize("release_id", [True, 0, -1, "1"])

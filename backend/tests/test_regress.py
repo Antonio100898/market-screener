@@ -74,7 +74,7 @@ def test_regression_starts_from_the_fresh_derive_and_keeps_only_export_fields():
 
 
 def test_pending_facts_with_nothing_recomputable_compare_the_stored_figures(tmp_path):
-    from screener import store
+    from screener.engine import store
     from screener.checks.regress import _as_stored
 
     conn = store.connect(tmp_path / "regress.db")

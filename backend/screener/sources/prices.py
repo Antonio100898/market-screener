@@ -9,7 +9,7 @@ from typing import Any, Callable, Protocol
 
 import httpx
 
-from ..models import PriceHistory, Quote
+from ..engine.models import PriceHistory, Quote
 
 
 class PriceProvider(Protocol):

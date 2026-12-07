@@ -8,14 +8,15 @@ from threading import Event
 from time import monotonic,sleep
 
 root=Path(__file__).resolve().parents[3]
-sys.path[:0]=[str(root/'api'),str(root/'api/tests'),str(root/'api/tests/integration')]
-from screener import automatic_ingestion as owner, exact_annual, normalize, sync
-from screener.durable_jobs import DurableJobRepository,RetryPolicy
-from screener.job_runtime import DurableJobRuntime
-from screener.sec_ingestion import SecResourceFetchHandler,SecCandidateStageHandler
-from screener.source_observations import SourceObservationRepository
+sys.path[:0]=[str(root/'backend'),str(root/'backend/tests'),str(root/'backend/tests/integration')]
+from screener.ingest import automatic_ingestion as owner, exact_annual
+from screener.engine import normalize, sync
+from screener.scheduler.durable_jobs import DurableJobRepository,RetryPolicy
+from screener.scheduler.job_runtime import DurableJobRuntime
+from screener.ingest.sec_ingestion import SecResourceFetchHandler,SecCandidateStageHandler
+from screener.ingest.source_observations import SourceObservationRepository
 from sqlalchemy import select
-from screener.postgres import durable_job
+from screener.db.postgres import durable_job
 from test_automatic_ingestion_storage import RetainedTransport,fixture_responses
 from test_sec_ingestion_storage import _resource_urls
 

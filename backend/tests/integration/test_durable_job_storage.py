@@ -11,13 +11,13 @@ from sqlalchemy import create_engine, func, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
 
-from screener.durable_jobs import (
+from screener.scheduler.durable_jobs import (
     DurableJobRepository,
     JobIdentityConflict,
     LeaseLost,
     RetryPolicy,
 )
-from screener.postgres import (
+from screener.db.postgres import (
     create_postgres_engine,
     durable_job,
     durable_job_item,

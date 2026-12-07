@@ -2,7 +2,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from screener.durable_jobs import DurableJobRepository, RetryPolicy
+from screener.scheduler.durable_jobs import DurableJobRepository, RetryPolicy
 
 
 NOW = datetime(2026, 9, 29, 12, tzinfo=timezone.utc)

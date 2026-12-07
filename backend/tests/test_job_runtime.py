@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from screener.durable_jobs import (
+from screener.scheduler.durable_jobs import (
     ClaimedJob,
     DurableJobItemRecord,
     DurableJobRecord,
@@ -13,11 +13,11 @@ from screener.durable_jobs import (
     LeaseLost,
     LeaseToken,
 )
-from screener.job_runtime import DurableJobRuntime, ScheduledOccurrence
+from screener.scheduler.job_runtime import DurableJobRuntime, ScheduledOccurrence
 
 
 def test_context_checkpoint_connection_delegates_without_mutating_checkpoint():
-    from screener.job_runtime import JobContext
+    from screener.scheduler.job_runtime import JobContext
     lease = LeaseToken(1, "worker", 2)
     clock = lambda: NOW
     connection = object()

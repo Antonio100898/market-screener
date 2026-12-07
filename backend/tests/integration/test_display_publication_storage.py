@@ -14,14 +14,14 @@ from sqlalchemy import func, select, text, update
 from sqlalchemy.exc import IntegrityError
 
 from screener.storage.artifacts import SqlArtifactRepository, store_evidence
-from screener.company_query_schema import release_company_projection as p
-from screener.display_publication import CAPTURE_FIELDS, DisplayCompanyInput, DisplayReleasePreparer, canonical_bytes, capture_fields, joined_rows
-from screener.durable_jobs import LeaseLost
+from screener.db.company_query_schema import release_company_projection as p
+from screener.publish.display_publication import CAPTURE_FIELDS, DisplayCompanyInput, DisplayReleasePreparer, canonical_bytes, capture_fields, joined_rows
+from screener.scheduler.durable_jobs import LeaseLost
 from screener.storage.object_store import ImmutableObjectStore, create_s3_client
-from screener.postgres import company_snapshot_artifact, data_release, release_company
-from screener.publication import PublicationIdentityConflict, PublicationRepository, StalePublicationParent, StalePublicationSource
+from screener.db.postgres import company_snapshot_artifact, data_release, release_company
+from screener.publish.publication import PublicationIdentityConflict, PublicationRepository, StalePublicationParent, StalePublicationSource
 from screener.storage.storage_config import StorageSettings
-from screener.source_validity import SourceValidityRepository
+from screener.ingest.source_validity import SourceValidityRepository
 
 from test_publication_storage import storage, _claim, _company, _setup, _source, NOW, pytestmark
 

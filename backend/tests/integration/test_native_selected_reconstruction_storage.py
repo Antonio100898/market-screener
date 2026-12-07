@@ -6,9 +6,9 @@ import json
 import pytest
 
 from screener.storage.artifacts import store_evidence
-from screener.captured_assembly import engine_identity
-from screener.company_import import _canonical_json
-from screener import sync, store
+from screener.ingest.captured_assembly import engine_identity
+from screener.ingest.company_import import _canonical_json
+from screener.engine import sync, store
 from test_primary_input_transport_storage import planned_flow, storage, database_url, pytestmark
 from test_sec_ingestion_storage import _context
 from test_sec_completed_capture_storage import rows
@@ -46,7 +46,7 @@ def test_actual_wrong_registered_recipe_identity_refuses_without_mutation(storag
     wrong=deepcopy(recipe);wrong["members"][0]["security_id"]+=1000
     artifact=store_evidence(_canonical_json(wrong),"application/json",flow.objects,flow.artifacts)
     before=rows(flow.engine)
-    from screener.captured_assembly import PreparationUnavailable
+    from screener.ingest.captured_assembly import PreparationUnavailable
     with pytest.raises((ValueError,PreparationUnavailable)):
         flow.stage._history.prepare_registered_native_reconstruction(artifact.content_sha256,
             expected_engine_identity_sha256=engine_identity(),object_store=flow.objects)

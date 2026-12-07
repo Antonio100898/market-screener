@@ -21,8 +21,10 @@ that its services or features already exist.
 
 ## Repository map
 
-- `backend/`: Python. Data flows from `sources/` through `normalize.py` and
-  `sync.py`, then out through `screener/api/` (FastAPI). `store.py` manages SQLite at
+- `backend/`: Python package `screener/`. Data flows from `sources/` through
+  `engine/normalize.py` and `engine/sync.py`, then out through `api/` (FastAPI).
+  `ingest/` and `publish/` build Postgres data releases; `db/`, `storage/`,
+  `scheduler/`, `checks/` and `research/` hold the rest. `engine/store.py` manages SQLite at
   `~/.cache/graham-screener/screener.db`; raw filings are cached as files.
 - `web/`: React/Vite SPA. It fetches `dashboard.json` once and performs filtering
   and sorting client-side.

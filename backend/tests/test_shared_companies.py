@@ -6,7 +6,7 @@ from sqlalchemy import BigInteger, create_engine, event, func, select
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.compiler import compiles
 
-from screener.postgres import (
+from screener.db.postgres import (
     company_snapshot,
     company_snapshot_artifact,
     current_company_snapshot,
@@ -15,13 +15,13 @@ from screener.postgres import (
     metadata,
     priced_security,
 )
-from screener.shared_companies import (
+from screener.ingest.shared_companies import (
     IdentityConflict,
     SharedCompanyRepository,
     SnapshotArtifact,
     StoredCompany,
 )
-from screener.durable_jobs import LeaseToken
+from screener.scheduler.durable_jobs import LeaseToken
 
 
 @compiles(JSONB, "sqlite")

@@ -5,8 +5,8 @@ from datetime import timedelta
 import pytest
 from sqlalchemy import func, select, text
 
-from screener.durable_jobs import JobIdentityConflict
-from screener.postgres import durable_job, job_schedule_occurrence
+from screener.scheduler.durable_jobs import JobIdentityConflict
+from screener.db.postgres import durable_job, job_schedule_occurrence
 from test_sec_exact_annotation_storage import setup_flow, storage
 from test_sec_ingestion_storage import _context, NOW, LEASE, pytestmark, database_url
 

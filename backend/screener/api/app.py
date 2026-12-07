@@ -8,9 +8,9 @@ from fastapi import FastAPI
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 
-from .. import jobs
+from ..engine import jobs
 from . import auth
-from ..automatic_ingestion import start_automatic_ingestion, stop_automatic_ingestion
+from ..ingest.automatic_ingestion import start_automatic_ingestion, stop_automatic_ingestion
 from .company_query_api import router as company_query_router
 from .research_api import router as research_router
 from .research_run_api import router as research_run_router

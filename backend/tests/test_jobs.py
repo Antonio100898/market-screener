@@ -1,6 +1,6 @@
 from datetime import datetime, timedelta, timezone
 
-from screener import jobs, store
+from screener.engine import jobs, store
 
 
 def test_hourly_schedule_uses_the_latest_export_as_its_first_clock(tmp_path, monkeypatch):

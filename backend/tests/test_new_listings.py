@@ -2,9 +2,9 @@
 and a share count reported only by class."""
 from decimal import Decimal
 
-from screener import sync
+from screener.engine import sync
 from screener.checks.audit import _annualized_checks
-from screener.normalize import build_snapshot
+from screener.engine.normalize import build_snapshot
 from helpers import GAAP, dur, facts_doc, inst, tagdata, texts
 
 Q3 = dict(form="10-Q", accn="q326", filed="2026-10-22")
@@ -116,7 +116,7 @@ def test_prospectus_stub_period_is_not_annual():
     s = build_snapshot("NEW", "0000000001", facts_doc(gaap))
     assert {f.provenance.period_end.isoformat() for f in s.annual_revenue.values()} == {"2025-12-31"}
     assert {f.provenance.period_end.isoformat() for f in s.annual_net_income.values()} == {"2025-12-31"}
-    from screener.normalize import _annual_balances, _with_fiscal_calendar
+    from screener.engine.normalize import _annual_balances, _with_fiscal_calendar
     balances = _annual_balances(_with_fiscal_calendar(gaap), ("Assets",))
     assert {f.provenance.period_end.isoformat() for f in balances.values()} == {"2025-12-31"}
 
@@ -297,12 +297,12 @@ def test_audit_applies_a_named_presentation_scale():
 
 def test_a_scale_corrected_year_is_not_rolled_with_unchecked_quarters():
     from dataclasses import replace
-    from screener.normalize import _annual_union, _trailing_flows, NET_INCOME_TAGS
+    from screener.engine.normalize import _annual_union, _trailing_flows, NET_INCOME_TAGS
     gaap = facts_doc({"NetIncomeLoss": tagdata("USD", [
         dur("2025-01-01", "2025-12-31", -2760453, **K25),
         dur("2026-01-01", "2026-09-30", -1e9, **Q3),
         dur("2025-01-01", "2025-09-30", -2e9, **Q3)])})["facts"]["us-gaap"]
-    from screener.normalize import _with_fiscal_calendar
+    from screener.engine.normalize import _with_fiscal_calendar
     gaap = _with_fiscal_calendar(gaap)
     annual = _annual_union(gaap, NET_INCOME_TAGS)
     year = annual[2025]

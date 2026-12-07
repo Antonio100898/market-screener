@@ -4,10 +4,10 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 import pytest
 from sqlalchemy.engine import Connection
-from screener import sec_ingestion as sec
-from screener.durable_jobs import LeaseToken
-from screener.figure_history import FigureHistoryRepository
-from screener.shared_companies import SharedCompanyRepository
+from screener.ingest import sec_ingestion as sec
+from screener.scheduler.durable_jobs import LeaseToken
+from screener.ingest.figure_history import FigureHistoryRepository
+from screener.ingest.shared_companies import SharedCompanyRepository
 from test_figure_history import example_bundle
 
 NOW = datetime(2026, 10, 11, tzinfo=timezone.utc)

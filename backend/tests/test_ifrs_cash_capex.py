@@ -4,7 +4,7 @@ from decimal import Decimal
 import pytest
 
 from helpers import tagdata
-from screener.normalize import _ifrs_as_us_gaap, _owner_earnings, _with_fiscal_calendar
+from screener.engine.normalize import _ifrs_as_us_gaap, _owner_earnings, _with_fiscal_calendar
 
 
 COMBINED_PURCHASE = (

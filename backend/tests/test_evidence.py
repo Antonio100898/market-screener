@@ -6,7 +6,7 @@ from datetime import date
 
 import pytest
 
-from screener import evidence, store
+from screener.engine import evidence, store
 from screener.sources import dera, inline_xbrl
 from helpers import source_files, store_company_facts, store_dera_sidecar, store_inline_file
 

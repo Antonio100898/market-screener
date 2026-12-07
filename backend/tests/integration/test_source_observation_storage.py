@@ -15,13 +15,13 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
 
 from screener.storage.artifacts import SqlArtifactRepository, store_evidence
-from screener.durable_jobs import DurableJobRepository, LeaseLost
+from screener.scheduler.durable_jobs import DurableJobRepository, LeaseLost
 from screener.storage.object_store import (
     ImmutableObjectStore,
     ObjectVerificationError,
     create_s3_client,
 )
-from screener.postgres import (
+from screener.db.postgres import (
     create_postgres_engine,
     durable_job,
     durable_job_item,
@@ -29,7 +29,7 @@ from screener.postgres import (
     source_item,
     source_observation,
 )
-from screener.source_observations import (
+from screener.ingest.source_observations import (
     SourceItemIdentity,
     SourceItemIdentityConflict,
     SourceObservationIdentityConflict,
@@ -740,7 +740,7 @@ def test_exact_sec_filing_read_keeps_cited_revision_and_current_admission(reposi
     with pytest.raises(ValueError, match="not latest"):
         observations.latest_sec_filing(original.observation.source_observation_id)
     # The immutable read never reaches the shared current-pointer owner.
-    monkeypatch.setattr("screener.source_observations.current_observation_id",
+    monkeypatch.setattr("screener.ingest.source_observations.current_observation_id",
         lambda *a, **k: pytest.fail("immutable source read consulted current"))
     found = SourceObservationRepository(engine).sec_filing(original.observation.source_observation_id)
     assert found.item == original.item and found.observation == original.observation and not found.created

@@ -120,7 +120,7 @@ jobs:
           if [ -n "$EDINET_CODE" ]; then
             args+=(--edinet-code "$EDINET_CODE")
           fi
-          python -m screener.sync "${args[@]}"
+          python -m screener.engine.sync "${args[@]}"
 
       - name: Upload retained EDINET filings
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.export_raw_filings }}
@@ -136,7 +136,7 @@ jobs:
 
       - name: Rebuild dashboard payload
         working-directory: backend
-        run: python -m screener.sync export
+        run: python -m screener.engine.sync export
 
       - name: Upload dashboard payload
         uses: actions/upload-artifact@v7

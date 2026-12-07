@@ -5,11 +5,11 @@ from types import SimpleNamespace as NS
 import pytest
 from sqlalchemy import select
 
-from screener import postgres
+from screener.db import postgres
 from screener.storage.artifacts import SqlArtifactRepository
-from screener.durable_jobs import DurableJobRepository
-from screener.sec_ingestion import SecResourceFetchHandler, SecResourcePending
-from screener.source_observations import SourceObservationRepository
+from screener.scheduler.durable_jobs import DurableJobRepository
+from screener.ingest.sec_ingestion import SecResourceFetchHandler, SecResourcePending
+from screener.ingest.source_observations import SourceObservationRepository
 from screener.sources.edgar import NoXbrlDataError
 from test_sec_ingestion_storage import (storage, database_url, pytestmark, NOW, LEASE, _context,
     _seed_resource_parent, _enqueue_resource_job, _resource_responses, _resource_urls, FixtureEdgar)

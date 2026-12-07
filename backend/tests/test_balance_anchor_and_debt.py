@@ -2,10 +2,10 @@
 from datetime import date
 from decimal import Decimal
 
-from screener.normalize import (NONCURRENT_INVESTMENT_TAGS, _annual_eps, _debt_elsewhere,
+from screener.engine.normalize import (NONCURRENT_INVESTMENT_TAGS, _annual_eps, _debt_elsewhere,
                                 _debt_figures,
                                 _latest_instant, _short_term_debt, _with_fiscal_calendar)
-from screener.models import Fact, Provenance
+from screener.engine.models import Fact, Provenance
 
 from helpers import GAAP, build, dur, inst, tagdata
 
@@ -42,7 +42,7 @@ def test_a_stopped_classified_pair_does_not_outrank_the_newest_totals():
 
 def test_a_stale_cover_count_is_not_published():
     gaap = dict(GAAP)
-    from screener.normalize import build_snapshot
+    from screener.engine.normalize import build_snapshot
     from helpers import facts_doc
     dei = {"EntityCommonStockSharesOutstanding": tagdata("shares", [
         inst("2020-02-01", 7e9, form="10-K", accn="k19", filed="2020-02-15")])}
@@ -216,7 +216,7 @@ def test_the_long_term_investments_total_outranks_its_other_component():
 
 
 def test_debt_larger_than_total_assets_is_marked_rejected_not_left_blank():
-    from screener.normalize import annual_ratios
+    from screener.engine.normalize import annual_ratios
     k = lambda v: [inst("2025-12-31", v, form="10-K", accn="k25", filed="2026-02-15")]
     gaap = _with_fiscal_calendar({
         "Assets": tagdata("USD", k(100e6)),
@@ -233,7 +233,7 @@ def test_debt_larger_than_total_assets_is_marked_rejected_not_left_blank():
 
 def test_dera_month_end_dates_take_the_filings_own_dates():
     """MTRN's quarter ends 2026-10-02; DERA reads it as 2026-09-30."""
-    from screener.normalize import _with_exact_dera_dates
+    from screener.engine.normalize import _with_exact_dera_dates
     companyfacts = {"us-gaap": {"Revenues": tagdata("USD", [
         dur("2026-07-04", "2026-10-02", 1, form="10-Q", accn="q3")])}}
     dimensioned = {"facts": {"us-gaap": {"Revenues": tagdata("USD", [

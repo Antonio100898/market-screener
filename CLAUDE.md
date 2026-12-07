@@ -18,9 +18,12 @@ with per-figure provenance.
 ## Layout
 
 ```
-backend/   Python. Layers: sources/ (EDGAR, Yahoo, index lists) -> normalize.py
-       (facts -> Snapshot) -> sync.py (derive/export) -> api/ (FastAPI).
-       store.py: SQLite at ~/.cache/graham-screener/screener.db; raw filings cached as files.
+backend/screener/   Python package. Layers: sources/ (SEC, EDINET, prices) ->
+       engine/normalize.py (facts -> Snapshot) -> engine/sync.py (derive/export) -> api/ (FastAPI).
+       engine/store.py: SQLite at ~/.cache/graham-screener/screener.db. Other folders:
+       ingest/ and publish/ (Postgres data releases), db/ (Postgres tables), storage/
+       (filing files), scheduler/ (jobs, daily refresh), checks/ (audit, regress, quick,
+       gate), research/ (private workspaces and AI research runs).
 web/   React SPA (Vite, no runtime deps beyond React). One fetch of dashboard.json,
        all filtering/sorting client-side.
 ```
@@ -89,7 +92,7 @@ run. `make` is not available on the Windows machine; run from `backend/`:
 ```
 
 Run the gate in the background (`... > local/full-run.log 2>&1 &`); reports go to
-`local/full-run-<time>/`. Worker counts follow free memory (`screener/workers.py`);
+`local/full-run-<time>/`. Worker counts follow free memory (`screener/engine/workers.py`);
 `--workers N` overrides. Retained EDINET archives' parses are cached by content hash
 in `~/.cache/graham-screener/edinet-parsed/`; it invalidates itself.
 
@@ -99,7 +102,7 @@ in `~/.cache/graham-screener/edinet-parsed/`; it invalidates itself.
 make test      # pytest (backend/.venv) + node --test (web), both required green
 make derive    # recompute dashboard-eligible snapshots after an engine change
 make derive-all # recompute every cached snapshot, including deferred filers
-make export    # live prices + rebuild dashboard.json (python -m screener.sync export [--no-prices] [--out FILE])
+make export    # live prices + rebuild dashboard.json (python -m screener.engine.sync export [--no-prices] [--out FILE])
 python -m screener.checks.quick   # seconds-long check of an engine change (from backend/)
 python -m screener.checks.gate    # gated full run: derive, regress, export candidate, audit, then ship
 make dev       # API :8000 + Vite :5173

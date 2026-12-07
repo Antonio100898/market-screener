@@ -4,10 +4,10 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
-from screener import store
+from screener.engine import store
 from screener.api import app as api
 from screener.api.routes import routes
-from screener import evidence
+from screener.engine import evidence
 
 
 @pytest.fixture(autouse=True)
@@ -141,7 +141,7 @@ def test_route_response_equals_the_previous_inline_overlay(monkeypatch):
     """The route now calls assumed_view.assumed_row; its response is the overlay it built inline before."""
     import json
     from datetime import date
-    from screener import sync
+    from screener.engine import sync
     base = {"ticker": "TEST", "cik": "0000000001", "price": 20.0, "quote_currency": "USD", "currency": "JPY",
             "reporting_currency": "JPY", "pe": 9.0, "ptbv": None, "annual_ratios": {"2025": {"revenue": 3.0e9}},
             "annual_revenue": {"2024": 2.0e9, "2025": 3.0e9}}

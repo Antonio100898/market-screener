@@ -2,7 +2,7 @@ from decimal import Decimal
 
 import pytest
 
-from screener import normalize, sync
+from screener.engine import normalize, sync
 from helpers import dur, facts_doc, inst, tagdata
 
 

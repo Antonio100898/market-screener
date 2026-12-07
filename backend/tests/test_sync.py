@@ -9,11 +9,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from screener import store, sync
-from screener.models import Fact, PriceHistory, Provenance, Quote
+from screener.engine import store, sync
+from screener.engine.models import Fact, PriceHistory, Provenance, Quote
 from screener.sources import cover, inline_xbrl
 from screener.sources.prices import YahooPriceProvider
-from screener.sync import (apply_price, _restate_historical_ratios,
+from screener.engine.sync import (apply_price, _restate_historical_ratios,
                            _statement_source_namespace, _validated_price_history)
 
 from tests.helpers import (build, ixbrl_cover, source_files, store_company_facts,
@@ -920,7 +920,7 @@ def test_index_membership_parsers():
 def test_row_carries_per_figure_provenance():
     """Release 3b: every extracted figure names its tag and filing."""
     from tests.helpers import GAAP, facts_doc, tagdata, dur
-    from screener.sync import _derive
+    from screener.engine.sync import _derive
 
     gaap = dict(GAAP)
     # EPS 2021 under a different element -> a scope switch worth disclosing
@@ -953,7 +953,7 @@ def test_row_carries_per_figure_provenance():
 
 def test_asset_quality_and_lease_metrics_are_payload_evidence_not_assumptions():
     from tests.helpers import OE_GAAP, dur, facts_doc, inst, tagdata
-    from screener.sync import _derive
+    from screener.engine.sync import _derive
 
     gaap = dict(OE_GAAP)
     gaap.update({
@@ -1000,7 +1000,7 @@ def test_profitability_includes_finkles_return_on_net_tangible_assets():
     """
     from decimal import Decimal
     from datetime import date
-    from screener.sync import _debt_to_equity, _profitability
+    from screener.engine.sync import _debt_to_equity, _profitability
 
     class Snap:
         annual_revenue = {2025: type("F", (), {"value": Decimal("100000000"),
@@ -1683,8 +1683,8 @@ def test_an_award_total_says_which_kinds_it_contains():
     so the total names its own basis rather than implying the other half is zero."""
     from decimal import Decimal
     from datetime import date
-    from screener.sync import _equity_awards
-    from screener.models import Fact, Provenance
+    from screener.engine.sync import _equity_awards
+    from screener.engine.models import Fact, Provenance
 
     def fact(v):
         return Fact(value=Decimal(v), provenance=Provenance(

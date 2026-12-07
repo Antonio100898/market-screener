@@ -12,13 +12,13 @@ import pytest
 from pydantic import ValidationError
 from sqlalchemy import create_engine, func, select, text
 
-from screener.durable_jobs import DurableJobRepository, LeaseLost
-from screener.figure_history import FigureHistoryConflict, FigureHistoryRepository, _digest
-from screener.postgres import (company_snapshot, company_snapshot_artifact, current_company_snapshot,
+from screener.scheduler.durable_jobs import DurableJobRepository, LeaseLost
+from screener.ingest.figure_history import FigureHistoryConflict, FigureHistoryRepository, _digest
+from screener.db.postgres import (company_snapshot, company_snapshot_artifact, current_company_snapshot,
     durable_job, evidence_artifact, exact_figure_bundle, figure_observation, figure_selection,
     figure_dependency, figure_bundle_coverage, figure_bundle_source, issuer, priced_security, source_item,
     source_item_current)
-from screener.shared_companies import IdentityConflict, SharedCompanyRepository, SnapshotArtifact
+from screener.ingest.shared_companies import IdentityConflict, SharedCompanyRepository, SnapshotArtifact
 from tests.test_figure_history import example_bundle
 from test_publication_storage import NOW, _claim, _source, storage
 
@@ -94,8 +94,8 @@ def test_actual_caller_transaction_commit_replay_identity_and_new_client(storage
 import json, sys
 from sqlalchemy import create_engine
 from screener.storage.storage_config import StorageSettings
-from screener.shared_companies import SharedCompanyRepository
-from screener.figure_history import FigureHistoryRepository
+from screener.ingest.shared_companies import SharedCompanyRepository
+from screener.ingest.figure_history import FigureHistoryRepository
 engine = create_engine(StorageSettings.from_env().database_url)
 try:
     snapshot = SharedCompanyRepository(engine).snapshot(int(sys.argv[1]))

@@ -4,8 +4,8 @@ import json
 
 import pytest
 
-from screener import automatic_ingestion as automatic
-from screener import sec_inventory_plan as owner
+from screener.ingest import automatic_ingestion as automatic
+from screener.ingest import sec_inventory_plan as owner
 from test_automatic_ingestion import assembled, registry
 from test_sec_inventory_plan import parameters, NOW
 
@@ -62,7 +62,7 @@ def test_finite_plan_duplicate_json_keys_refuse_before_registry(tmp_path):
 def test_ingestion_and_native_schema_gates_accept_the_migration_head():
     from alembic.config import Config
     from alembic.script import ScriptDirectory
-    from screener.figure_history import NATIVE_SCHEMA_REVISIONS
+    from screener.ingest.figure_history import NATIVE_SCHEMA_REVISIONS
     head = ScriptDirectory.from_config(Config("alembic.ini")).get_current_head()
     assert head in automatic.SUPPORTED_SCHEMA_REVISIONS
     assert head in NATIVE_SCHEMA_REVISIONS

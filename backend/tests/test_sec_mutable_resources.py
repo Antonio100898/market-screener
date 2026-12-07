@@ -4,14 +4,14 @@ from datetime import date, datetime, timezone
 
 import pytest
 
-from screener.sec_ingestion import SecRecentDiscoveryHandler, SecQuarterlyReconciliationHandler
+from screener.ingest.sec_ingestion import SecRecentDiscoveryHandler, SecQuarterlyReconciliationHandler
 from screener.sources.edgar import EdgarTransportResult
 from test_sec_ingestion import (
     FakeArtifacts, FakeEdgar, FakeJobs, FakeObjectStore, FakeObservations,
     NOW, _context, _index, _prior, _quarterly_url, _row, _url,
 )
 from test_automatic_ingestion import assembled, registry, request, write_plan
-from screener import automatic_ingestion as automatic
+from screener.ingest import automatic_ingestion as automatic
 
 
 ACCESSION = "0000001234-26-000001"

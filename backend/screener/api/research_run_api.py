@@ -10,7 +10,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import Field
 from starlette.concurrency import run_in_threadpool
 
-from ..postgres import create_postgres_engine
+from ..db.postgres import create_postgres_engine
 from .research_api import PrivateResearchRoute, _call as workspace_call, current_owner
 from ..research.research_runs import ResearchRunRepository, RunConflict, TERMINAL
 from ..research.workspace_config import PresentationModel

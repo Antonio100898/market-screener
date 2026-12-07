@@ -12,13 +12,13 @@ import threading
 import pytest
 from sqlalchemy import func, select, text, update
 
-from screener import sec_inventory_plan as owner
+from screener.ingest import sec_inventory_plan as owner
 from screener.storage.artifacts import SqlArtifactRepository
-from screener.durable_jobs import DurableJobRepository, LeaseLost
-from screener.job_runtime import DurableJobRuntime, JobContext
+from screener.scheduler.durable_jobs import DurableJobRepository, LeaseLost
+from screener.scheduler.job_runtime import DurableJobRuntime, JobContext
 from screener.storage.object_store import ImmutableObjectStore, create_s3_client
-from screener.postgres import durable_job, source_item, source_check_occurrence, company_snapshot, active_data_release, data_release, current_company_snapshot
-from screener.source_observations import SourceObservationRepository
+from screener.db.postgres import durable_job, source_item, source_check_occurrence, company_snapshot, active_data_release, data_release, current_company_snapshot
+from screener.ingest.source_observations import SourceObservationRepository
 from screener.storage.storage_config import StorageSettings
 from test_publication_storage import storage, NOW, LEASE, pytestmark
 from test_source_delivery_storage import state
@@ -56,7 +56,7 @@ def test_actual_runtime_finishes_finite_request_cohort_and_no_financial_activati
         active_before = [dict(row) for row in connection.execute(select(active_data_release)).mappings()]
     assert active_before == [dict(singleton_id=1, release_id=None)]
     runtime = DurableJobRuntime(jobs,lambda now:(),{owner.KIND:handler},worker_count=1,clock=lambda:NOW)
-    from screener.durable_jobs import ClaimedJob
+    from screener.scheduler.durable_jobs import ClaimedJob
     try:
         runtime._run_claimed(ClaimedJob(context.job,context.lease))
         assert runtime.errors==()
@@ -159,11 +159,12 @@ def test_actual_completed_fresh_process_recovery_refuses_fetch_record_enqueue_an
 from datetime import datetime
 from types import SimpleNamespace
 from sqlalchemy import create_engine
-from screener import sec_inventory_plan as owner, sync
+from screener.ingest import sec_inventory_plan as owner
+from screener.engine import sync
 from screener.storage.artifacts import SqlArtifactRepository
-from screener.durable_jobs import DurableJobRepository
+from screener.scheduler.durable_jobs import DurableJobRepository
 from screener.storage.object_store import ImmutableObjectStore,create_s3_client
-from screener.source_observations import SourceObservationRepository
+from screener.ingest.source_observations import SourceObservationRepository
 from screener.storage.storage_config import StorageSettings
 def forbidden(*args,**kwargs):raise AssertionError('completed finite recovery used mutable/source/build path')
 settings=StorageSettings.from_env();engine=create_engine(settings.database_url);client=create_s3_client(settings)

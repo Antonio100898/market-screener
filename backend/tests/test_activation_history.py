@@ -4,7 +4,7 @@ from datetime import date, datetime, timezone
 import pytest
 from pydantic import ValidationError
 
-from screener.figure_history import (ActivationTransition, OutputGraphProjection, activation_inventory,
+from screener.ingest.figure_history import (ActivationTransition, OutputGraphProjection, activation_inventory,
     Period, Unit, CalculationDependency)
 from tests.test_figure_history import example_bundle, validate_changed
 from tests.test_figure_history_contract2 import basis_graph, assumed_graph, document_bundle
@@ -72,7 +72,7 @@ def test_known_conflict_is_incomparable_not_a_different_metric(change):
     elif change == "scope":
         new = reported(old, scope=old.selections[0].scope.model_copy(update={"consolidation": "NONCONSOLIDATED"}))
     else:
-        from screener.figure_history import Dimension
+        from screener.ingest.figure_history import Dimension
         new = reported(old, scope=old.selections[0].scope.model_copy(update={"dimensions": (
             Dimension(axis="segment", member="other"),)}))
     row, = inventory(old, new)

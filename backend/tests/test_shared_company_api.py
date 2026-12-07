@@ -15,8 +15,8 @@ from sqlalchemy.pool import StaticPool
 
 from screener.api import app as api
 from screener.api.routes import routes
-from screener.postgres import evidence_artifact, metadata
-from screener.shared_companies import (
+from screener.db.postgres import evidence_artifact, metadata
+from screener.ingest.shared_companies import (
     AmbiguousCurrentTicker,
     SharedCompanyRepository,
     SnapshotArtifact,

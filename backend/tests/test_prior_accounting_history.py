@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from helpers import dur, inst, tagdata
-from screener import evidence, normalize, sync
+from screener.engine import evidence, normalize, sync
 from test_normalize_notes import _foreign_ifrs
 
 

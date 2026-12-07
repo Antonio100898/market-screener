@@ -15,12 +15,12 @@ import pytest
 from sqlalchemy import func, select, text, update
 
 from screener.storage.artifacts import SqlArtifactRepository, store_evidence
-from screener.display_publication import DisplayReleasePreparer, joined_rows
-from screener.durable_jobs import LeaseLost
-from screener.postgres import (active_data_release, company_snapshot, current_company_snapshot, data_release,
+from screener.publish.display_publication import DisplayReleasePreparer, joined_rows
+from screener.scheduler.durable_jobs import LeaseLost
+from screener.db.postgres import (active_data_release, company_snapshot, current_company_snapshot, data_release,
     durable_job, publication_candidate, release_company, source_item, source_observation, source_item_current)
-from screener.publication import PublicationRepository, PublicationIdentityConflict, StalePublicationParent, StalePublicationSource
-from screener.source_observations import SourceItemIdentity, SourceObservationRepository
+from screener.publish.publication import PublicationRepository, PublicationIdentityConflict, StalePublicationParent, StalePublicationSource
+from screener.ingest.source_observations import SourceItemIdentity, SourceObservationRepository
 from test_publication_storage import storage, _claim, _company, _source, NOW
 from test_display_publication_storage import _prepared, _input
 
@@ -168,9 +168,9 @@ from datetime import datetime
 from sqlalchemy import create_engine
 from screener.storage.storage_config import StorageSettings
 from screener.storage.object_store import ImmutableObjectStore,create_s3_client
-from screener.display_publication import PreparedDisplayRelease
-from screener.durable_jobs import LeaseToken
-from screener.publication import PublicationRepository
+from screener.publish.display_publication import PreparedDisplayRelease
+from screener.scheduler.durable_jobs import LeaseToken
+from screener.publish.publication import PublicationRepository
 data=json.load(open(sys.argv[1]));settings=StorageSettings.from_env();engine=create_engine(settings.database_url)
 try:
     prepared=data['prepared'];prepared['manifest_bytes']=prepared['manifest_bytes'].encode();prepared['rows_bytes']=prepared['rows_bytes'].encode()

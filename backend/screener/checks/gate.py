@@ -35,10 +35,10 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from .. import store
-from ..jobs import FULL_RUN_STATE
-from ..payload import PayloadRows
-from ..sync import DASHBOARD_JSON
+from ..engine import store
+from ..engine.jobs import FULL_RUN_STATE
+from ..engine.payload import PayloadRows
+from ..engine.sync import DASHBOARD_JSON
 
 CANDIDATE_JSON = DASHBOARD_JSON.with_name("dashboard.candidate.json")
 _API = Path(__file__).resolve().parents[2]
@@ -142,7 +142,7 @@ def _run(*, prices: bool, accept: Path | None, report_dir: Path,
     if daily and not checked:
         regress_json.write_text(json.dumps({"companies": 0, "changes": {}}), encoding="utf-8")
     else:
-        if _stage("derive", ["screener.sync", "derive", *([] if daily else ["--every"]), *extra], log, timings):
+        if _stage("derive", ["screener.engine.sync", "derive", *([] if daily else ["--every"]), *extra], log, timings):
             return finish(False, "derive failed")
         scope = [_ticker_args(report_dir / "regress-tickers.txt", checked)] if daily else ["--all"]
         if _stage("regress", ["screener.checks.regress", *scope, "--json", str(regress_json), *extra],
@@ -154,7 +154,7 @@ def _run(*, prices: bool, accept: Path | None, report_dir: Path,
     if left:
         return finish(False, f"{sum(map(len, left.values()))} unexplained changes in "
                              f"{len(left)} fields (unexplained.json)")
-    if _stage("export", ["screener.sync", "export", "--out", str(CANDIDATE_JSON),
+    if _stage("export", ["screener.engine.sync", "export", "--out", str(CANDIDATE_JSON),
                          *([] if prices else ["--no-prices"])], log, timings):
         return finish(False, "export failed")
     rows = row_changes(DASHBOARD_JSON, CANDIDATE_JSON)

@@ -9,31 +9,31 @@ install:                       ## set up both workspaces
 	cd web && npm install
 
 bootstrap:                     ## derive snapshots from raw facts already cached (no network)
-	cd backend && .venv/bin/python -m screener.sync bootstrap
+	cd backend && .venv/bin/python -m screener.engine.sync bootstrap
 
 bulk:                          ## first full load: one 1.4GB download instead of 4,000 requests
-	cd backend && .venv/bin/python -m screener.sync bulk
+	cd backend && .venv/bin/python -m screener.engine.sync bulk
 
 metadata:                      ## sector + exchange from SEC's submissions archive
-	cd backend && .venv/bin/python -m screener.sync metadata
+	cd backend && .venv/bin/python -m screener.engine.sync metadata
 
 daily:                         ## catch up: refetch only companies that filed since last sync
-	cd backend && .venv/bin/python -m screener.sync daily
+	cd backend && .venv/bin/python -m screener.engine.sync daily
 
 derive:                        ## recompute dashboard-eligible snapshots (no refetch)
-	cd backend && .venv/bin/python -m screener.sync derive
+	cd backend && .venv/bin/python -m screener.engine.sync derive
 
 derive-all:                    ## recompute every cached snapshot, including deferred filers
-	cd backend && .venv/bin/python -m screener.sync derive --all-snapshots
+	cd backend && .venv/bin/python -m screener.engine.sync derive --all-snapshots
 
 cover:                         ## read each filing's cover: which security the ticker prices
-	cd backend && .venv/bin/python -m screener.sync cover
+	cd backend && .venv/bin/python -m screener.engine.sync cover
 
 quotes:                        ## refresh every universe quote using stored histories
-	cd backend && .venv/bin/python -m screener.sync quotes
+	cd backend && .venv/bin/python -m screener.engine.sync quotes
 
 export:                        ## write dashboard.json (adds live prices)
-	cd backend && .venv/bin/python -m screener.sync export
+	cd backend && .venv/bin/python -m screener.engine.sync export
 
 audit:                         ## check every displayed number against the filing it came from
 	cd backend && .venv/bin/python -m screener.checks.audit $(ARGS)
@@ -48,7 +48,7 @@ verify-coverage:               ## prove the sampled companies hide no unread mat
 	cd backend && .venv/bin/python -m screener.checks.coverage
 
 status:
-	cd backend && .venv/bin/python -m screener.sync status
+	cd backend && .venv/bin/python -m screener.engine.sync status
 
 api:                           ## API only, port 8000
 	cd backend && .venv/bin/uvicorn screener.api.app:app --reload

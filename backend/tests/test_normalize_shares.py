@@ -5,7 +5,7 @@ from decimal import Decimal
 
 import pytest
 
-from screener.normalize import UnsupportedFilerError, _fy_label, build_snapshot
+from screener.engine.normalize import UnsupportedFilerError, _fy_label, build_snapshot
 from helpers import *  # noqa: F403 — the shared fixtures, by design
 from helpers import EPS, GAAP, build, dur, facts_doc, inst, tagdata, texts
 from helpers import _dimensioned, _reported, _shares, _years, _yr  # underscored, so `import *` skips them
@@ -439,7 +439,7 @@ def test_a_cover_title_stops_where_its_cell_does():
     together, so 126 of 5,791 stored titles trail into "Security Exchange Name NYSE"
     or "Document Information [Line Items]". That decoration drowns the two or three
     words naming the class, and the class then cannot be matched at all."""
-    from screener.normalize import _class_member
+    from screener.engine.normalize import _class_member
     clean = _class_member("Class A Common Stock")
     assert _class_member("Class A Common Stock Security Exchange Name NYSE") == clean
     assert _class_member("Class A Common Stock [Member] Document Information [Line Items]") == clean
@@ -450,7 +450,7 @@ def test_class_voting_decoration_does_not_hide_the_registered_class():
     """BAM's cover calls its security Class A Limited Voting Shares while the
     taxonomy calls the same security CommonClassA. Voting is a legal attribute,
     not a different class identifier once the Class A name is present."""
-    from screener.normalize import _class_member
+    from screener.engine.normalize import _class_member
 
     assert _class_member("Class A Limited Voting Shares") == _class_member("CommonClassA")
 
@@ -459,7 +459,7 @@ def test_equivalent_share_basis_matches_the_registered_class():
     """Berkshire dimensions EPS and weighted shares as Equivalent Class A and
     Equivalent Class B. Equivalent identifies the per-share basis, while the
     ticker suffix identifies which of those two classes its price belongs to."""
-    from screener.normalize import (
+    from screener.engine.normalize import (
         _annual_eps, _class_member, _registered_class_title,
         _unambiguous_dimensioned,
     )
@@ -485,7 +485,7 @@ def test_a_preferred_cover_collision_does_not_replace_a_plain_common_ticker():
     """The old cover grammar truncated ``GLP pr B`` to ``GLP`` and persisted its
     preferred title over the real common-unit row. A plain ticker cannot name that
     preferred row, so it must not suppress unambiguous common-unit evidence."""
-    from screener.normalize import _registered_class_title, _unambiguous_dimensioned
+    from screener.engine.normalize import _registered_class_title, _unambiguous_dimensioned
 
     sidecar = dimensioned("EarningsPerShareDiluted", "USD/shares", [dict(
         classed_entry("2025-01-01", "2025-12-31", 2.34,
@@ -512,7 +512,7 @@ def test_the_only_class_on_file_is_refused_when_it_is_not_the_ticker_s():
     none for the Class A its ticker prices, and taking the only class on offer counts
     the wrong shareholders. Refuses only — where the cover names no class the
     single-class reading stands."""
-    from screener.normalize import _a_different_class
+    from screener.engine.normalize import _a_different_class
     assert _a_different_class("ClassOfStock=CommonClassB;", "CommonClassA") is True
     assert _a_different_class("ClassOfStock=CommonClassA;", "CommonClassA") is False
     assert _a_different_class("ClassOfStock=CommonClassB;", None) is False   # nothing to contradict
@@ -522,7 +522,7 @@ def test_the_only_class_on_file_is_refused_when_it_is_not_the_ticker_s():
 def test_an_unlisted_preferred_dimension_is_not_assigned_to_common_by_default():
     """ELDN's only dimensioned EPS member is Series X convertible preferred.
     'Only one' does not make a clearly non-common security the listed common."""
-    from screener.normalize import _unambiguous_dimensioned
+    from screener.engine.normalize import _unambiguous_dimensioned
 
     sidecar = dimensioned("EarningsPerShareDiluted", "USD/shares", [dict(
         classed_entry(
@@ -535,7 +535,7 @@ def test_an_unlisted_preferred_dimension_is_not_assigned_to_common_by_default():
 def test_a_named_but_unmatched_class_is_withheld():
     """A ticker/cover naming Class A is contradictory evidence when the sidecar
     offers only Class B; it is not permission to take the lone wrong class."""
-    from screener.normalize import _registered_class_title, _unambiguous_dimensioned
+    from screener.engine.normalize import _registered_class_title, _unambiguous_dimensioned
 
     sidecar = dimensioned("EarningsPerShareDiluted", "USD/shares", [dict(
         classed_entry("2025-01-01", "2025-12-31", -28.77,

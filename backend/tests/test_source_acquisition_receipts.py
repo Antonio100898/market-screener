@@ -5,11 +5,11 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from screener.durable_jobs import DurableJobRepository, LeaseToken, _SOURCE_RECEIPT_PREFIX
-from screener.source_observations import (
+from screener.scheduler.durable_jobs import DurableJobRepository, LeaseToken, _SOURCE_RECEIPT_PREFIX
+from screener.ingest.source_observations import (
     SourceAcquisitionReceipt, SourceItemIdentity, SourceObservationRepository,
 )
-from screener.source_validity import SourceDeliveryRecord
+from screener.ingest.source_validity import SourceDeliveryRecord
 
 
 NOW = datetime(2026, 10, 9, 12, tzinfo=timezone.utc)

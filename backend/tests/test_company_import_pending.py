@@ -3,8 +3,8 @@ from copy import deepcopy
 
 import pytest
 
-from screener.company_availability import validate_unavailable_row
-from screener.company_import import DerivationError
+from screener.ingest.company_availability import validate_unavailable_row
+from screener.ingest.company_import import DerivationError
 from test_company_import import retained, _importer, _sec
 
 

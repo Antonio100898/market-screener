@@ -10,15 +10,15 @@ import httpx
 import pytest
 
 from screener.storage.artifacts import EvidenceArtifact
-from screener.durable_jobs import DurableJobRecord, LeaseToken
-from screener.edinet_ingestion import (
+from screener.scheduler.durable_jobs import DurableJobRecord, LeaseToken
+from screener.ingest.edinet_ingestion import (
     EdinetListDiscoveryHandler,
     EdinetResourcePending,
     EdinetResourceFetchHandler,
 )
-from screener.job_runtime import JobContext
+from screener.scheduler.job_runtime import JobContext
 from screener.storage.object_store import VerifiedObject
-from screener.shared_companies import SnapshotArtifact
+from screener.ingest.shared_companies import SnapshotArtifact
 from screener.sources.edinet import (
     EdinetClient,
     EdinetError,
@@ -555,7 +555,7 @@ def _mapped_facts(record, _archive, *, ticker):
 
 def _resource_handler(monkeypatch, *, observations=None, derive=None, client=None):
     monkeypatch.setattr(
-        "screener.edinet_ingestion.build_edinet_companyfacts", _mapped_facts
+        "screener.ingest.edinet_ingestion.build_edinet_companyfacts", _mapped_facts
     )
     observations = observations or ResourceObservations()
     companies = ResourceCompanies()

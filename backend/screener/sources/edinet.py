@@ -378,7 +378,7 @@ def directors(archive: bytes, document_id: str) -> list[dict]:
 
 def xbrl_facts(archive: bytes, document_id: str) -> list[dict]:
     """Keep numeric facts and unreadable debt disclosures with exact source scope."""
-    from ..normalize import debt_evidence_roles
+    from ..engine.normalize import debt_evidence_roles
     from .inline_xbrl import _native_context, _native_namespace_scopes, _native_qname
     facts = []
     for filename, content, root in _instances(archive, document_id):
@@ -440,7 +440,7 @@ def xbrl_facts(archive: bytes, document_id: str) -> list[dict]:
 
 def issuer_class_evidence(archive: bytes, document_id: str, entity_id: str) -> list:
     """Qualify exhaustive issuer class tables at their actual annual endpoints."""
-    from ..models import IssuerClassEvidence, XmlTextBlockTableLocation
+    from ..engine.models import IssuerClassEvidence, XmlTextBlockTableLocation
     from .statements import _Tables, _grid
 
     def normalized(text):

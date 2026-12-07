@@ -9,12 +9,13 @@ from time import monotonic, sleep
 import pytest
 from sqlalchemy import func, select, text, update
 
-from screener import figure_history as history, store
-from screener.captured_assembly import engine_identity
-from screener.durable_jobs import LeaseLost
-from screener.postgres import exact_figure_bundle, priced_security, source_item
-from screener.shared_companies import SnapshotArtifact
-from screener.source_observations import SourceItemIdentity
+from screener.ingest import figure_history as history
+from screener.engine import store
+from screener.ingest.captured_assembly import engine_identity
+from screener.scheduler.durable_jobs import LeaseLost
+from screener.db.postgres import exact_figure_bundle, priced_security, source_item
+from screener.ingest.shared_companies import SnapshotArtifact
+from screener.ingest.source_observations import SourceItemIdentity
 from test_primary_input_transport_storage import database_url, storage, planned_flow
 from test_sec_ingestion_storage import NOW
 
@@ -149,7 +150,7 @@ def test_original_captured_occurrences_survive_source_current_change_without_io_
         assert restored.observation.source_observation_id == native.observation.source_observation_id
         assert restored.delivery.occurrence_id != native.delivery.occurrence_id
     monkeypatch.setattr(flow.objects, "read_verified", lambda *args: pytest.fail("writer read object bytes"))
-    from screener import primary_input_transport
+    from screener.ingest import primary_input_transport
     monkeypatch.setattr(primary_input_transport.PrimaryInputTransport, "resolve", lambda *args, **kwargs: pytest.fail("writer resolved source bodies"))
     monkeypatch.setattr(primary_input_transport.evidence.sec_json, "decode_company_facts", lambda *args, **kwargs: pytest.fail("writer decoded CF body"))
     monkeypatch.setattr(primary_input_transport.evidence.inline_xbrl, "read_native_numeric", lambda *args, **kwargs: pytest.fail("writer parsed native body"))
@@ -166,7 +167,7 @@ def test_fresh_process_retained_native_load_and_new_repository_proof_recovery(st
 import sys
 from sqlalchemy import create_engine
 from screener.storage.storage_config import StorageSettings
-from screener.figure_history import FigureHistoryRepository
+from screener.ingest.figure_history import FigureHistoryRepository
 engine = create_engine(StorageSettings.from_env().database_url)
 try:
     print(FigureHistoryRepository(engine).load(int(sys.argv[1])).model_dump_json())

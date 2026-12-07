@@ -8,7 +8,7 @@ import zipfile
 import pytest
 
 from screener.checks import audit
-from screener import evidence, sync
+from screener.engine import evidence, sync
 from tests.test_jgaap_parent_equity import _archive, _bundle
 from helpers import source_files, store_edinet_archive
 

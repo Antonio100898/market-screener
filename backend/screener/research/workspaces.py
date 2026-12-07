@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from sqlalchemy import insert, select, text, update
 from sqlalchemy.engine import Engine
 
-from ..postgres import research_identity, research_user, research_workspace, research_workspace_revision
+from ..db.postgres import research_identity, research_user, research_workspace, research_workspace_revision
 from .workspace_config import validate_config
 
 

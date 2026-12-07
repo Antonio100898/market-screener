@@ -6,9 +6,9 @@ from types import SimpleNamespace
 import pytest
 from sqlalchemy import func, select
 
-from screener.durable_jobs import LeaseLost, LeaseToken
-from screener.postgres import issuer, priced_security, company_snapshot, company_snapshot_artifact, current_company_snapshot
-from screener.shared_companies import IdentityConflict, RegisteredIdentity
+from screener.scheduler.durable_jobs import LeaseLost, LeaseToken
+from screener.db.postgres import issuer, priced_security, company_snapshot, company_snapshot_artifact, current_company_snapshot
+from screener.ingest.shared_companies import IdentityConflict, RegisteredIdentity
 from test_shared_companies import repository, _count
 
 

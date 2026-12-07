@@ -1,5 +1,5 @@
 """Applicability profile and the filing questions a row must disclose."""
-from screener.profiles import (PROFILE_FINANCIAL, PROFILE_OPERATING, PROFILE_REVIEW,
+from screener.engine.profiles import (PROFILE_FINANCIAL, PROFILE_OPERATING, PROFILE_REVIEW,
                                PROFILE_SPECIAL, PROFILE_UTILITY, enrich, profile_for)
 
 

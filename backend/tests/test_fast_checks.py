@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from screener.checks import gate, quick
-from screener import jobs, payload, store, sync, workers
+from screener.engine import jobs, payload, store, sync, workers
 from screener.sources import parsed_cache
 from screener.sources.edinet_mapper import build_edinet_companyfacts
 from tests.helpers import source_files, store_edinet_archive
@@ -60,7 +60,7 @@ def test_parse_cache_drops_entries_written_by_other_mapping_code(tmp_path, monke
 
 
 def test_fingerprint_moves_with_the_engine_vocabulary_the_mapper_reads(monkeypatch):
-    from screener import normalize
+    from screener.engine import normalize
     before = parsed_cache._function_text(normalize.debt_evidence_roles, set())
     monkeypatch.setattr(normalize, "_INTEREST_EVIDENCE_TAGS", frozenset({"Other"}))
     assert parsed_cache._function_text(normalize.debt_evidence_roles, set()) != before

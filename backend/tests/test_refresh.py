@@ -3,7 +3,7 @@ from datetime import datetime, time, timezone
 
 import pytest
 
-from screener import refresh
+from screener.scheduler import refresh
 
 
 def test_today_run_is_due_from_its_local_time_and_keeps_one_identity():

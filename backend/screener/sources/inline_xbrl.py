@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Mapping
 from urllib.parse import unquote, urlparse
 
-from ..models import (CapturedSource, NativeContext, NativeDimension, NativeInlineOrdinalLocation,
+from ..engine.models import (CapturedSource, NativeContext, NativeDimension, NativeInlineOrdinalLocation,
                       NativeNumericInput, NativeNumericRequest, NativeSource, NativeXmlOrdinalLocation)
 
 

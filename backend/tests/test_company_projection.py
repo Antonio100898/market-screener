@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from screener.company_projection import (
+from screener.publish.company_projection import (
     eps_evidence, pe3, project_companies, return_quality_percentiles,
 )
 

@@ -2,7 +2,7 @@ from decimal import Decimal
 
 import pytest
 
-from screener.normalize import build_snapshot
+from screener.engine.normalize import build_snapshot
 from screener.sources import edinet_mapper
 
 
@@ -528,7 +528,7 @@ def test_standalone_filer_equity_excludes_subscription_rights(monkeypatch):
 
 
 def test_adapter_bundle_absence_never_becomes_an_assumed_zero():
-    from screener import normalize
+    from screener.engine import normalize
 
     facts = {"canonical": {"Assets": {"units": {"JPY": [{
         "val": 100, "end": "2026-03-31", "form": "JP-AR", "filed": "2026-06-19"}]}}}}
@@ -538,7 +538,7 @@ def test_adapter_bundle_absence_never_becomes_an_assumed_zero():
 
 
 def test_every_tokyo_industry_maps_to_a_screener_sector():
-    from screener import sectors
+    from screener.engine import sectors
 
     assert len(sectors.JPX_SECTORS) == 33
     assert set(sectors.JPX_SECTORS.values()) <= set(sectors.all_sectors())
@@ -605,7 +605,7 @@ def test_retained_jgaap_cash_purchases_and_depreciation_keep_separate_source_row
     assert owner.annual[2025].diluted_shares is None
     assert owner.annual[2025].free_cash_flow_per_share is None
 
-    from screener.sync import _owner_earnings_row
+    from screener.engine.sync import _owner_earnings_row
 
     bridge = _owner_earnings_row(snapshot)["annual_per_share"]["2025"]["cash_flow_bridge"]
     capex = bridge["total_capital_expenditure"]
@@ -694,8 +694,8 @@ def test_direct_jgaap_cash_equivalents_do_not_relabel_cash_and_deposits(monkeypa
 
 
 def test_tse_quote_currency_does_not_follow_a_usd_statement(monkeypatch):
-    from screener import sync
-    from screener.evidence import EvidenceBundle
+    from screener.engine import sync
+    from screener.engine.evidence import EvidenceBundle
 
     raw = [
         _fact("jpigp_cor", "AssetsIFRS", 100, start=None, unit="USD"),

@@ -14,17 +14,17 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import create_engine, event, select, text
 
-from screener import sync, store
+from screener.engine import sync, store
 from screener.storage.artifacts import store_evidence
-from screener.captured_assembly import CapturedCanonicalPreparer, engine_identity
-from screener.company_import import _canonical_json
-from screener.durable_jobs import LeaseLost
-from screener.models import CapturedSource
+from screener.ingest.captured_assembly import CapturedCanonicalPreparer, engine_identity
+from screener.ingest.company_import import _canonical_json
+from screener.scheduler.durable_jobs import LeaseLost
+from screener.engine.models import CapturedSource
 from screener.storage.object_store import ImmutableObjectStore, ObjectVerificationError, create_s3_client
-from screener.postgres import durable_job
-from screener.primary_input_plan import PlanDependency, PrimaryInputPlan, encode_primary_plan
-from screener.shared_companies import SnapshotArtifact
-from screener.source_observations import SourceItemIdentity
+from screener.db.postgres import durable_job
+from screener.ingest.primary_input_plan import PlanDependency, PrimaryInputPlan, encode_primary_plan
+from screener.ingest.shared_companies import SnapshotArtifact
+from screener.ingest.source_observations import SourceItemIdentity
 from screener.sources.sec_json import decode_company_facts, ORIGIN_KEY
 from screener.storage.storage_config import StorageSettings
 from test_native_primary_inputs import fixture, mapping
@@ -85,7 +85,7 @@ def planned_flow(storage, key='planned', *, missing_native=False):
         item_outcome_key='plan:filing', state='present', artifact_sha256=filing_artifact.content_sha256,
         source_url='https://www.sec.gov/Archives/synthetic-historical.idx', detected_at=NOW,
         metadata=dict(cik=cik, accession=source.accession, form=source.form, filing_date=source.filed.isoformat()))
-    from screener.sec_ingestion import _SecResource, _resource_metadata
+    from screener.ingest.sec_ingestion import _SecResource, _resource_metadata
     native_resource = _SecResource('primary_document', 'resource', source.accession + '/native-primary', url, True)
     native = flow.source.record(flow.root_claim.lease,
         item=SourceItemIdentity('SEC', 'resource', source.accession + '/native-primary', cik, filing.item.source_item_id),
@@ -262,16 +262,16 @@ def test_real_fresh_process_pair3_recovery_without_network_build_or_current(stor
 import json,sys,threading
 from datetime import datetime
 from sqlalchemy import create_engine,select
-from screener import sync
+from screener.engine import sync
 from screener.storage.artifacts import SqlArtifactRepository
-from screener.durable_jobs import DurableJobRepository,LeaseToken,_job_record
-from screener.figure_history import FigureHistoryRepository
-from screener.job_runtime import JobContext
+from screener.scheduler.durable_jobs import DurableJobRepository,LeaseToken,_job_record
+from screener.ingest.figure_history import FigureHistoryRepository
+from screener.scheduler.job_runtime import JobContext
 from screener.storage.object_store import ImmutableObjectStore,create_s3_client
-from screener.postgres import durable_job
-from screener.sec_ingestion import SecCandidateStageHandler
-from screener.shared_companies import SharedCompanyRepository
-from screener.source_observations import SourceObservationRepository
+from screener.db.postgres import durable_job
+from screener.ingest.sec_ingestion import SecCandidateStageHandler
+from screener.ingest.shared_companies import SharedCompanyRepository
+from screener.ingest.source_observations import SourceObservationRepository
 from screener.storage.storage_config import StorageSettings
 data=json.load(sys.stdin); engine=create_engine(data['url']); clock=lambda:datetime.fromisoformat(data['now'])
 def forbidden(*args,**kwargs):raise AssertionError('offline recovery invoked forbidden owner')

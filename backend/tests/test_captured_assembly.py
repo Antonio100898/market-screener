@@ -9,13 +9,13 @@ from helpers import GAAP, facts_doc
 from test_market_captures import Repository
 from test_object_store import MemoryS3
 from test_shared_companies import repository, _company
-from screener import store, sync
+from screener.engine import store, sync
 from screener.storage.artifacts import store_evidence
-from screener.captured_assembly import CapturedCanonicalPreparer, PreparationUnavailable, engine_identity, RECIPE_MEDIA_TYPE
-from screener.company_import import _canonical_json
-from screener.evidence import EvidenceBundle
+from screener.ingest.captured_assembly import CapturedCanonicalPreparer, PreparationUnavailable, engine_identity, RECIPE_MEDIA_TYPE
+from screener.ingest.company_import import _canonical_json
+from screener.engine.evidence import EvidenceBundle
 from screener.storage.object_store import ImmutableObjectStore, ObjectVerificationError
-from screener.shared_companies import SnapshotArtifact
+from screener.ingest.shared_companies import SnapshotArtifact
 
 
 @pytest.fixture
@@ -141,7 +141,7 @@ def test_source_observation_must_bind_same_company_and_artifact(preparation):
 
 
 def test_market_missing_recipe_cannot_fall_back_to_network(preparation,monkeypatch):
-    from screener.market_captures import MarketCaptureError
+    from screener.ingest.market_captures import MarketCaptureError
     service,retain,recipe,_=preparation
     recipe['members'][0]['market_recipe_sha256']='e'*64
     monkeypatch.setattr('httpx.Client.get',lambda *_args,**_kwargs:(_ for _ in ()).throw(AssertionError('live HTTP')))
@@ -159,7 +159,7 @@ def test_checkpoint_verification_rejects_missing_output_and_wrong_recipe(prepara
 def test_changed_code_during_prepare_is_unavailable(preparation,monkeypatch):
     service,retain,recipe,_=preparation
     identities=iter([recipe['engine_identity_sha256'],'0'*64])
-    monkeypatch.setattr('screener.captured_assembly.engine_identity',lambda:next(identities))
+    monkeypatch.setattr('screener.ingest.captured_assembly.engine_identity',lambda:next(identities))
     with pytest.raises(PreparationUnavailable,match='changed'):service.prepare(retain(recipe))
 
 
@@ -218,7 +218,7 @@ def test_raw_cover_uses_exact_filing_form_or_stays_unavailable(preparation, monk
     def identity(_submissions, **kwargs):
         seen.append(kwargs['form'])
         return 'TEST', 'NYSE', None
-    monkeypatch.setattr('screener.captured_assembly._security_identity', identity)
+    monkeypatch.setattr('screener.ingest.captured_assembly._security_identity', identity)
     if present:
         service.prepare(retain(recipe))
         assert seen == ['40-F']
@@ -231,7 +231,7 @@ def test_raw_cover_uses_exact_filing_form_or_stays_unavailable(preparation, monk
 def test_completed_checkpoint_cannot_cross_running_engine_change(preparation, monkeypatch):
     service, retain, recipe, _ = preparation
     recipe_sha = retain(recipe); output = service.prepare(recipe_sha)
-    monkeypatch.setattr('screener.captured_assembly.engine_identity', lambda: '0'*64)
+    monkeypatch.setattr('screener.ingest.captured_assembly.engine_identity', lambda: '0'*64)
     with pytest.raises(PreparationUnavailable, match='checkpoint engine'):
         service.verify(output, recipe_sha)
 
@@ -246,19 +246,19 @@ def test_checkpoint_cannot_replace_immutable_graph_metadata(preparation, field, 
         service.verify(retain(output), recipe_sha)
 
 
-@pytest.mark.parametrize('changed_file', ['captured_assembly.py', 'sources/sec_json.py', 'sources/sec_submission.py', 'exact_annual.py',
-                                        'storage/artifacts.py', 'primary_input_plan.py', 'primary_input_transport.py',
-                                        'figure_history.py', 'source_observations.py', 'source_validity.py',
-                                        'durable_jobs.py', 'postgres.py', 'shared_companies.py'])
+@pytest.mark.parametrize('changed_file', ['ingest/captured_assembly.py', 'sources/sec_json.py', 'sources/sec_submission.py', 'ingest/exact_annual.py',
+                                        'storage/artifacts.py', 'ingest/primary_input_plan.py', 'ingest/primary_input_transport.py',
+                                        'ingest/figure_history.py', 'ingest/source_observations.py', 'ingest/source_validity.py',
+                                        'scheduler/durable_jobs.py', 'db/postgres.py', 'ingest/shared_companies.py'])
 def test_engine_identity_binds_reconstruction_source_known_manifest(monkeypatch, changed_file):
     from pathlib import Path
-    from screener import captured_assembly
-    root = Path(captured_assembly.__file__).parent
-    names = ('storage/artifacts.py','primary_input_plan.py','primary_input_transport.py',
-        'figure_history.py','source_observations.py','source_validity.py',
-        'durable_jobs.py','postgres.py','shared_companies.py',
-        'balance.py','company_import.py','evidence.py','market_captures.py','models.py',
-        'normalize.py','sec_ingestion.py','store.py','sync.py','captured_assembly.py','exact_annual.py',
+    from screener.ingest import captured_assembly
+    root = Path(captured_assembly.__file__).parents[1]
+    names = ('storage/artifacts.py','ingest/primary_input_plan.py','ingest/primary_input_transport.py',
+        'ingest/figure_history.py','ingest/source_observations.py','ingest/source_validity.py',
+        'scheduler/durable_jobs.py','db/postgres.py','ingest/shared_companies.py',
+        'engine/balance.py','ingest/company_import.py','engine/evidence.py','ingest/market_captures.py','engine/models.py',
+        'engine/normalize.py','ingest/sec_ingestion.py','engine/store.py','engine/sync.py','ingest/captured_assembly.py','ingest/exact_annual.py',
         'sources/cover.py','sources/edinet.py','sources/edinet_mapper.py',
         'sources/inline_xbrl.py','sources/jpx.py','sources/prices.py','sources/sec_json.py','sources/sec_submission.py')
     paths = [root / name for name in names]

@@ -5,7 +5,7 @@ from decimal import Decimal
 
 import pytest
 
-from screener.normalize import (UnsupportedFilerError,
+from screener.engine.normalize import (UnsupportedFilerError,
                                 _current_operating_lease_liability,
                                 _fy_label, build_snapshot)
 from helpers import *  # noqa: F403 — the shared fixtures, by design
@@ -23,7 +23,7 @@ def test_balance_sheet_uses_latest_period_end():
 
 
 def test_bank_short_term_funding_uses_rollup_without_double_counting():
-    from screener.normalize import _short_term_debt
+    from screener.engine.normalize import _short_term_debt
 
     def point(value, end="2026-06-30"):
         return tagdata("USD", [inst(end, value, accn="bank-q2", filed="2026-08-01")])
@@ -46,7 +46,7 @@ def test_bank_short_term_funding_uses_rollup_without_double_counting():
 
 
 def test_later_exact_scale_comparative_cannot_corrupt_balance_history():
-    from screener.normalize import (
+    from screener.engine.normalize import (
         _annual_balances, _latest_instant, _taxonomy_at_end,
     )
 
@@ -483,7 +483,7 @@ def test_finkle_three_way_fcf_reconciliation_matches_or_exposes_the_gap():
     gaap["NetCashProvidedByUsedInOperatingActivities"] = tagdata("USD", [
         dur("2025-01-01", "2025-12-31", 87e9, accn="k25", filed="2026-02-15")])
 
-    from screener.sync import _owner_earnings_row
+    from screener.engine.sync import _owner_earnings_row
     payload = _owner_earnings_row(build(gaap))
     reconciliation = payload["fcf_reconciliation"]
 
@@ -634,7 +634,7 @@ def test_explicit_absent_debt_opt_in_reaches_owner_capital_and_dashboard_fields(
     short-term-debt input used to separate interest-bearing from operating current
     liabilities; otherwise the UI says debt-free while its capital returns stay blank.
     """
-    from screener.sync import _derive
+    from screener.engine.sync import _derive
 
     gaap = {k: v for k, v in OE_GAAP.items() if k != "DebtCurrent"}
     strict = build_snapshot("TEST", "0000000001", facts_doc(gaap))
@@ -660,7 +660,7 @@ def test_explicit_absent_debt_opt_in_reaches_owner_capital_and_dashboard_fields(
 
 def test_explicit_short_debt_zero_keeps_filed_long_debt_in_combined_ratio():
     """EPAM-shaped: noncurrent debt is filed, while the current bucket is silent."""
-    from screener.sync import _derive
+    from screener.engine.sync import _derive
 
     gaap = {k: v for k, v in OE_GAAP.items() if k != "DebtCurrent"}
     gaap["LongTermDebtNoncurrent"] = tagdata("USD", [
@@ -776,7 +776,7 @@ def test_owner_cash_diagnostics_remain_separate_and_period_aligned():
     assert float(oe.acquisitions_to_capex_10) == pytest.approx(10 / 12 * 100)
     assert float(oe.annual[2025].expanded_free_cash_flow_per_share.value) == 5.8
 
-    from screener.sync import _owner_earnings_row
+    from screener.engine.sync import _owner_earnings_row
     bridge = _owner_earnings_row(build(gaap))["annual_per_share"]["2025"][
         "cash_flow_bridge"]
     assert bridge["net_income"][0] == 70e9
@@ -816,7 +816,7 @@ def test_annual_cash_bridge_residual_absorbs_unseparated_stock_compensation():
             accn="k25", filed="2026-02-15"),
     ])
 
-    from screener.sync import _owner_earnings_row
+    from screener.engine.sync import _owner_earnings_row
     bridge = _owner_earnings_row(build(gaap))["annual_per_share"]["2025"][
         "cash_flow_bridge"]
 
@@ -853,7 +853,7 @@ def test_working_capital_cash_effect_reconstructs_complete_jnj_statement_family(
     assert fact is not None
     assert "complete reported component family" in fact.provenance.concept
 
-    from screener.sync import _owner_earnings_row
+    from screener.engine.sync import _owner_earnings_row
     bridge = _owner_earnings_row(snapshot)["annual_per_share"]["2025"][
         "cash_flow_bridge"]
 
@@ -865,7 +865,7 @@ def test_working_capital_cash_effect_reconstructs_complete_jnj_statement_family(
 
 
 def test_working_capital_cash_effect_uses_complete_amat_statement_family():
-    from screener.normalize import _annual_working_capital_cash_effect
+    from screener.engine.normalize import _annual_working_capital_cash_effect
 
     gaap = {}
     accession = "0001628280-25-056742"
@@ -1030,7 +1030,7 @@ def test_working_capital_cash_effect_uses_complete_amat_statement_family():
 def test_verified_working_capital_families_match_published_statement(
     cik, accession, end, cash_rows, permitted_extra,
 ):
-    from screener.normalize import _annual_working_capital_cash_effect
+    from screener.engine.normalize import _annual_working_capital_cash_effect
 
     asset_movements = {
         "IncreaseDecreaseInAccountsReceivable",
@@ -1069,7 +1069,7 @@ def test_operating_capital_balance_change_is_inverted_in_both_directions():
     HNI and Vertiv supply the opposite-direction control.  Pin both signs so a
     future cleanup cannot accidentally restore the raw Company Facts value.
     """
-    from screener.normalize import _annual_working_capital_cash_effect
+    from screener.engine.normalize import _annual_working_capital_cash_effect
 
     gaap = {
         "IncreaseDecreaseInOperatingCapital": tagdata("USD", [
@@ -1089,7 +1089,7 @@ def test_operating_capital_balance_change_is_inverted_in_both_directions():
 
 
 def test_working_capital_effect_rejects_a_repeated_later_scale_error():
-    from screener.normalize import _annual_working_capital_cash_effect
+    from screener.engine.normalize import _annual_working_capital_cash_effect
 
     tag = "IncreaseDecreaseInOperatingCapital"
     gaap = {tag: tagdata("USD", [
@@ -1179,7 +1179,7 @@ def test_buybacks_remain_visible_when_fcf_cannot_be_calculated():
     gaap["WeightedAverageNumberOfDilutedSharesOutstanding"] = tagdata("shares", [
         dur("2025-01-01", "2025-12-31", 10e9, accn="k25", filed="2026-02-15")])
 
-    from screener.sync import _owner_earnings_row
+    from screener.engine.sync import _owner_earnings_row
     bridge = _owner_earnings_row(build(gaap))["annual_per_share"]["2025"][
         "cash_flow_bridge"]
 
@@ -1199,7 +1199,7 @@ def test_annual_cash_bridge_residual_absorbs_unseparated_working_capital():
             accn="k25", filed="2026-02-15"),
     ])
 
-    from screener.sync import _owner_earnings_row
+    from screener.engine.sync import _owner_earnings_row
     bridge = _owner_earnings_row(build(gaap))["annual_per_share"]["2025"][
         "cash_flow_bridge"]
 
@@ -1254,7 +1254,7 @@ def test_nopat_accepts_only_an_exactly_reconciled_operating_income_fallback():
     operating = snapshot.annual_operating_income[2025]
     assert float(operating.value) == 100e9
     assert "derived and reconciled" in operating.provenance.concept
-    from screener.sync import _source
+    from screener.engine.sync import _source
     source = _source(operating)
     assert "derived and reconciled" in source["concept"]
     assert {part["tag"] for part in source["components"]} == {
@@ -1299,7 +1299,7 @@ def test_biotechne_comparative_operating_income_scale_is_reconciled():
             tagdata("USD", [annual(160_662_000)]),
     }
 
-    from screener.normalize import _annual_operating_income
+    from screener.engine.normalize import _annual_operating_income
     operating = _annual_operating_income(gaap)[2013]
     assert float(operating.value) == 158_469_000
     assert "exact 1000x presentation-scale contradiction" in (
@@ -1338,7 +1338,7 @@ def test_dolphin_hidden_three_dollar_gross_profit_is_withheld():
         "GrossProfit": tagdata("USD", [annual(3)]),
     }
 
-    from screener.normalize import _annual_gross_profit
+    from screener.engine.normalize import _annual_gross_profit
     assert 2022 not in _annual_gross_profit(gaap)
 
     # Small results are not rejected merely for being unusual.  If the three
@@ -1368,7 +1368,7 @@ def test_dolphin_repeated_hidden_gross_profit_series_is_withheld():
         ]),
     }
 
-    from screener.normalize import _annual_gross_profit
+    from screener.engine.normalize import _annual_gross_profit
     assert _annual_gross_profit(gaap) == {}
 
     # Repetition alone is not a rejection: if revenue less cost supports the
@@ -1547,7 +1547,7 @@ def test_annual_nopat_uses_both_pretax_geographies_when_direct_tag_ends():
 
 def test_ten_year_operating_return_history_discloses_each_zero_assumption():
     """The UI history gets ten real calculations, not ten repeated latest values."""
-    from screener.sync import _derive
+    from screener.engine.sync import _derive
 
     fiscal_years = range(2016, 2026)
     balance_years = range(2015, 2026)
@@ -1678,7 +1678,7 @@ def test_detail_zero_mode_fills_every_missing_operating_return_input():
 
 def test_negative_nopat_is_not_published_as_a_lower_bound():
     """A larger denominator lowers a positive return but raises a negative one."""
-    from screener.sync import _derive
+    from screener.engine.sync import _derive
 
     gaap = {k: v for k, v in OE_GAAP.items()
             if k not in ("Goodwill", "IntangibleAssetsNetExcludingGoodwill",
@@ -1695,7 +1695,7 @@ def test_negative_nopat_is_not_published_as_a_lower_bound():
 
 def test_denominator_floor_blocks_partial_estimate_from_discovery_payload():
     """A spectacular RONTA alone must not bypass a correctly withheld ROIC."""
-    from screener.sync import _derive
+    from screener.engine.sync import _derive
 
     gaap = {k: v for k, v in OE_GAAP.items()
             if k not in ("Goodwill", "IntangibleAssetsNetExcludingGoodwill",
@@ -1783,7 +1783,7 @@ def test_ronta_uses_nopat_over_exact_average_net_tangible_operating_assets():
     assert "OtherLongTermInvestments" in (
         oe.net_tangible_operating_assets_ending.provenance.tag)
 
-    from screener.sync import _owner_earnings_row
+    from screener.engine.sync import _owner_earnings_row
     payload = _owner_earnings_row(build(gaap))
     assert payload["average_net_tangible_operating_assets"] == 685e9
     assert payload["ronta"] == pytest.approx(75 / 685 * 100)
@@ -1854,7 +1854,7 @@ def test_ronta_treats_lease_liabilities_as_financing_and_exposes_neutral_view():
     assert without_current_lease.conservative_operating_returns[2025].ronta is None
     assert without_current_lease.conservative_operating_returns[2025].lease_neutral_ronta is None
 
-    from screener.sync import _operating_return_history
+    from screener.engine.sync import _operating_return_history
     cell = _operating_return_history(snapshot)[2025]
     assert cell["average_net_tangible_operating_assets"] == 707.5e9
     assert cell["average_lease_neutral_net_tangible_operating_assets"] == 597.5e9
@@ -1908,7 +1908,7 @@ def test_nonpositive_average_ntoa_makes_ronta_not_meaningful_in_detail_mode():
     assert annual.ronta is None
     assert any("displays N/M" in caveat for caveat in annual.caveats)
 
-    from screener.sync import _derive
+    from screener.engine.sync import _derive
     status, row = _derive(
         "0000000001", "TEST", facts_doc(gaap), assume_absent_zero=True)
     assert status == "ok"
@@ -1975,7 +1975,7 @@ def test_epd_shape_keeps_owner_estimates_distinct_from_standard_fcf():
     assert float(oe.maintenance_estimate.value) == pytest.approx(5.810e9)
     assert float(oe.free_cash_flow.value) == pytest.approx(2.965e9)
 
-    from screener.sync import _owner_earnings_row
+    from screener.engine.sync import _owner_earnings_row
     payload = _owner_earnings_row(snapshot)
     assert payload["status"] == "ESTIMATE_ONLY"
     assert payload["owner_earnings"] is None and payload["roic"] is None
@@ -2035,7 +2035,7 @@ def test_owner_earnings_per_share_keeps_each_complete_audited_year():
     assert len(annual[2025].all_capex_floor.provenance.components) == 3
     assert len(annual[2025].maintenance_estimate_per_share.provenance.components) == 2
 
-    from screener.sync import _owner_earnings_row
+    from screener.engine.sync import _owner_earnings_row
     payload = _owner_earnings_row(snapshot)
     cell = payload["annual_per_share"]["2024"]
     assert cell["all_capex_floor_per_share"] == 6.6
@@ -2051,7 +2051,7 @@ def test_owner_earnings_per_share_keeps_each_complete_audited_year():
 
 
 def test_owner_earnings_keeps_an_eleventh_year_for_the_averaged_cagr_basis():
-    from screener.sync import _owner_earnings_row
+    from screener.engine.sync import _owner_earnings_row
 
     gaap = dict(OE_GAAP)
     years = range(2015, 2026)
@@ -2136,7 +2136,7 @@ def test_owner_earnings_retains_proved_same_period_da_scale_fusb_pattern():
     assert any("FY2023 (1000000x)" in caveat
                for caveat in snapshot.owner_earnings.caveats)
 
-    from screener.sync import _owner_earnings_row
+    from screener.engine.sync import _owner_earnings_row
     bridge = _owner_earnings_row(snapshot)["annual_per_share"]["2023"][
         "cash_flow_bridge"]
     assert bridge["depreciation_and_amortisation"][:5] == [
@@ -2161,7 +2161,7 @@ def test_owner_earnings_retains_proved_same_period_da_scale_fusb_pattern():
 
 
 def test_da_scale_guard_preserves_normal_restatements_and_unproved_endpoints():
-    from screener.normalize import (_annual_union,
+    from screener.engine.normalize import (_annual_union,
                                     _reconcile_depreciation_scale)
 
     tag = "DepreciationAndAmortization"
@@ -2337,7 +2337,7 @@ def test_no_classified_balance_sheet_yields_earnings_without_a_return():
 
 
 def test_bvps_keeps_intangibles_that_tbvps_removes():
-    from screener.sync import _bvps, _tbvps
+    from screener.engine.sync import _bvps, _tbvps
     s = build()
     # assets 1000 - liabilities 400 = 600 over 10B shares
     assert _bvps(s) == 60.0
@@ -2363,7 +2363,7 @@ def test_historical_tbv_never_turns_a_missing_deduction_into_zero():
         "Goodwill": tagdata("USD", [
             inst("2025-12-31", 50, form="10-K", accn="k25", filed="2026-02-15")]),
     }
-    from screener.normalize import (
+    from screener.engine.normalize import (
         _annual_eps, _annual_net_income, annual_ratios,
     )
     eps, income = _annual_eps(gaap), _annual_net_income(gaap)
@@ -2386,7 +2386,7 @@ def test_historical_book_uses_the_snapshot_selected_share_class():
     """A dimensioned weighted count is already filing-backed and class-matched by
     the snapshot. Recomputing from Company Facts here loses that axis and blanks
     Berkshire's historical P/B and P/TBV."""
-    from screener.normalize import (
+    from screener.engine.normalize import (
         _annual_eps, _annual_net_income, _annual_share_counts, annual_ratios,
     )
 
@@ -2424,7 +2424,7 @@ def test_historical_book_uses_the_snapshot_selected_share_class():
 
 
 def test_finkle_roe_uses_average_equity_and_debt_ratio_uses_combined_debt():
-    from screener.normalize import _annual_net_income, annual_ratios
+    from screener.engine.normalize import _annual_net_income, annual_ratios
 
     gaap = {
         "NetIncomeLoss": tagdata("USD", [

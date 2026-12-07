@@ -7,7 +7,7 @@ from dataclasses import asdict
 import pytest
 from pydantic import ValidationError
 
-from screener import figure_history as owner
+from screener.ingest import figure_history as owner
 from screener.storage.artifacts import store_evidence
 from screener.storage.object_store import ImmutableObjectStore
 from tests.test_artifacts import MemoryRepository

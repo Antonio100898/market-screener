@@ -6,10 +6,10 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from screener import publication
-from screener.primary_plan_publication import PrimaryPlanPublicationPreparer, PreparedPrimaryPlan
-from screener.sec_ingestion import SecCandidateStageHandler, _canonical_json
-from screener.shared_companies import SnapshotArtifact
+from screener.publish import publication
+from screener.publish.primary_plan_publication import PrimaryPlanPublicationPreparer, PreparedPrimaryPlan
+from screener.ingest.sec_ingestion import SecCandidateStageHandler, _canonical_json
+from screener.ingest.shared_companies import SnapshotArtifact
 from test_primary_input_transport import registered, resolve
 
 

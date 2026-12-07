@@ -7,13 +7,13 @@ from time import monotonic, sleep
 import pytest
 from sqlalchemy import func, select, text
 
-from screener.complete_accounting import load_accounting
-from screener.display_publication import canonical_bytes
-from screener.durable_jobs import LeaseLost
-from screener.postgres import (data_release, release_company, release_candidate, release_company_source,
+from screener.ingest.complete_accounting import load_accounting
+from screener.publish.display_publication import canonical_bytes
+from screener.scheduler.durable_jobs import LeaseLost
+from screener.db.postgres import (data_release, release_company, release_candidate, release_company_source,
                                durable_job_item, figure_activation_transition, source_item)
-from screener.company_query_schema import release_company_projection
-from screener.publication import (PublicationRepository, PublicationIdentityConflict,
+from screener.db.company_query_schema import release_company_projection
+from screener.publish.publication import (PublicationRepository, PublicationIdentityConflict,
                                   StalePublicationParent, StalePublicationSource)
 from test_publication_storage import storage, _claim, _company, _source, NOW, LEASE, pytestmark
 from test_display_publication_storage import _input
@@ -142,7 +142,7 @@ def test_complete_changed_source_and_final_lease_failure_roll_back(cohort, monke
     c = cohort
     prepared = c['prepare']()
     before = state(c)
-    from screener.figure_history import FigureHistoryRepository
+    from screener.ingest.figure_history import FigureHistoryRepository
     original = FigureHistoryRepository.record_activation_on_connection
     def late_expiry(self, *args, **kwargs):
         result = original(self, *args, **kwargs)

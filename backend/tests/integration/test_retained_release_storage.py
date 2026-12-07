@@ -5,17 +5,17 @@ import pytest
 from sqlalchemy import select
 
 from screener.storage.artifacts import SqlArtifactRepository, store_evidence
-from screener.company_import import ImportedCompany, RetainedArtifact
-from screener.company_queries import CompanyQueryRepository
-from screener.display_publication import DisplayReleasePreparer
-from screener.durable_jobs import DurableJobRepository
+from screener.ingest.company_import import ImportedCompany, RetainedArtifact
+from screener.publish.company_queries import CompanyQueryRepository
+from screener.publish.display_publication import DisplayReleasePreparer
+from screener.scheduler.durable_jobs import DurableJobRepository
 from screener.storage.object_store import ImmutableObjectStore, create_s3_client
-from screener.postgres import (publication_candidate, release_company, release_company_lineage,
+from screener.db.postgres import (publication_candidate, release_company, release_company_lineage,
                                release_company_source, source_item, source_observation)
-from screener.publication import PublicationRepository, PublicationRequired
-from screener.retained_release import RETRIEVAL, RetainedReleaseStep, carried_sources, display_inputs
-from screener.shared_companies import SharedCompanyRepository, SnapshotArtifact
-from screener.source_observations import SourceObservationRepository
+from screener.publish.publication import PublicationRepository, PublicationRequired
+from screener.publish.retained_release import RETRIEVAL, RetainedReleaseStep, carried_sources, display_inputs
+from screener.ingest.shared_companies import SharedCompanyRepository, SnapshotArtifact
+from screener.ingest.source_observations import SourceObservationRepository
 from screener.storage.storage_config import StorageSettings
 
 from test_publication_storage import storage, pytestmark  # noqa: F401  (fixture and skip marker)
@@ -167,7 +167,7 @@ def test_retained_changes_publish_through_candidates_with_lineage_and_history(st
 
 def test_release_serves_assumed_detail_and_says_when_it_shows_strict(storage, monkeypatch):
     from fastapi.testclient import TestClient
-    from screener import retained_release
+    from screener.publish import retained_release
     from screener.api import app as api
     from screener.api import company_query_api
     engine, _ = storage
@@ -217,8 +217,8 @@ def test_release_serves_assumed_detail_and_says_when_it_shows_strict(storage, mo
 
 
 def test_company_leaving_the_export_leaves_the_release_with_its_reason_and_history(storage):
-    from screener.postgres import release_company_exit
-    from screener.publication import PublicationIdentityConflict
+    from screener.db.postgres import release_company_exit
+    from screener.publish.publication import PublicationIdentityConflict
     engine, _ = storage
     objects = _objects()
     importer = FakeImporter(engine, objects)
@@ -264,8 +264,8 @@ def test_company_leaving_the_export_leaves_the_release_with_its_reason_and_histo
 
 
 def test_member_sec_no_longer_lists_leaves_the_release_with_the_p20_reason(storage):
-    from screener.company_import import UnlistedTickerError
-    from screener.retained_release import exit_reasons
+    from screener.ingest.company_import import UnlistedTickerError
+    from screener.publish.retained_release import exit_reasons
     engine, _ = storage
     objects = _objects()
     importer = FakeImporter(engine, objects)

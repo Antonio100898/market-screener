@@ -21,7 +21,7 @@ from sqlalchemy import create_engine, event, select, text, update
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError, OperationalError
 
-from screener.postgres import research_user, research_workspace, research_workspace_revision
+from screener.db.postgres import research_user, research_workspace, research_workspace_revision
 from screener.storage.storage_config import StorageSettings
 from screener.research.workspace_config import validate_config
 from screener.research.workspaces import DisabledResearchUser, VerifiedPrincipal, WorkspaceConflict, WorkspaceNotFound, WorkspaceRepository
@@ -29,7 +29,7 @@ from test_workspace_storage import _client, _serve_test_api
 
 pytestmark = pytest.mark.skipif(os.getenv("RUN_STORAGE_INTEGRATION") != "1", reason="requires real local PostgreSQL")
 ROOT = Path(__file__).resolve().parents[3]
-MIGRATION = ROOT / "api/migrations/versions/20261004_0020_workspace_restore_source.py"
+MIGRATION = ROOT / "backend/migrations/versions/20261004_0020_workspace_restore_source.py"
 
 
 def _upgrade(config):

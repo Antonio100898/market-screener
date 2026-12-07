@@ -1,8 +1,8 @@
 import pytest
 from pydantic import ValidationError
 
-from screener.company_queries import QueryUnavailable, RestartQuery
-from screener.durable_jobs import LeaseLost, LeaseToken
+from screener.publish.company_queries import QueryUnavailable, RestartQuery
+from screener.scheduler.durable_jobs import LeaseLost, LeaseToken
 from screener.research.research_runs import RunConflict
 from screener.research.research_tools import ResearchCompanyTools, ResearchToolStopped
 

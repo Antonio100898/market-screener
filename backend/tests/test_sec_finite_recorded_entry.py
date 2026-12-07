@@ -6,11 +6,11 @@ import json
 
 import pytest
 
-from screener import automatic_ingestion as automatic, sec_inventory_plan as owner
+from screener.ingest import automatic_ingestion as automatic, sec_inventory_plan as owner
 from screener.storage.artifacts import store_evidence
-from screener.figure_history import FigureHistoryRepository
-from screener.sec_ingestion import SecCandidateStageHandler
-from screener.shared_companies import SharedCompanyRepository
+from screener.ingest.figure_history import FigureHistoryRepository
+from screener.ingest.sec_ingestion import SecCandidateStageHandler
+from screener.ingest.shared_companies import SharedCompanyRepository
 from test_sec_finite_result_inspection import case as complete_case, complete_resource, forbid, inspect as inspect_completed
 from test_sec_inventory_plan import fixture_bodies, day_url, NOW
 from test_sec_ingestion import _index, _row

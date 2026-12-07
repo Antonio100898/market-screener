@@ -9,9 +9,9 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from screener import complete_input_plan as owner
+from screener.ingest import complete_input_plan as owner
 from screener.storage.artifacts import store_evidence
-from screener.source_validity import SourceDeliveryRecord
+from screener.ingest.source_validity import SourceDeliveryRecord
 from test_artifacts import MemoryRepository
 from screener.storage.object_store import content_address, VerifiedObject
 
@@ -223,7 +223,7 @@ def test_actual_handler_checkpoint_recovery_and_final_fences(fixture):
 
 
 def test_plan_finite_kind_and_actual_runtime_registration(monkeypatch,tmp_path):
-    from screener import automatic_ingestion as automatic
+    from screener.ingest import automatic_ingestion as automatic
     from test_automatic_ingestion import assembled, request, write_plan
     current,events,resources=assembled(monkeypatch,tmp_path)
     r=request('local-complete-input-resolution');r['parameters']={'complete_plan_sha256':'a'*64}
@@ -319,7 +319,7 @@ def test_exact_bundle_delivery_recurrence_binding(fixture):
 
 
 def test_publication_accessors_use_exact_identity_no_active_or_write():
-    from screener.publication import PublicationRepository
+    from screener.publish.publication import PublicationRepository
     from sqlalchemy.dialects import postgresql
     calls=[]
     class Result:

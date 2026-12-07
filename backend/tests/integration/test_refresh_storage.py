@@ -7,11 +7,12 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from sqlalchemy import func, select
 
-from screener import refresh, store
-from screener.company_queries import CompanyQueryRepository
-from screener.durable_jobs import DurableJobRepository
-from screener.job_runtime import JobContext
-from screener.postgres import data_release
+from screener.scheduler import refresh
+from screener.engine import store
+from screener.publish.company_queries import CompanyQueryRepository
+from screener.scheduler.durable_jobs import DurableJobRepository
+from screener.scheduler.job_runtime import JobContext
+from screener.db.postgres import data_release
 
 from test_publication_storage import storage, pytestmark  # noqa: F401  (fixture and skip marker)
 

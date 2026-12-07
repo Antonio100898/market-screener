@@ -9,8 +9,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from screener import evidence
-from screener.models import AdmittedPrimaryInput, CapturedSource, UnavailablePrimaryInput
+from screener.engine import evidence
+from screener.engine.models import AdmittedPrimaryInput, CapturedSource, UnavailablePrimaryInput
 from screener.sources import sec_json
 from test_native_primary_inputs import CIK, fixture, mapping
 from helpers import source_files

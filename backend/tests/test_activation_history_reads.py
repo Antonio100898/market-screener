@@ -5,8 +5,8 @@ from fastapi.testclient import TestClient
 
 from screener.api import app as api
 from screener.api import company_query_api
-from screener.company_queries import HistoryQuery, InvalidQuery, QueryUnavailable, RestartQuery, HistoryNotFound
-from screener.figure_history import public_history_document, public_history_record, history_name_digest
+from screener.publish.company_queries import HistoryQuery, InvalidQuery, QueryUnavailable, RestartQuery, HistoryNotFound
+from screener.ingest.figure_history import public_history_document, public_history_record, history_name_digest
 
 
 @pytest.mark.parametrize('values', [dict(limit=0), dict(limit=301), dict(limit=True), dict(view='AUTO'),

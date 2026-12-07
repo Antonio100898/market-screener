@@ -1,7 +1,7 @@
 """Delivery identity validation must precede any database connection."""
 import pytest
-from screener.source_observations import SourceObservationRepository
-from screener.source_validity import load_delivery
+from screener.ingest.source_observations import SourceObservationRepository
+from screener.ingest.source_validity import load_delivery
 
 @pytest.mark.parametrize("field",["occurrence_id","source_item_id","source_observation_id"])
 @pytest.mark.parametrize("value",[True,0,-1,"1",1.5])

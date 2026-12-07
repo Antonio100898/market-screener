@@ -6,9 +6,9 @@ from threading import Event
 import pytest
 from sqlalchemy import create_engine, func, select, text
 
-from screener.durable_jobs import DurableJobRepository, LeaseLost
-from screener.postgres import issuer, priced_security, company_snapshot, company_snapshot_artifact, current_company_snapshot
-from screener.shared_companies import SharedCompanyRepository, IdentityConflict
+from screener.scheduler.durable_jobs import DurableJobRepository, LeaseLost
+from screener.db.postgres import issuer, priced_security, company_snapshot, company_snapshot_artifact, current_company_snapshot
+from screener.ingest.shared_companies import SharedCompanyRepository, IdentityConflict
 from test_durable_job_storage import database_url, pytestmark
 
 

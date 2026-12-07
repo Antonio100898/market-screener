@@ -1,7 +1,7 @@
 """Every per-year share count and per-share figure sits on today's split basis."""
 from decimal import Decimal
 
-from screener.normalize import (_with_fiscal_calendar,
+from screener.engine.normalize import (_with_fiscal_calendar,
                                 annual_ratios, build_snapshot)
 
 from helpers import GAAP, OE_GAAP, build, dur, facts_doc, inst, tagdata
@@ -115,7 +115,7 @@ def test_derived_eps_uses_the_split_rebased_count():
 def test_a_restatement_spanning_a_known_split_is_not_a_new_split():
     """AEMD: the year-ago quarter restated 50x spans a known 10x and a new 5x;
     it must not be booked as a third 50x split."""
-    from screener.normalize import _split_factor
+    from screener.engine.normalize import _split_factor
     periods = {
         ("EPS", "2024-04-01", "2025-03-31"): [("2025-06-26", Decimal("-8.58")),
                                               ("2026-06-10", Decimal("-85.8"))],
@@ -131,7 +131,7 @@ def test_a_restatement_spanning_a_known_split_is_not_a_new_split():
 def test_a_corrected_share_count_is_not_a_split_against_the_count_trend():
     """IVPR: a 405,484 count corrected to 3,894,331 looks like a 10:1 split on the
     restated figures, while the company's count fell."""
-    from screener.normalize import _split_factor
+    from screener.engine.normalize import _split_factor
     periods = {("EPS", "2024-01-01", "2024-03-31"): [("2024-05-15", Decimal("-8.97")),
                                                      ("2025-05-15", Decimal("-0.88"))]}
     shares = {

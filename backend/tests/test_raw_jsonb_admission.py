@@ -5,10 +5,10 @@ from types import SimpleNamespace
 import pytest
 from sqlalchemy import select
 
-from screener import sec_ingestion
-from screener.durable_jobs import DurableJobRepository
-from screener.postgres import durable_job_item, source_observation
-from screener.source_observations import SourceObservationRepository
+from screener.ingest import sec_ingestion
+from screener.scheduler.durable_jobs import DurableJobRepository
+from screener.db.postgres import durable_job_item, source_observation
+from screener.ingest.source_observations import SourceObservationRepository
 
 
 class _Result:
@@ -155,8 +155,8 @@ def test_actual_public_checkpoint_forwarding_contract(wrapper, budgeted, monkeyp
     from threading import Event
     from unittest.mock import MagicMock
     from sqlalchemy.engine import Connection
-    from screener.durable_jobs import LeaseToken
-    from screener.job_runtime import JobContext
+    from screener.scheduler.durable_jobs import LeaseToken
+    from screener.scheduler.job_runtime import JobContext
     from test_sec_ingestion import NOW, _job
     engine = object()
     repository = DurableJobRepository(engine)

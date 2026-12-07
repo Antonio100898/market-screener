@@ -1,6 +1,6 @@
 import pytest
 
-from screener.source_validity import SourceValidityRepository, dependency_status
+from screener.ingest.source_validity import SourceValidityRepository, dependency_status
 
 
 @pytest.mark.parametrize("current,state,reason,occurrence,expected", [

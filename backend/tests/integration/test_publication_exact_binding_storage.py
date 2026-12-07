@@ -15,16 +15,16 @@ import pytest
 from sqlalchemy import event, func, select, text, update
 from sqlalchemy.exc import IntegrityError
 
-from screener.durable_jobs import DurableJobRepository, LeaseLost
-from screener.figure_history import FigureHistoryRepository, BundleSource
-from screener.postgres import (active_data_release, data_release, publication_candidate, release_candidate,
+from screener.scheduler.durable_jobs import DurableJobRepository, LeaseLost
+from screener.ingest.figure_history import FigureHistoryRepository, BundleSource
+from screener.db.postgres import (active_data_release, data_release, publication_candidate, release_candidate,
     release_company, release_company_source, release_company_lineage, source_item_current, source_item,
     source_check_occurrence, source_observation, durable_job_item, exact_figure_bundle, company_snapshot)
-from screener.company_query_schema import release_company_projection
-from screener.publication import PublicationRepository, PublicationIdentityConflict, StalePublicationSource
-from screener.source_observations import SourceObservationRepository, SourceItemIdentity
-from screener.source_validity import accepted_witnesses
-from screener.display_publication import DisplayReleasePreparer, PreparedDisplayRelease, canonical_bytes, joined_rows
+from screener.db.company_query_schema import release_company_projection
+from screener.publish.publication import PublicationRepository, PublicationIdentityConflict, StalePublicationSource
+from screener.ingest.source_observations import SourceObservationRepository, SourceItemIdentity
+from screener.ingest.source_validity import accepted_witnesses
+from screener.publish.display_publication import DisplayReleasePreparer, PreparedDisplayRelease, canonical_bytes, joined_rows
 from test_publication_storage import storage, NOW, _claim, _source, _company, _metadata_and_document, pytestmark
 from test_figure_history_storage import bound_bundle
 from test_display_publication_storage import _input
@@ -213,7 +213,7 @@ def test_old_manifest_cannot_authorize_bound_member_and_late_failure_rolls_back_
         parts[-1].publish_display(parts[1], request_key="old-bound", candidate_ids=(candidate.candidate_id,),
             expected_parent_release_id=None, prepared=old, object_store=objects)
     _, _, _, prepared = prepare_display(storage, parts)
-    import screener.publication as owner
+    import screener.publish.publication as owner
     original = owner.insert_release_lineage
     def fail_after(*args, **kwargs):
         original(*args, **kwargs)
@@ -298,7 +298,7 @@ def test_expired_lease_after_witness_lock_wait_rolls_back_then_valid_retry(stora
     jobs.enqueue_scheduled(schedule_key="real-publisher", scheduled_for=now, kind="real-publisher", parameters={}, due_at=now)
     live = jobs.claim_next(owner="real-publisher", lease_duration=timedelta(seconds=1 if expires else 10), allowed_kinds={"real-publisher"})
     repository = PublicationRepository(parts[0])
-    import screener.publication as owner
+    import screener.publish.publication as owner
     original = owner.insert_release_lineage
     entered = Event()
     def wait_late(connection, *args, **kwargs):
@@ -417,9 +417,9 @@ import json,sys
 from datetime import datetime,timezone
 from sqlalchemy import create_engine,select
 from screener.storage.storage_config import StorageSettings
-from screener.publication import PublicationRepository
-from screener.durable_jobs import LeaseToken
-from screener.postgres import release_company_source
+from screener.publish.publication import PublicationRepository
+from screener.scheduler.durable_jobs import LeaseToken
+from screener.db.postgres import release_company_source
 v=json.load(open(sys.argv[1]));engine=create_engine(StorageSettings.from_env().database_url)
 try:
  repo=PublicationRepository(engine,clock=lambda:datetime(2026,10,4,9,tzinfo=timezone.utc));lease=LeaseToken(**v['lease'])

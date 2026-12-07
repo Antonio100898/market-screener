@@ -2,8 +2,8 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from screener.durable_jobs import LeaseToken
-from screener.source_observations import (
+from screener.scheduler.durable_jobs import LeaseToken
+from screener.ingest.source_observations import (
     SourceItemIdentity,
     SourceObservationRepository,
     observation_sha256,

@@ -7,9 +7,9 @@ from types import SimpleNamespace
 import pytest
 from pydantic import ValidationError
 
-from screener import figure_history as history, primary_input_plan as codec
-from screener.captured_assembly import engine_identity
-from screener.primary_input_transport import PrimaryInputTransport
+from screener.ingest import figure_history as history, primary_input_plan as codec
+from screener.ingest.captured_assembly import engine_identity
+from screener.ingest.primary_input_transport import PrimaryInputTransport
 from tests.test_figure_history import example_bundle, validate_changed
 from test_primary_input_transport import registered
 from test_primary_input_plan import wire
@@ -51,7 +51,7 @@ def native_case(registered, monkeypatch):
     case.engine = engine
     case.plan_sha = case.retain(codec.encode_primary_plan(case.plan))
     from screener.storage import artifacts
-    from screener import source_observations
+    from screener.ingest import source_observations
     monkeypatch.setattr(artifacts, "SqlArtifactRepository", lambda actual: case.artifacts)
     monkeypatch.setattr(source_observations, "SourceObservationRepository", lambda actual: case.service.observations)
     return case

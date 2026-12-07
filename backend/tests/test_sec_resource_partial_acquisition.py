@@ -9,13 +9,13 @@ from types import SimpleNamespace as NS
 import pytest
 
 from screener.storage.artifacts import EvidenceArtifact
-from screener.durable_jobs import LeaseToken
-from screener.job_runtime import JobContext
+from screener.scheduler.durable_jobs import LeaseToken
+from screener.scheduler.job_runtime import JobContext
 from screener.storage.object_store import VerifiedObject, ObjectVerificationError
-from screener.sec_ingestion import SecResourceFetchHandler, SecResourcePending, SecDiscoveryStopped
-from screener.source_observations import (SourceAcquisitionReceipt, StoredSourceObservation,
+from screener.ingest.sec_ingestion import SecResourceFetchHandler, SecResourcePending, SecDiscoveryStopped
+from screener.ingest.source_observations import (SourceAcquisitionReceipt, StoredSourceObservation,
     SourceItemRecord, SourceObservationRecord, observation_sha256, _canonical_url, _optional_text)
-from screener.source_validity import SourceDeliveryRecord
+from screener.ingest.source_validity import SourceDeliveryRecord
 from screener.sources.edgar import EdgarTransportResult, NoXbrlDataError
 from test_sec_completed_capture import Fixture as CompletedFixture
 from test_sec_ingestion import NOW
@@ -27,7 +27,7 @@ class Fixture(CompletedFixture):
         self.job = replace(self.job, checkpoint=None, status="running", ownership_generation=1)
         self.receipts, self.fetches, self.writes, self.children, self.checkpoints = {}, [], [], [], []
         self.diagnostics, self.next_id, self.crash_key = [], 100, None
-        from screener.sec_ingestion import _root_resources
+        from screener.ingest.sec_ingestion import _root_resources
         self.resources = _root_resources(**{key:self.job.parameters[key] for key in ("accession", "cik", "filename")})
         self.responses = {r.url:EdgarTransportResult(self.raw[r.role], r.url, None, '"original"', None)
                           for r in self.resources}
@@ -268,7 +268,7 @@ def test_current_ready_validation_refuses_without_rewriting_original_receipt(mon
     f = Fixture()
     f.run()
     before = deepcopy(f.receipts)
-    import screener.sec_ingestion as owner
+    import screener.ingest.sec_ingestion as owner
     def now_pending(*args): raise SecResourcePending("new validator pending")
     monkeypatch.setattr(owner, "_validate_submissions", now_pending)
     with pytest.raises(SecResourcePending, match="new validator"):
@@ -305,7 +305,7 @@ def test_unclassified_errors_propagate_without_receipt(kind):
         class Other(SecResourcePending): pass
         from dataclasses import replace as change
         f.resources = (change(f.resources[0], validator=lambda *a: (_ for _ in ()).throw(Other("other"))),) + f.resources[1:]
-        import screener.sec_ingestion as owner
+        import screener.ingest.sec_ingestion as owner
         from unittest.mock import patch
         with patch.object(owner, "_root_resources", return_value=f.resources):
             with pytest.raises(Other): f.run()

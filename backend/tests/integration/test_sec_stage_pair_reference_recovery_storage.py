@@ -2,9 +2,9 @@
 from sqlalchemy import event
 import pytest
 
-from screener.figure_history import FigureHistoryRepository
-from screener.shared_companies import SharedCompanyRepository
-from screener import sync
+from screener.ingest.figure_history import FigureHistoryRepository
+from screener.ingest.shared_companies import SharedCompanyRepository
+from screener.engine import sync
 from test_sec_exact_annotation_storage import setup_flow
 from test_sec_completed_capture_storage import identity, rows
 from test_sec_ingestion_storage import storage, database_url, NOW, _context, pytestmark

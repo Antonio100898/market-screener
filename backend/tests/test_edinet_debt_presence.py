@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from screener import evidence, normalize, sync
+from screener.engine import evidence, normalize, sync
 from screener.sources import edinet_mapper
 from test_jgaap_parent_equity import _archive, _bundle
 

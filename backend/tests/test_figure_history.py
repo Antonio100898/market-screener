@@ -3,7 +3,7 @@ from datetime import date
 import pytest
 from pydantic import ValidationError
 
-from screener.figure_history import (BundleSource, CalculationDependency, Coverage, DeraLocation, ExactFigureBundle,
+from screener.ingest.figure_history import (BundleSource, CalculationDependency, Coverage, DeraLocation, ExactFigureBundle,
     FigureSelection, Period, ReportedObservation, Scope, SecJsonLocation, SourceOccurrenceRef, Unit, XmlLocation, decimal_text)
 
 

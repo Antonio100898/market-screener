@@ -5,7 +5,7 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from screener import captured_metadata as owner, complete_input_plan as plans
+from screener.ingest import captured_metadata as owner, complete_input_plan as plans
 from test_complete_input_plan import fixture, NOW
 
 

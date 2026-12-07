@@ -11,7 +11,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.engine import Engine
 
 from .object_store import ImmutableObjectStore, VerifiedObject
-from ..postgres import evidence_artifact
+from ..db.postgres import evidence_artifact
 
 
 @dataclass(frozen=True)

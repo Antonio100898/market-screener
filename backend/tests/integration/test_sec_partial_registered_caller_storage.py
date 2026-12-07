@@ -7,11 +7,11 @@ from time import monotonic, sleep
 import pytest
 from sqlalchemy import select
 
-from screener import automatic_ingestion as automatic, sec_inventory_plan as inventory
-from screener.durable_jobs import DurableJobRepository, RetryPolicy
-from screener.postgres import durable_job, company_snapshot, exact_figure_bundle
-from screener.sec_ingestion import SecResourceFetchHandler, SecResourcePending
-from screener.source_observations import SourceObservationRepository
+from screener.ingest import automatic_ingestion as automatic, sec_inventory_plan as inventory
+from screener.scheduler.durable_jobs import DurableJobRepository, RetryPolicy
+from screener.db.postgres import durable_job, company_snapshot, exact_figure_bundle
+from screener.ingest.sec_ingestion import SecResourceFetchHandler, SecResourcePending
+from screener.ingest.source_observations import SourceObservationRepository
 from screener.sources.edgar import EdgarTransportResult, TICKER_MAP_URL
 from screener.storage.storage_config import AutomaticIngestionSettings
 from test_sec_ingestion_storage import storage, database_url, pytestmark

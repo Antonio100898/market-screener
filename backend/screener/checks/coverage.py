@@ -34,8 +34,8 @@ from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
 
-from .. import evidence, store
-from ..normalize import (
+from ..engine import evidence, store
+from ..engine.normalize import (
     COMMON_INCOME_TAGS, UnsupportedFilerError, build_snapshot,
     _annual_dollar_series, _eps_uses_total_income, _is_financial_form,  # noqa: F401
 )

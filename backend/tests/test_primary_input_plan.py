@@ -7,12 +7,13 @@ import hashlib
 
 import pytest
 
-from screener import evidence, primary_input_plan as codec
-from screener.figure_history import ActionEvidence, DateWitness, ShareBasis
-from screener.models import CapturedSource, NativeDimension, NativeXmlOrdinalLocation, UnavailablePrimaryInput
-from screener.source_validity import SourceDeliveryRecord
+from screener.engine import evidence
+from screener.ingest import primary_input_plan as codec
+from screener.ingest.figure_history import ActionEvidence, DateWitness, ShareBasis
+from screener.engine.models import CapturedSource, NativeDimension, NativeXmlOrdinalLocation, UnavailablePrimaryInput
+from screener.ingest.source_validity import SourceDeliveryRecord
 from screener.sources.sec_json import decode_company_facts, ORIGIN_KEY
-from screener.models import AdmittedPrimaryInput
+from screener.engine.models import AdmittedPrimaryInput
 from test_native_primary_inputs import CIK, document, fixture, mapping
 from test_primary_input_targets import company_facts
 

@@ -3,7 +3,7 @@ import hashlib
 import json
 from types import SimpleNamespace
 
-from screener.company_import import CompanyImporter, RetainedArtifact
+from screener.ingest.company_import import CompanyImporter, RetainedArtifact
 from screener.sources import filing_shares
 from tests.helpers import source_files, store_filing_shares_instance
 
