@@ -24,7 +24,8 @@ def reconstruction(planned_preparation, monkeypatch):
     fixture.company.security_identifier = "synthetic-primary"
     # The SQL JSONB owner returns string object keys, including annual years.
     fixture.company.snapshot.canonical_payload = json.loads(_canonical_json(fixture.company.snapshot.canonical_payload))
-    from screener import artifacts, shared_companies, source_observations
+    from screener.storage import artifacts
+    from screener import shared_companies, source_observations
     monkeypatch.setattr(artifacts,"SqlArtifactRepository",lambda actual:case.artifacts)
     monkeypatch.setattr(source_observations,"SourceObservationRepository",lambda actual:case.service.observations)
     monkeypatch.setattr(shared_companies,"SharedCompanyRepository",lambda actual:SimpleNamespace(

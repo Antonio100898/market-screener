@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from screener import automatic_ingestion as owner
 from screener.api import app as api
 from screener.sec_ingestion import SecRecentDiscoveryHandler, SecQuarterlyReconciliationHandler
-from screener.storage_config import AutomaticIngestionSettings
+from screener.storage.storage_config import AutomaticIngestionSettings
 
 NOW=datetime(2026,10,4,tzinfo=timezone.utc)
 

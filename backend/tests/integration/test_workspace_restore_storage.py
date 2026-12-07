@@ -22,7 +22,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError, OperationalError
 
 from screener.postgres import research_user, research_workspace, research_workspace_revision
-from screener.storage_config import StorageSettings
+from screener.storage.storage_config import StorageSettings
 from screener.workspace_config import validate_config
 from screener.workspaces import DisabledResearchUser, VerifiedPrincipal, WorkspaceConflict, WorkspaceNotFound, WorkspaceRepository
 from test_workspace_storage import _client, _serve_test_api

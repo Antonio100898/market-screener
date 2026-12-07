@@ -12,12 +12,12 @@ from sqlalchemy.engine import make_url
 
 from screener import store
 from screener.api import app as api
-from screener.artifacts import SqlArtifactRepository
+from screener.storage.artifacts import SqlArtifactRepository
 from screener.company_import import CompanyImporter, _read_only_sqlite
-from screener.object_store import ImmutableObjectStore, create_s3_client
+from screener.storage.object_store import ImmutableObjectStore, create_s3_client
 from screener.postgres import create_postgres_engine
 from screener.shared_companies import SharedCompanyRepository
-from screener.storage_config import StorageSettings
+from screener.storage.storage_config import StorageSettings
 
 
 pytestmark = pytest.mark.skipif(

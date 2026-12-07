@@ -213,12 +213,12 @@ def ixbrl_cover(*classes, cik="0000000001"):
 
 # --- Source storage fixtures -------------------------------------------------
 # The engine reads every downloaded source file from storage
-# (screener.source_files); tests put their fixtures there the way the
+# (screener.storage.source_files); tests put their fixtures there the way the
 # downloaders do: under the real source URL, kind and filing keys.
 
 def source_files():
     """This test's own empty storage (conftest points SCREENER_SOURCE_ROOT at it)."""
-    from screener.source_files import open_local
+    from screener.storage.source_files import open_local
     return open_local()
 
 

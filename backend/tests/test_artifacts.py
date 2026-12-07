@@ -2,8 +2,8 @@ from datetime import datetime, timezone
 
 import pytest
 
-from screener.artifacts import EvidenceArtifact, store_evidence
-from screener.object_store import VerifiedObject, content_address
+from screener.storage.artifacts import EvidenceArtifact, store_evidence
+from screener.storage.object_store import VerifiedObject, content_address
 
 
 class FakeObjectStore:

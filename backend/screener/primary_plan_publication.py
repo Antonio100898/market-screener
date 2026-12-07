@@ -81,13 +81,13 @@ class PrimaryPlanPublicationPreparer:
             identity = self.identity_on_connection(connection, snapshot_id, bundle_id, run_key)
         if identity is None:
             return None
-        from .artifacts import SqlArtifactRepository
+        from .storage.artifacts import SqlArtifactRepository
         from .shared_companies import SharedCompanyRepository
         from .source_observations import SourceObservationRepository
         objects, client = self.object_store, None
         if objects is None:
-            from .object_store import ImmutableObjectStore, create_s3_client
-            from .storage_config import StorageSettings
+            from .storage.object_store import ImmutableObjectStore, create_s3_client
+            from .storage.storage_config import StorageSettings
             settings = StorageSettings.from_env()
             client = create_s3_client(settings)
             objects = ImmutableObjectStore(client, settings.s3_bucket)

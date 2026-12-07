@@ -4,19 +4,19 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from sqlalchemy import select
 
-from screener.artifacts import SqlArtifactRepository, store_evidence
+from screener.storage.artifacts import SqlArtifactRepository, store_evidence
 from screener.company_import import ImportedCompany, RetainedArtifact
 from screener.company_queries import CompanyQueryRepository
 from screener.display_publication import DisplayReleasePreparer
 from screener.durable_jobs import DurableJobRepository
-from screener.object_store import ImmutableObjectStore, create_s3_client
+from screener.storage.object_store import ImmutableObjectStore, create_s3_client
 from screener.postgres import (publication_candidate, release_company, release_company_lineage,
                                release_company_source, source_item, source_observation)
 from screener.publication import PublicationRepository, PublicationRequired
 from screener.retained_release import RETRIEVAL, RetainedReleaseStep, carried_sources, display_inputs
 from screener.shared_companies import SharedCompanyRepository, SnapshotArtifact
 from screener.source_observations import SourceObservationRepository
-from screener.storage_config import StorageSettings
+from screener.storage.storage_config import StorageSettings
 
 from test_publication_storage import storage, pytestmark  # noqa: F401  (fixture and skip marker)
 

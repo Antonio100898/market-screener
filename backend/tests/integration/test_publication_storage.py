@@ -13,9 +13,9 @@ from sqlalchemy import create_engine, func, select, text, update
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
 
-from screener.artifacts import SqlArtifactRepository, store_evidence
+from screener.storage.artifacts import SqlArtifactRepository, store_evidence
 from screener.durable_jobs import DurableJobRepository, LeaseLost
-from screener.object_store import ImmutableObjectStore, create_s3_client
+from screener.storage.object_store import ImmutableObjectStore, create_s3_client
 from screener.postgres import (
     active_data_release, company_snapshot, current_company_snapshot, data_release,
     durable_job_item, publication_candidate, publication_candidate_source,
@@ -27,7 +27,7 @@ from screener.publication import (
 )
 from screener.shared_companies import SharedCompanyRepository, SnapshotArtifact
 from screener.source_observations import SourceItemIdentity, SourceObservationRepository
-from screener.storage_config import StorageSettings
+from screener.storage.storage_config import StorageSettings
 
 
 pytestmark = pytest.mark.skipif(os.getenv("RUN_STORAGE_INTEGRATION") != "1", reason="requires real local PostgreSQL and S3")

@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 import pytest
 
 from screener import company_import
-from screener.artifacts import EvidenceArtifact
+from screener.storage.artifacts import EvidenceArtifact
 from screener.company_import import (
     BulkImportSummary,
     CompanyImporter,
@@ -17,7 +17,7 @@ from screener.company_import import (
     RetainedInputError,
     main,
 )
-from screener.object_store import VerifiedObject, content_address
+from screener.storage.object_store import VerifiedObject, content_address
 from screener.shared_companies import StoredCompany
 from screener.sources import inline_xbrl
 from tests.helpers import (ixbrl_cover, source_files, store_company_facts, store_dera_sidecar,

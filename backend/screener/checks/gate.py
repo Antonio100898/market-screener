@@ -1,9 +1,9 @@
 """Full run before release: derive, regress, export a candidate, audit it, then ship.
 
-    python -m screener.gate                       # live prices
-    python -m screener.gate --no-prices           # offline: check only, never ship
-    python -m screener.gate --accept changes.json # changes explained by an engine change
-    python -m screener.gate --daily               # new filings only: stale or dirty snapshots
+    python -m screener.checks.gate                       # live prices
+    python -m screener.checks.gate --no-prices           # offline: check only, never ship
+    python -m screener.checks.gate --accept changes.json # changes explained by an engine change
+    python -m screener.checks.gate --daily               # new filings only: stale or dirty snapshots
 
 Stages run one after another, each in its own process so its memory is returned:
 
@@ -35,13 +35,13 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from . import store
-from .jobs import FULL_RUN_STATE
-from .payload import PayloadRows
-from .sync import DASHBOARD_JSON
+from .. import store
+from ..jobs import FULL_RUN_STATE
+from ..payload import PayloadRows
+from ..sync import DASHBOARD_JSON
 
 CANDIDATE_JSON = DASHBOARD_JSON.with_name("dashboard.candidate.json")
-_API = Path(__file__).resolve().parents[1]
+_API = Path(__file__).resolve().parents[2]
 
 
 def unexplained(changes: dict, accepted: list[dict]) -> dict:
@@ -145,7 +145,7 @@ def _run(*, prices: bool, accept: Path | None, report_dir: Path,
         if _stage("derive", ["screener.sync", "derive", *([] if daily else ["--every"]), *extra], log, timings):
             return finish(False, "derive failed")
         scope = [_ticker_args(report_dir / "regress-tickers.txt", checked)] if daily else ["--all"]
-        if _stage("regress", ["screener.regress", *scope, "--json", str(regress_json), *extra],
+        if _stage("regress", ["screener.checks.regress", *scope, "--json", str(regress_json), *extra],
                   log, timings):
             return finish(False, "regress failed")
     left = unexplained(json.loads(regress_json.read_text(encoding="utf-8"))["changes"], accepted)
@@ -169,7 +169,7 @@ def _run(*, prices: bool, accept: Path | None, report_dir: Path,
         scope = [_ticker_args(report_dir / "audit-tickers.txt", audited)] if audited else []
     else:
         scope = ["--all"]
-    if scope and _stage("audit", ["screener.audit", *scope, "--quiet", "--dashboard",
+    if scope and _stage("audit", ["screener.checks.audit", *scope, "--quiet", "--dashboard",
                                   str(CANDIDATE_JSON), *extra], log, timings):
         return finish(False, f"audit found wrong or stale figures (full-run.log); "
                              f"candidate kept at {CANDIDATE_JSON}")

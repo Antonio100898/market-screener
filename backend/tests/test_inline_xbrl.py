@@ -313,7 +313,7 @@ def test_artifact_enumerator_rejects_partial_unsafe_or_tampered_manifest(
 
 
 def test_artifact_enumerator_fails_closed_on_a_corrupted_stored_file(tmp_path):
-    from screener.object_store import ObjectVerificationError
+    from screener.storage.object_store import ObjectVerificationError
     manifest, files = _manifest_fixture(tmp_path)
     digest = manifest["files"]["instance"]["sha256"]
     files.objects._path(f"raw/sha256/{digest}").write_bytes(b"changed")

@@ -15,13 +15,13 @@ from sqlalchemy import create_engine, event, select, text
 from sqlalchemy.exc import DBAPIError
 
 from screener.durable_jobs import DurableJobRepository, LeaseLost, LeaseToken
-from screener.artifacts import SqlArtifactRepository
+from screener.storage.artifacts import SqlArtifactRepository
 from screener.figure_history import FigureHistoryRepository
 from screener.job_runtime import JobContext
-from screener.object_store import ImmutableObjectStore, create_s3_client
+from screener.storage.object_store import ImmutableObjectStore, create_s3_client
 from screener.postgres import durable_job
 from screener.shared_companies import SharedCompanyRepository
-from screener.storage_config import StorageSettings
+from screener.storage.storage_config import StorageSettings
 from test_shared_candidate_transaction_storage import prepare, bundle_for, counts
 from test_publication_storage import NOW, storage
 
@@ -81,7 +81,7 @@ def test_commit_invisibility_pair_retry_old_wrapper_and_fresh_process(storage):
     result = subprocess.run([sys.executable, "-c", """
 import json,sys
 from sqlalchemy import create_engine,select
-from screener.storage_config import StorageSettings
+from screener.storage.storage_config import StorageSettings
 from screener.postgres import durable_job
 from screener.shared_companies import SharedCompanyRepository
 from screener.figure_history import FigureHistoryRepository

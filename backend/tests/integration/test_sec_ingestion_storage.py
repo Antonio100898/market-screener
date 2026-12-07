@@ -12,10 +12,10 @@ from alembic.config import Config
 from sqlalchemy import create_engine, func, select, text
 from sqlalchemy.engine import make_url
 
-from screener.artifacts import SqlArtifactRepository, store_evidence
+from screener.storage.artifacts import SqlArtifactRepository, store_evidence
 from screener.durable_jobs import DurableJobRepository, LeaseLost, RetryPolicy
 from screener.job_runtime import DurableJobRuntime, JobContext, ScheduledOccurrence
-from screener.object_store import ImmutableObjectStore, create_s3_client
+from screener.storage.object_store import ImmutableObjectStore, create_s3_client
 from screener.postgres import (
     company_snapshot,
     current_company_snapshot,
@@ -41,7 +41,7 @@ from screener.source_observations import (
     SourceObservationRepository,
 )
 from screener.sources.edgar import EdgarTransportResult, NoXbrlDataError
-from screener.storage_config import StorageSettings
+from screener.storage.storage_config import StorageSettings
 
 
 pytestmark = pytest.mark.skipif(

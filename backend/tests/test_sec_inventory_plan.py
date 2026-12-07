@@ -11,7 +11,7 @@ import pytest
 from screener import sec_inventory_plan as owner
 from screener.durable_jobs import LeaseToken, JobIdentityConflict
 from screener.job_runtime import JobContext
-from screener.object_store import ImmutableObjectStore
+from screener.storage.object_store import ImmutableObjectStore
 from screener.sec_ingestion import parse_all_form_index, parse_form_index, resource_route, _DAILY_INDEX_URL
 from screener.source_observations import (
     SourceItemIdentity, SourceItemRecord, SourceObservationRecord, StoredSourceObservation, observation_sha256, _canonical_url,
@@ -253,7 +253,7 @@ def test_interruption_recovers_original_receipts_and_children_without_repeat_htt
     context = case.jobs.context()
     fired = [False]
     if boundary in {"raw-upload","chunk-store","root-store"}:
-        import screener.artifacts as artifacts_owner
+        import screener.storage.artifacts as artifacts_owner
         target = case.objects
         original = target.put_verified
         def interrupt(data,media_type):
@@ -404,7 +404,7 @@ def test_completed_counterfeit_logical_acquisition_receipt_refuses_without_mutab
         days = (checkpoint.days[0].model_copy(update={"acquisition":wrong_ref}), *checkpoint.days[1:])
         checkpoint = checkpoint.model_copy(update={"days":days})
     root = case.handler._root(checkpoint,request,4,2)
-    from screener.artifacts import store_evidence
+    from screener.storage.artifacts import store_evidence
     artifact = store_evidence(owner.encode(root.model_dump(mode="json")),owner.MEDIA_TYPE,case.objects,case.artifacts)
     checkpoint = checkpoint.model_copy(update={"root":owner.ArtifactRef(artifact_sha256=artifact.content_sha256,byte_size=artifact.byte_size)})
     job = replace(case.jobs.jobs[context.job.job_id],status="succeeded",checkpoint=checkpoint.model_dump(mode="json"))

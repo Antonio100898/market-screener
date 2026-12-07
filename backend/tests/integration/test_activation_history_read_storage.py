@@ -112,7 +112,7 @@ def test_fresh_process_handles_replay_and_constant_statement_batch(storage):
     process=subprocess.run([sys.executable,'-c','''
 import json,sys
 from sqlalchemy import create_engine
-from screener.storage_config import StorageSettings
+from screener.storage.storage_config import StorageSettings
 from screener.company_queries import CompanyQueryRepository
 r=CompanyQueryRepository(create_engine(StorageSettings.from_env().database_url),cursor_secret=bytes.fromhex(sys.argv[1]))
 print(json.dumps(r.figure_support(security_id=int(sys.argv[2]),handle=sys.argv[3]),default=str))

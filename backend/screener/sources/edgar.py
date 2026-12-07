@@ -60,7 +60,7 @@ class EdgarClient:
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         self.ttl_seconds = ttl_seconds
         if files is None:
-            from ..source_files import open_local
+            from ..storage.source_files import open_local
             files = open_local()
         self.files = files
         self._http = httpx.Client(

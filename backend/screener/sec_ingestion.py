@@ -12,7 +12,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from typing import Any
 
 from . import normalize, store, sync
-from .artifacts import ArtifactRepository, read_registered_artifact, store_evidence
+from .storage.artifacts import ArtifactRepository, read_registered_artifact, store_evidence
 from .company_import import _canonical_json
 from .durable_jobs import (DurableJobRepository, DurableJobRecord, JobDeferred, LeaseLost, _SOURCE_RECEIPT_PREFIX,
     _bounded_schedule_parameters, _bounded_schedule_text, _schedule_datetime)
@@ -22,7 +22,7 @@ from .models import CapturedSource
 from . import exact_annual, primary_input_plan, primary_input_transport
 from .job_runtime import JobContext, ScheduledOccurrence
 from .normalize import FINANCIAL_FORMS
-from .object_store import ImmutableObjectStore
+from .storage.object_store import ImmutableObjectStore
 from .shared_companies import PairReferenceCapacity, SharedCompanyRepository, SnapshotArtifact
 from .source_observations import (SourceAcquisitionReceipt, SourceItemIdentity, SourceObservationRepository,
     _canonical_url, _optional_text, _receipt_text, observation_sha256)

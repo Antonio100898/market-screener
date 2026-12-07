@@ -8,11 +8,11 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from . import store, sync
-from .artifacts import ArtifactRepository, store_evidence
+from .storage.artifacts import ArtifactRepository, store_evidence
 from .durable_jobs import DurableJobRepository, JobDeferred
 from .evidence import EvidenceBundle
 from .job_runtime import JobContext
-from .object_store import ImmutableObjectStore
+from .storage.object_store import ImmutableObjectStore
 from .shared_companies import SharedCompanyRepository, SnapshotArtifact
 from .source_observations import SourceItemIdentity, SourceObservationRepository
 from .sources import edinet

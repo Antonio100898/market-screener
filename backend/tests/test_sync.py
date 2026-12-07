@@ -1713,7 +1713,7 @@ def test_the_regression_harness_ignores_only_live_inputs_it_cannot_reproduce():
     fields a recomputation cannot reproduce are named in one place rather than
     rediscovered every time. Price-settled results are reproducible from the exact
     shipped quote and must not be carried over from the baseline."""
-    from screener.regress import VOLATILE, _flat, _moved
+    from screener.checks.regress import VOLATILE, _flat, _moved
 
     assert "price" in VOLATILE and "pe" not in VOLATILE
     # nested figures are attributed to their own field, not to the whole object
@@ -1913,7 +1913,7 @@ def test_a_missing_half_of_a_derived_figure_is_not_zero():
     goodwill for that date is carried by an earlier accession than the combined
     line. Substituting zero for the half it could not find read the whole combined
     figure as intangible and called a correct answer an error."""
-    from screener.audit import _fact_in_filing
+    from screener.checks.audit import _fact_in_filing
     facts = {"facts": {"us-gaap": {
         "IntangibleAssetsNetIncludingGoodwill": {"units": {"USD": [
             {"end": "2025-12-31", "val": 48282000, "accn": "q3", "filed": "2026-08-10"}]}},
@@ -1934,7 +1934,7 @@ def test_a_weighted_average_has_several_values_for_one_end_date():
     to date, all ending on the same day, and the provenance records only the end. The
     honest question is whether the displayed figure is one of the numbers the filing
     states, not whether it is the first of them."""
-    from screener.audit import _values_in_filing
+    from screener.checks.audit import _values_in_filing
     facts = {"facts": {"us-gaap": {"WeightedAverageNumberOfDilutedSharesOutstanding": {
         "units": {"shares": [
             {"end": "2026-06-30", "val": 193323374, "accn": "q2", "start": "2026-04-01"},
@@ -1994,7 +1994,7 @@ def test_a_registration_statement_does_not_supersede_a_periodic_report():
     stands in an S-1 — a registration statement, not a quarterly or annual report —
     and the engine reads neither. A figure cannot be stale against something the
     engine was never going to see."""
-    from screener.audit import _one_moment
+    from screener.checks.audit import _one_moment
     facts = {"facts": {"us-gaap": {"LineOfCredit": {"units": {"USD": [
         {"end": "2025-12-31", "val": 2933396, "accn": "k25", "form": "10-K"},
         {"end": "2026-03-31", "val": 2700000, "accn": "s1", "form": "S-1"},
@@ -2010,7 +2010,7 @@ def test_a_registration_statement_does_not_supersede_a_periodic_report():
 
 
 def test_a_newer_non_usd_fact_does_not_supersede_the_selected_usd_component():
-    from screener.audit import _one_moment
+    from screener.checks.audit import _one_moment
     facts = {"facts": {"us-gaap": {"FinanceLeaseLiabilityCurrent": {"units": {
         "USD": [{"end": "2024-12-31", "val": 10, "accn": "a", "form": "20-F"}],
         "CNY": [{"end": "2025-12-31", "val": 70, "accn": "b", "form": "20-F"}],
@@ -2029,7 +2029,7 @@ def test_a_declared_scale_the_statement_contradicts_is_not_a_wrong_figure():
     "$ 31,944", which at millions would be $31.9 trillion. The tagged values carry
     no such ambiguity, so a difference of exactly a million is the header being
     wrong, not the panel."""
-    from screener.audit import _only_the_scale_differs
+    from screener.checks.audit import _only_the_scale_differs
     assert _only_the_scale_differs(19_400_715, 19_400_715_000_000) is True
     assert _only_the_scale_differs(24_246_000, 24_049_000) is False    # a real difference
     assert _only_the_scale_differs(0, 5) is False

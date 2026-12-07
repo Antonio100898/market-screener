@@ -4,7 +4,7 @@ from datetime import date
 
 import pytest
 
-from screener import audit
+from screener.checks import audit
 from screener.sources import statements
 
 

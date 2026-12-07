@@ -3,18 +3,18 @@ from datetime import timedelta
 
 import pytest
 
-from screener.artifacts import SqlArtifactRepository, store_evidence
+from screener.storage.artifacts import SqlArtifactRepository, store_evidence
 from screener.company_availability import (ARTIFACT_ROLE, LOCAL_KIND, load_assessment,
     REMOTE_KIND, local_observation_metadata, local_source_item, local_source_url, unavailable_row)
 from screener.company_queries import CompanyQuery, CompanyQueryRepository, RestartQuery
 from screener.complete_accounting import load_accounting
 from screener.display_publication import (CAPTURE_FIELDS, DisplayCompanyInput,
     DisplayReleasePreparer, canonical_bytes, capture_fields)
-from screener.object_store import ImmutableObjectStore, create_s3_client
+from screener.storage.object_store import ImmutableObjectStore, create_s3_client
 from screener.publication import PublicationRepository, StalePublicationSource
 from screener.shared_companies import SharedCompanyRepository, SnapshotArtifact
 from screener.source_observations import SourceItemIdentity, SourceObservationRepository
-from screener.storage_config import StorageSettings
+from screener.storage.storage_config import StorageSettings
 from test_publication_storage import storage, _claim, NOW, pytestmark
 
 

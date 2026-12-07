@@ -21,7 +21,7 @@ from pathlib import Path
 
 from .object_store import LocalObjectStore
 
-DEFAULT_ROOT = Path(__file__).resolve().parents[2] / "local" / "data"
+DEFAULT_ROOT = Path(__file__).resolve().parents[3] / "local" / "data"
 _COLUMNS = "url, sha256, size, kind, company, accession, form, filed, fetched_at, metadata"
 
 

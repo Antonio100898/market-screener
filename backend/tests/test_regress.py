@@ -1,6 +1,6 @@
 """The real-company regression gate must include final UI calculations."""
 
-from screener.regress import _flat, _fx_history_for_row, _merged_row, _price_history_for_row
+from screener.checks.regress import _flat, _fx_history_for_row, _merged_row, _price_history_for_row
 
 
 def test_only_current_quote_fields_are_volatile_not_historical_multiples():
@@ -29,7 +29,7 @@ def test_regression_prices_history_only_for_resolved_listings(monkeypatch):
         calls.append((conn, cik))
         return [{"date": "2025-12-31", "close": 10.0}]
 
-    monkeypatch.setattr("screener.regress.store.price_history", fake_price_history)
+    monkeypatch.setattr("screener.checks.regress.store.price_history", fake_price_history)
 
     assert _price_history_for_row(object(), "0000000001", {"listed": None}) == []
     assert calls == []
@@ -49,7 +49,7 @@ def test_regression_reuses_export_fx_history_for_foreign_statements(monkeypatch)
         return {"base": base, "counter": counter,
                 "closes": [("2025-12-31", 0.8)]}
 
-    monkeypatch.setattr("screener.regress.store.fx_history", fake_fx_history)
+    monkeypatch.setattr("screener.checks.regress.store.fx_history", fake_fx_history)
 
     conn = object()
     assert _fx_history_for_row(conn, {"reporting_currency": "USD"}) is None
@@ -75,7 +75,7 @@ def test_regression_starts_from_the_fresh_derive_and_keeps_only_export_fields():
 
 def test_pending_facts_with_nothing_recomputable_compare_the_stored_figures(tmp_path):
     from screener import store
-    from screener.regress import _as_stored
+    from screener.checks.regress import _as_stored
 
     conn = store.connect(tmp_path / "regress.db")
     store.put_snapshot(conn, "1", "ok", {"cik": "1", "ticker": "TEST", "ttm_eps": 1.0})

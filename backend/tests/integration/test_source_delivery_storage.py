@@ -146,7 +146,7 @@ def test_exact_delivery_reload_in_new_client_and_process_after_current_change(st
 from dataclasses import asdict
 import json,sys
 from sqlalchemy import create_engine
-from screener.storage_config import StorageSettings
+from screener.storage.storage_config import StorageSettings
 from screener.source_observations import SourceObservationRepository
 engine=create_engine(StorageSettings.from_env().database_url)
 try:

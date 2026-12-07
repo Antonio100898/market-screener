@@ -1,6 +1,6 @@
 import pytest
 
-from screener.storage_config import StorageSettings
+from screener.storage.storage_config import StorageSettings
 
 
 def test_storage_settings_use_local_defaults(monkeypatch):

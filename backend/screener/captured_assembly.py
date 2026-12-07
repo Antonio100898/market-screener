@@ -10,9 +10,10 @@ from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import artifacts, balance, company_import, evidence, exact_annual, market_captures, models, normalize, primary_input_plan, primary_input_transport, sec_ingestion, store, sync
+from .storage import artifacts
+from . import balance, company_import, evidence, exact_annual, market_captures, models, normalize, primary_input_plan, primary_input_transport, sec_ingestion, store, sync
 from . import figure_history, source_observations, source_validity, durable_jobs, postgres, shared_companies
-from .artifacts import read_registered_artifact, store_evidence
+from .storage.artifacts import read_registered_artifact, store_evidence
 from .company_import import _canonical_json, _verify_sec_ticker_mapping
 from .durable_jobs import JobDeferred
 from .evidence import EvidenceBundle

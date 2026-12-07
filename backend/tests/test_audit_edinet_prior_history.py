@@ -9,7 +9,7 @@ import zipfile
 
 import pytest
 
-from screener import audit
+from screener.checks import audit
 
 from helpers import source_files, store_company_facts, store_edinet_archive
 

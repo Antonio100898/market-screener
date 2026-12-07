@@ -6,7 +6,7 @@ import pytest
 from sqlalchemy import select
 
 from screener import postgres
-from screener.artifacts import SqlArtifactRepository
+from screener.storage.artifacts import SqlArtifactRepository
 from screener.durable_jobs import DurableJobRepository
 from screener.sec_ingestion import SecResourceFetchHandler, SecResourcePending
 from screener.source_observations import SourceObservationRepository

@@ -9,8 +9,8 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 import httpx
 
-from .artifacts import ArtifactRepository, EvidenceArtifact, store_evidence
-from .object_store import ImmutableObjectStore
+from .storage.artifacts import ArtifactRepository, EvidenceArtifact, store_evidence
+from .storage.object_store import ImmutableObjectStore
 
 
 RECIPE_REVISION = 1

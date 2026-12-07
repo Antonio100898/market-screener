@@ -11,20 +11,20 @@ import pytest
 from sqlalchemy import select, update
 
 from screener import complete_input_plan as owner, store, sync
-from screener.artifacts import SqlArtifactRepository, store_evidence
+from screener.storage.artifacts import SqlArtifactRepository, store_evidence
 from screener.captured_assembly import CapturedCanonicalPreparer, engine_identity
 from screener.durable_jobs import DurableJobRepository, LeaseLost, RetryPolicy
 from screener.figure_history import FigureHistoryRepository
 from screener.job_runtime import JobContext
 from screener.models import CapturedSource
-from screener.object_store import ImmutableObjectStore, create_s3_client
+from screener.storage.object_store import ImmutableObjectStore, create_s3_client
 from screener.postgres import durable_job
 from screener.primary_input_plan import PrimaryInputPlan, PlanDependency, encode_primary_plan
 from screener.primary_input_transport import PrimaryInputTransport, PLAN_ROLE, DEPENDENCY_ROLE
 from screener.publication import PublicationRepository
 from screener.shared_companies import SharedCompanyRepository, SnapshotArtifact
 from screener.source_observations import SourceItemIdentity, SourceObservationRepository
-from screener.storage_config import StorageSettings
+from screener.storage.storage_config import StorageSettings
 from test_publication_storage import storage, pytestmark
 
 

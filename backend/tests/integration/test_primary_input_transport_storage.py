@@ -15,18 +15,18 @@ import pytest
 from sqlalchemy import create_engine, event, select, text
 
 from screener import sync, store
-from screener.artifacts import store_evidence
+from screener.storage.artifacts import store_evidence
 from screener.captured_assembly import CapturedCanonicalPreparer, engine_identity
 from screener.company_import import _canonical_json
 from screener.durable_jobs import LeaseLost
 from screener.models import CapturedSource
-from screener.object_store import ImmutableObjectStore, ObjectVerificationError, create_s3_client
+from screener.storage.object_store import ImmutableObjectStore, ObjectVerificationError, create_s3_client
 from screener.postgres import durable_job
 from screener.primary_input_plan import PlanDependency, PrimaryInputPlan, encode_primary_plan
 from screener.shared_companies import SnapshotArtifact
 from screener.source_observations import SourceItemIdentity
 from screener.sources.sec_json import decode_company_facts, ORIGIN_KEY
-from screener.storage_config import StorageSettings
+from screener.storage.storage_config import StorageSettings
 from test_native_primary_inputs import fixture, mapping
 from test_sec_ingestion_storage import database_url, NOW, LEASE, _context
 from test_sec_exact_annotation_storage import setup_flow, counts, saved_checkpoint
@@ -263,16 +263,16 @@ import json,sys,threading
 from datetime import datetime
 from sqlalchemy import create_engine,select
 from screener import sync
-from screener.artifacts import SqlArtifactRepository
+from screener.storage.artifacts import SqlArtifactRepository
 from screener.durable_jobs import DurableJobRepository,LeaseToken,_job_record
 from screener.figure_history import FigureHistoryRepository
 from screener.job_runtime import JobContext
-from screener.object_store import ImmutableObjectStore,create_s3_client
+from screener.storage.object_store import ImmutableObjectStore,create_s3_client
 from screener.postgres import durable_job
 from screener.sec_ingestion import SecCandidateStageHandler
 from screener.shared_companies import SharedCompanyRepository
 from screener.source_observations import SourceObservationRepository
-from screener.storage_config import StorageSettings
+from screener.storage.storage_config import StorageSettings
 data=json.load(sys.stdin); engine=create_engine(data['url']); clock=lambda:datetime.fromisoformat(data['now'])
 def forbidden(*args,**kwargs):raise AssertionError('offline recovery invoked forbidden owner')
 sync.build_snapshot=forbidden;sync._derive_evidence_result=forbidden

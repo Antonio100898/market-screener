@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from screener.artifacts import store_evidence
+from screener.storage.artifacts import store_evidence
 from screener.captured_assembly import engine_identity
 from screener.company_import import _canonical_json
 from screener import sync, store

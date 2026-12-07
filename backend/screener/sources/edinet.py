@@ -59,7 +59,7 @@ class EdinetClient:
 
     def __init__(self, api_key: str | None = None, http: httpx.Client | None = None,
                  files=None):
-        """``files``: a ``screener.source_files.SourceFiles``; needed by the
+        """``files``: a ``screener.storage.source_files.SourceFiles``; needed by the
         methods that store (``documents_on``, ``xbrl_archive``), not by ``fetch_*``."""
         self.api_key = api_key or os.environ.get("EDINET_API_KEY")
         self.http = http or httpx.Client(timeout=45, follow_redirects=True)

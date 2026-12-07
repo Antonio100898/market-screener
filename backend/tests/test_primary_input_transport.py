@@ -5,14 +5,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from screener.artifacts import read_registered_artifact, store_evidence
+from screener.storage.artifacts import read_registered_artifact, store_evidence
 from screener.models import CapturedSource, UnavailablePrimaryInput
 from screener.primary_input_plan import PlanDependency, encode_primary_plan
 from screener.primary_input_transport import PrimaryInputTransport, PLAN_ROLE, DEPENDENCY_ROLE
 from screener.source_validity import SourceDeliveryRecord
 from test_market_captures import Repository
 from test_object_store import MemoryS3
-from screener.object_store import ImmutableObjectStore, ObjectVerificationError
+from screener.storage.object_store import ImmutableObjectStore, ObjectVerificationError
 from test_primary_input_plan import representative
 from test_primary_input_targets import company_facts
 from test_native_primary_inputs import fixture

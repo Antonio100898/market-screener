@@ -8,10 +8,10 @@ from typing import Literal
 
 from pydantic import AwareDatetime, Field, StrictInt, TypeAdapter, model_validator
 
-from . import (artifacts as artifact_owner, captured_assembly, captured_metadata,
-    complete_accounting, durable_jobs, figure_history, job_runtime, object_store,
-    profiles, publication, sectors, shared_companies, source_observations, source_validity)
-from .artifacts import read_registered_artifact, store_evidence
+from . import (captured_assembly, captured_metadata, complete_accounting, durable_jobs, figure_history,
+    job_runtime, profiles, publication, sectors, shared_companies, source_observations, source_validity)
+from .storage import artifacts as artifact_owner, object_store
+from .storage.artifacts import read_registered_artifact, store_evidence
 from .captured_metadata import SourceRef, SubmissionsRef, resolve_submissions, verify_source
 from .complete_accounting import Identity, Sha, Text, _Record, load_accounting
 from .durable_jobs import JobDeferred

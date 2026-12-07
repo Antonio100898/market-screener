@@ -20,10 +20,10 @@ A third class is reported but never failed: figures whose inputs the payload doe
 not carry (the trailing EPS composite, the ten-year statistics). They are listed as
 UNCHECKED rather than silently counted as passing.
 
-    python -m screener.audit                    # a spread of 20 companies
-    python -m screener.audit --ticker KO,MSFT
-    python -m screener.audit --sample 200 --quiet
-    python -m screener.audit --all --quiet
+    python -m screener.checks.audit                    # a spread of 20 companies
+    python -m screener.checks.audit --ticker KO,MSFT
+    python -m screener.checks.audit --sample 200 --quiet
+    python -m screener.checks.audit --all --quiet
 """
 from __future__ import annotations
 
@@ -40,13 +40,14 @@ from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import balance, evidence, source_files
-from .normalize import _is_annual_form, _is_financial_form
-from .sources import dera, edinet_mapper, filing_shares, inline_xbrl, statements
-from .sources.edgar import EdgarClient
-from .payload import PayloadRows
-from .sync import DASHBOARD_JSON, _fx_rate, _valuation_fx_record, bridge_point_source
-from .workers import ordered_map, worker_count
+from .. import balance, evidence
+from ..storage import source_files
+from ..normalize import _is_annual_form, _is_financial_form
+from ..sources import dera, edinet_mapper, filing_shares, inline_xbrl, statements
+from ..sources.edgar import EdgarClient
+from ..payload import PayloadRows
+from ..sync import DASHBOARD_JSON, _fx_rate, _valuation_fx_record, bridge_point_source
+from ..workers import ordered_map, worker_count
 
 # A displayed figure and the sources entry that must vouch for it. Only figures
 # that come straight from one tagged fact appear here; anything summed or chosen

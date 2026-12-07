@@ -165,7 +165,7 @@ def test_fresh_process_retained_native_load_and_new_repository_proof_recovery(st
     process = subprocess.run([sys.executable, "-c", """
 import sys
 from sqlalchemy import create_engine
-from screener.storage_config import StorageSettings
+from screener.storage.storage_config import StorageSettings
 from screener.figure_history import FigureHistoryRepository
 engine = create_engine(StorageSettings.from_env().database_url)
 try:

@@ -11,7 +11,7 @@ from .sources import sec_json
 from sqlalchemy import select
 
 from . import evidence
-from .artifacts import read_registered_artifact
+from .storage.artifacts import read_registered_artifact
 from .models import CapturedSource, UnavailablePrimaryInput
 from .postgres import issuer, priced_security, evidence_artifact
 from .primary_input_plan import MAXIMUM_BYTES, NATIVE_PREPARATION_LIMITS, decode_primary_plan, decode_native_preparation_plan

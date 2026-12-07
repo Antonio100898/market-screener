@@ -66,7 +66,7 @@ CONTRACT3_DOCUMENT_LIMITS = MappingProxyType(dict(records=64, artifacts=32, body
 REGISTERED_NATIVE_DOMAIN = "REGISTERED_NATIVE_SOURCE_PREPARATION1"
 _NATIVE_SOURCE_FILES = ("figure_history.py", "primary_input_plan.py", "primary_input_transport.py",
     "source_observations.py", "source_validity.py", "durable_jobs.py", "postgres.py", "shared_companies.py",
-    "captured_assembly.py", "artifacts.py", "models.py", "evidence.py", "company_import.py",
+    "captured_assembly.py", "storage/artifacts.py", "models.py", "evidence.py", "company_import.py",
     "sec_ingestion.py", "sources/inline_xbrl.py", "sources/sec_json.py")
 _NATIVE_IMPORTED_HASHES = {name: hashlib.sha256((Path(__file__).parent / name).read_bytes()).hexdigest()
                          for name in _NATIVE_SOURCE_FILES}
@@ -1532,7 +1532,7 @@ class FigureHistoryRepository:
 
     def prepare_registered_native(self, plan_sha256, *, cik, company_facts_occurrence_id,
                                   security_identifier, expected_engine_identity_sha256, object_store):
-        from .artifacts import SqlArtifactRepository
+        from .storage.artifacts import SqlArtifactRepository
         from .primary_input_transport import PrimaryInputTransport
         from .source_observations import SourceObservationRepository
         from .models import AdmittedPrimaryInput
@@ -1584,7 +1584,7 @@ class FigureHistoryRepository:
 
     def prepare_registered_native_reconstruction(self, recipe_sha256, *, expected_engine_identity_sha256, object_store):
         from . import captured_assembly, exact_annual
-        from .artifacts import SqlArtifactRepository
+        from .storage.artifacts import SqlArtifactRepository
         from .shared_companies import SharedCompanyRepository
         from .source_observations import SourceObservationRepository
         for digest in (recipe_sha256, expected_engine_identity_sha256):

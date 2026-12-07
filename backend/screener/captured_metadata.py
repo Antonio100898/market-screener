@@ -10,7 +10,7 @@ from pydantic import AwareDatetime, Field, StrictInt, model_validator, field_val
 
 from .models import CapturedSource
 from .complete_accounting import Identity, Sha, Text, _Record
-from .artifacts import read_registered_artifact
+from .storage.artifacts import read_registered_artifact
 from .sources.sec_json import decode_object
 from .sec_ingestion import _validate_submissions, _recent_filing_metadata
 from .primary_input_plan import _captured

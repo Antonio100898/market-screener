@@ -19,7 +19,7 @@ d) constructed-figure audit — every summed or derived number, across ALL
    cannot be), and free of a component another component already contains.
    A figure the screener invents is a figure it can invent wrongly.
 
-Run: python -m screener.coverage            (or: make verify-coverage)
+Run: python -m screener.checks.coverage            (or: make verify-coverage)
 Limit until the Inline-XBRL adapter exists: Company Facts omits
 dimension-qualified facts and issuer-extension concepts, so this proves
 completeness of what Company Facts exposes.
@@ -34,12 +34,12 @@ from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
 
-from . import evidence, store
-from .normalize import (
+from .. import evidence, store
+from ..normalize import (
     COMMON_INCOME_TAGS, UnsupportedFilerError, build_snapshot,
     _annual_dollar_series, _eps_uses_total_income, _is_financial_form,  # noqa: F401
 )
-from .sources.edgar import EdgarClient
+from ..sources.edgar import EdgarClient
 
 DASHBOARD = Path(__file__).parent / "static" / "dashboard.json"
 CACHE = Path.home() / ".cache" / "graham-screener"

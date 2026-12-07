@@ -5,7 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from screener import gate, jobs, payload, quick, store, sync, workers
+from screener.checks import gate, quick
+from screener import jobs, payload, store, sync, workers
 from screener.sources import parsed_cache
 from screener.sources.edinet_mapper import build_edinet_companyfacts
 from tests.helpers import source_files, store_edinet_archive

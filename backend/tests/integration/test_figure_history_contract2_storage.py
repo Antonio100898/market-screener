@@ -18,16 +18,16 @@ from sqlalchemy import create_engine, event, func, select, text, update
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
 
-from screener.artifacts import SqlArtifactRepository, store_evidence
+from screener.storage.artifacts import SqlArtifactRepository, store_evidence
 from screener.durable_jobs import DurableJobRepository, LeaseLost, LeaseToken
 from screener.figure_history import (DocumentEvidence, DocumentSpan, ExactFigureBundle,
     FigureHistoryConflict, FigureHistoryRepository, PreparedDocumentEvidence, SourceOccurrenceRef, Period, Scope, Unit, _digest)
-from screener.object_store import ImmutableObjectStore, create_s3_client
+from screener.storage.object_store import ImmutableObjectStore, create_s3_client
 from screener.postgres import (document_evidence, exact_figure_bundle, figure_bundle_evidence,
     figure_observation, figure_selection, company_snapshot, source_item_current, source_check_occurrence)
 from screener.shared_companies import SharedCompanyRepository, SnapshotArtifact
 from screener.source_observations import SourceItemIdentity, SourceObservationRepository
-from screener.storage_config import StorageSettings
+from screener.storage.storage_config import StorageSettings
 from tests.test_figure_history import example_bundle
 from tests.test_figure_history_contract2 import document_bundle, basis_graph, assumed_graph
 from test_figure_history_storage import bound_bundle

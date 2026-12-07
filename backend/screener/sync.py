@@ -44,7 +44,8 @@ from statistics import median
 
 import httpx
 
-from . import evidence, pricestats, profiles, sectors, source_files, store
+from . import evidence, pricestats, profiles, sectors, store
+from .storage import source_files
 from . import normalize
 from .balance import (STALE_FOR_PRICING_DAYS, oldest_end, settled_debt,
                       tangible_book_inputs, tangible_book_refusal)

@@ -10,10 +10,10 @@ from types import SimpleNamespace as NS
 import pytest
 
 from screener import complete_input_plan as owner
-from screener.artifacts import store_evidence
+from screener.storage.artifacts import store_evidence
 from screener.source_validity import SourceDeliveryRecord
 from test_artifacts import MemoryRepository
-from screener.object_store import content_address, VerifiedObject
+from screener.storage.object_store import content_address, VerifiedObject
 
 NOW = datetime(2026, 10, 5, tzinfo=timezone.utc)
 

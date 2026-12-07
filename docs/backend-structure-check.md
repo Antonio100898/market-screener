@@ -8,6 +8,10 @@ Done: `api/` is now `backend/`. Five web API files moved to `backend/screener/ap
 `dera_ab.py` and the empty `screener/screens/` folder were removed. The other
 groups below are not moved yet.
 
+Done 2026-12-07 (second step): group 3 moved to `screener/storage/`, group 5 to
+`screener/checks/` (commands are now `python -m screener.checks.audit`, `.regress`,
+`.quick`, `.gate`, `.coverage`).
+
 This file checks every file in the backend against the code: what it does, who
 uses it, and which group it belongs to.
 
@@ -39,7 +43,7 @@ Problem: `sources/edinet.py` and `sources/edinet_mapper.py` import `normalize`,
 and `sources/edgar.py` imports `source_files`. Sources should not reach up into
 the engine.
 
-### 3. Storage of raw files
+### 3. Storage of raw files (`screener/storage/`, moved)
 - `source_files.py` [148]: stores source files once by checksum, with an index.
 - `object_store.py` [167]: local or S3 file store.
 - `storage_config.py` [86]: storage settings.
@@ -59,7 +63,7 @@ the engine.
 - `assumed_view.py` [183]: company detail with absent figures as zero.
 - `portfolio.py` [419]: portfolio accounting.
 
-### 5. Checks (proving a change)
+### 5. Checks (proving a change) (`screener/checks/`, moved)
 - `audit.py` [2,869], `regress.py` [269], `quick.py` [258] + `data/quick_check.json`,
   `gate.py` [201], `coverage.py` [957].
 

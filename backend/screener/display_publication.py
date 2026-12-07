@@ -16,7 +16,7 @@ from typing import Iterable, Mapping, Sequence
 
 from sqlalchemy import select
 
-from .artifacts import SqlArtifactRepository, store_evidence
+from .storage.artifacts import SqlArtifactRepository, store_evidence
 from .company_projection import PROJECTION_REVISION, project_companies
 from .company_query_schema import release_company_projection
 from .complete_accounting import CompleteAccounting, load_accounting

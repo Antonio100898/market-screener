@@ -9,7 +9,7 @@ import threading
 import pytest
 
 from screener import automatic_ingestion as automatic, sec_inventory_plan as owner
-from screener.artifacts import store_evidence
+from screener.storage.artifacts import store_evidence
 from screener.durable_jobs import DurableJobRepository, LeaseToken
 from screener.job_runtime import JobContext
 from screener.sec_ingestion import SecResourceFetchHandler, _root_resources

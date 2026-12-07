@@ -13,10 +13,10 @@ calls. It recomputes a sample against the shipped dashboard and reports what mov
 bucketed by field. It answers the only question that matters after a change: did
 this fix the eleven companies it was meant to fix, and what else did it touch?
 
-    python -m screener.regress                 # 600 companies, every field
-    python -m screener.regress --all           # every company
-    python -m screener.regress --field ttm_eps --sample 2000
-    python -m screener.regress --ticker EML,MKL,GYRE
+    python -m screener.checks.regress                 # 600 companies, every field
+    python -m screener.checks.regress --all           # every company
+    python -m screener.checks.regress --field ttm_eps --sample 2000
+    python -m screener.checks.regress --ticker EML,MKL,GYRE
 """
 from __future__ import annotations
 
@@ -27,15 +27,15 @@ from collections import defaultdict
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from pathlib import Path
 
-from . import evidence, store
-from .payload import PayloadRows
-from .sources.edgar import EdgarClient
-from . import profiles
-from .sync import (
+from .. import evidence, store
+from ..payload import PayloadRows
+from ..sources.edgar import EdgarClient
+from .. import profiles
+from ..sync import (
     DASHBOARD_JSON, PRICEABLE_LISTINGS, _QUOTE_FIELDS, _derive_cached_worker, _index_tickers,
     _price_the_ratio_history, _valuation_fx_history, apply_price, ship_row,
 )
-from .workers import worker_count
+from ..workers import worker_count
 
 # Fields whose value is a live quote or a clock reading rather than a product of
 # the engine. They differ on every run and would bury the fields that matter.

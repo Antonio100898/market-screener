@@ -19,7 +19,7 @@ from screener.postgres import (active_data_release, company_snapshot, data_relea
     source_check_occurrence, source_item, source_item_current, source_observation, source_validity_generation)
 from screener.source_observations import SourceItemIdentity, SourceObservationRepository
 from screener.source_validity import SourceValidityRepository
-from screener.storage_config import StorageSettings
+from screener.storage.storage_config import StorageSettings
 
 from test_publication_storage import NOW, _claim, _company, _setup, _source, storage
 
@@ -64,7 +64,7 @@ def test_release_bound_lineage_tracks_source_status_and_keeps_financial_values(s
 import json, sys
 from sqlalchemy import create_engine
 from screener.source_validity import SourceValidityRepository
-from screener.storage_config import StorageSettings
+from screener.storage.storage_config import StorageSettings
 engine = create_engine(StorageSettings.from_env().database_url)
 try:
     result = SourceValidityRepository(engine).assess(int(sys.argv[1]), [int(sys.argv[2])])

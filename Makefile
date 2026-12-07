@@ -36,16 +36,16 @@ export:                        ## write dashboard.json (adds live prices)
 	cd backend && .venv/bin/python -m screener.sync export
 
 audit:                         ## check every displayed number against the filing it came from
-	cd backend && .venv/bin/python -m screener.audit $(ARGS)
+	cd backend && .venv/bin/python -m screener.checks.audit $(ARGS)
 
 audit-filings:                 ## ...and against the statements the company published (network)
-	cd backend && .venv/bin/python -m screener.audit --filings $(ARGS)
+	cd backend && .venv/bin/python -m screener.checks.audit --filings $(ARGS)
 
 regress:                       ## diff every number against the shipped payload after an engine change
-	cd backend && .venv/bin/python -m screener.regress $(ARGS)
+	cd backend && .venv/bin/python -m screener.checks.regress $(ARGS)
 
 verify-coverage:               ## prove the sampled companies hide no unread material facts
-	cd backend && .venv/bin/python -m screener.coverage
+	cd backend && .venv/bin/python -m screener.checks.coverage
 
 status:
 	cd backend && .venv/bin/python -m screener.sync status

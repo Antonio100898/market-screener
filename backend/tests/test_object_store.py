@@ -5,7 +5,7 @@ from botocore.exceptions import ClientError
 from botocore.exceptions import IncompleteReadError
 from botocore.response import StreamingBody
 
-from screener.object_store import (
+from screener.storage.object_store import (
     ImmutableObjectStore,
     ObjectVerificationError,
     content_address,

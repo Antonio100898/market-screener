@@ -23,7 +23,7 @@ from screener.postgres import (
     durable_job_item,
     job_schedule_occurrence,
 )
-from screener.storage_config import StorageSettings
+from screener.storage.storage_config import StorageSettings
 
 
 pytestmark = pytest.mark.skipif(

@@ -50,7 +50,8 @@ def native_case(registered, monkeypatch):
     case.service.observations.engine = engine
     case.engine = engine
     case.plan_sha = case.retain(codec.encode_primary_plan(case.plan))
-    from screener import artifacts, source_observations
+    from screener.storage import artifacts
+    from screener import source_observations
     monkeypatch.setattr(artifacts, "SqlArtifactRepository", lambda actual: case.artifacts)
     monkeypatch.setattr(source_observations, "SourceObservationRepository", lambda actual: case.service.observations)
     return case

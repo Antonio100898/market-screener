@@ -5,7 +5,7 @@ from sqlalchemy import engine_from_config, pool
 
 from screener.postgres import metadata
 from screener import company_query_schema  # Registers display tables on the same metadata.
-from screener.storage_config import StorageSettings
+from screener.storage.storage_config import StorageSettings
 
 
 config = context.config

@@ -12,17 +12,18 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Callable, Iterable, Mapping
 
-from . import source_files, store, sync
-from .artifacts import EvidenceArtifact, SqlArtifactRepository, store_evidence
+from .storage import source_files
+from . import store, sync
+from .storage.artifacts import EvidenceArtifact, SqlArtifactRepository, store_evidence
 from .evidence import EvidenceBundle, EvidenceLoader
-from .object_store import ImmutableObjectStore, create_s3_client
+from .storage.object_store import ImmutableObjectStore, create_s3_client
 from .postgres import create_postgres_engine
 from .shared_companies import SharedCompanyRepository, SnapshotArtifact, StoredCompany
 from .sources import cover, dera, filing_shares, inline_xbrl, edinet
 from .sources.edinet_mapper import (ADAPTER_KIND as EDINET_ADAPTER, stored_companyfacts,
                                     stored_reports, stored_withdrawn)
 from .sources.edinet import EdinetError, EdinetInputCeilingError, validate_xbrl_archive
-from .storage_config import StorageSettings
+from .storage.storage_config import StorageSettings
 
 
 class CompanyImportError(RuntimeError):

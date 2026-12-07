@@ -8,8 +8,8 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from screener.artifacts import EvidenceArtifact
-from screener.object_store import ObjectVerificationError
+from screener.storage.artifacts import EvidenceArtifact
+from screener.storage.object_store import ObjectVerificationError
 from screener.sec_ingestion import (SecResourceFetchHandler, SecCandidateStageHandler,
     SecResourcePending, _root_resources, _resource_metadata, _resource_identity)
 from screener.source_validity import SourceDeliveryRecord

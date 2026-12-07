@@ -11,13 +11,13 @@ import threading
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictInt, ValidationInfo, model_validator
 from sqlalchemy import text
 
-from .artifacts import SqlArtifactRepository
+from .storage.artifacts import SqlArtifactRepository
 from .captured_assembly import CapturedCanonicalPreparer, CapturedPreparationHandler
 from .complete_input_plan import CompleteInputResolver, CompleteInputResolutionHandler
 from .durable_jobs import DurableJobRepository, _utc_datetime
 from .figure_history import FigureHistoryRepository, _json_field_adapters
 from .job_runtime import DurableJobRuntime, ScheduledOccurrence
-from .object_store import ImmutableObjectStore, create_s3_client
+from .storage.object_store import ImmutableObjectStore, create_s3_client
 from .postgres import create_postgres_engine
 from .publication import PublicationRepository
 from .sec_ingestion import (
@@ -31,7 +31,7 @@ from .durable_jobs import _bounded_schedule_parameters, _bounded_schedule_text, 
 from .shared_companies import SharedCompanyRepository
 from .source_observations import SourceObservationRepository
 from .sources.edgar import EdgarClient
-from .storage_config import AutomaticIngestionSettings, StorageSettings
+from .storage.storage_config import AutomaticIngestionSettings, StorageSettings
 
 
 PRODUCER_KINDS = frozenset({

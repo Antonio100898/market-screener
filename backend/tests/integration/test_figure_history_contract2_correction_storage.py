@@ -11,10 +11,10 @@ from sqlalchemy import create_engine, select, text, update
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError, OperationalError, IntegrityError
 
-from screener.artifacts import SqlArtifactRepository, store_evidence
+from screener.storage.artifacts import SqlArtifactRepository, store_evidence
 from screener.figure_history import FigureHistoryRepository
 from screener.postgres import exact_figure_bundle, figure_selection
-from screener.storage_config import StorageSettings
+from screener.storage.storage_config import StorageSettings
 from test_figure_history_contract2_storage import objects
 from test_figure_history_storage import bound_bundle
 from test_publication_storage import NOW

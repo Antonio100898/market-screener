@@ -6,7 +6,7 @@ from copy import deepcopy
 import pytest
 
 from screener import evidence, store, sync
-from screener.object_store import ObjectVerificationError
+from screener.storage.object_store import ObjectVerificationError
 from screener.sources.edinet_mapper import rebuild_companyfacts
 
 from helpers import source_files, store_edinet_archive

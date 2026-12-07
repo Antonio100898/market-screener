@@ -4,7 +4,7 @@ import json
 from datetime import date
 from decimal import Decimal
 
-from screener import audit, coverage
+from screener.checks import audit, coverage
 import pytest
 
 from helpers import source_files, store_company_facts, store_dera_sidecar
@@ -1316,7 +1316,7 @@ def test_dera_sidecar_fact_matches_a_source_ending_earlier_in_the_same_month(tmp
 
 
 def test_derived_formula_signs_honour_brackets():
-    from screener.audit import _operand_signs
+    from screener.checks.audit import _operand_signs
     assert _operand_signs(
         "us-gaap:DebtCurrent - (us-gaap:LongTermDebt - us-gaap:LongTermDebtNoncurrent)"
     ) == [1, -1, 1]

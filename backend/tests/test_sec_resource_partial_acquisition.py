@@ -8,10 +8,10 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from screener.artifacts import EvidenceArtifact
+from screener.storage.artifacts import EvidenceArtifact
 from screener.durable_jobs import LeaseToken
 from screener.job_runtime import JobContext
-from screener.object_store import VerifiedObject, ObjectVerificationError
+from screener.storage.object_store import VerifiedObject, ObjectVerificationError
 from screener.sec_ingestion import SecResourceFetchHandler, SecResourcePending, SecDiscoveryStopped
 from screener.source_observations import (SourceAcquisitionReceipt, StoredSourceObservation,
     SourceItemRecord, SourceObservationRecord, observation_sha256, _canonical_url, _optional_text)

@@ -13,7 +13,7 @@ from screener.postgres import durable_job, company_snapshot, exact_figure_bundle
 from screener.sec_ingestion import SecResourceFetchHandler, SecResourcePending
 from screener.source_observations import SourceObservationRepository
 from screener.sources.edgar import EdgarTransportResult, TICKER_MAP_URL
-from screener.storage_config import AutomaticIngestionSettings
+from screener.storage.storage_config import AutomaticIngestionSettings
 from test_sec_ingestion_storage import storage, database_url, pytestmark
 from test_automatic_ingestion_storage import fixture_responses, RetainedTransport
 

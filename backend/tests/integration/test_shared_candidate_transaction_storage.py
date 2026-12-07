@@ -93,7 +93,7 @@ def test_actual_caller_transaction_commit_replay_identity_and_new_client(storage
     process = subprocess.run([sys.executable, "-c", """
 import json, sys
 from sqlalchemy import create_engine
-from screener.storage_config import StorageSettings
+from screener.storage.storage_config import StorageSettings
 from screener.shared_companies import SharedCompanyRepository
 from screener.figure_history import FigureHistoryRepository
 engine = create_engine(StorageSettings.from_env().database_url)

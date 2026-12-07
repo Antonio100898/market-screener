@@ -80,9 +80,9 @@ After each engine edit, run the quick check first; before release, the gated ful
 run. `make` is not available on the Windows machine; run from `backend/`:
 
 ```sh
-.venv/Scripts/python -m screener.quick   # ~200 hard companies (backend/screener/data/quick_check.json):
+.venv/Scripts/python -m screener.checks.quick   # ~200 hard companies (backend/screener/data/quick_check.json):
                                          # recompute, diff vs stored snapshots, offline audit; exit 1 on audit failure
-.venv/Scripts/python -m screener.gate [--accept changes.json] [--no-prices]
+.venv/Scripts/python -m screener.checks.gate [--accept changes.json] [--no-prices]
                                          # derive --every, regress --all, export a candidate, audit it;
                                          # replaces dashboard.json only if no unexplained change and audit is clean
                                          # (--no-prices checks only and never ships)
@@ -100,8 +100,8 @@ make test      # pytest (backend/.venv) + node --test (web), both required green
 make derive    # recompute dashboard-eligible snapshots after an engine change
 make derive-all # recompute every cached snapshot, including deferred filers
 make export    # live prices + rebuild dashboard.json (python -m screener.sync export [--no-prices] [--out FILE])
-python -m screener.quick   # seconds-long check of an engine change (from backend/)
-python -m screener.gate    # gated full run: derive, regress, export candidate, audit, then ship
+python -m screener.checks.quick   # seconds-long check of an engine change (from backend/)
+python -m screener.checks.gate    # gated full run: derive, regress, export candidate, audit, then ship
 make dev       # API :8000 + Vite :5173
 ```
 

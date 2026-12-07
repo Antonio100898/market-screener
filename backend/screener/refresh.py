@@ -10,8 +10,8 @@ One durable job a day (PostgreSQL leases survive restarts). Its steps:
    statements of foreign filers, and EDINET reports, all since the last published run;
 2. gate --daily: derive, regress and audit only the companies whose retained filings or
    snapshots changed in step 1 (marked dirty) or that predate the engine, and export a
-   candidate (screener.gate). Changes are accepted only for the step-1 companies; a full
-   run (python -m screener.gate) remains the check after an engine change;
+   candidate (screener.checks.gate). Changes are accepted only for the step-1 companies; a full
+   run (python -m screener.checks.gate) remains the check after an engine change;
 3. publish: ship the export and publish a release with assumed-zero views.
 
 Any failure or unexplained change stops the run: nothing is published, the current release
@@ -36,7 +36,8 @@ from typing import Callable, Mapping
 
 from sqlalchemy import select
 
-from . import source_files, store
+from .storage import source_files
+from . import store
 from .durable_jobs import DurableJobRepository
 from .job_runtime import DurableJobRuntime, JobContext, ScheduledOccurrence
 from .postgres import durable_job
@@ -214,7 +215,7 @@ class Steps:
                       and inline_xbrl.read_current_manifest(source_files.open_local(), cik) is None)
 
     def gate(self, accept: Path, report_dir: Path) -> int:
-        from . import gate
+        from .checks import gate
         return gate.run(prices=True, accept=accept, report_dir=report_dir, workers=self.workers, daily=True)
 
     def publish(self, report_dir: Path) -> int:

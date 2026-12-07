@@ -16,12 +16,12 @@ from alembic.config import Config
 from sqlalchemy import create_engine, func, select, text
 from sqlalchemy.engine import make_url
 
-from screener.artifacts import SqlArtifactRepository
+from screener.storage.artifacts import SqlArtifactRepository
 from screener.market_captures import MarketReplay, retain_recipe, retain_response
-from screener.object_store import ImmutableObjectStore, create_s3_client
+from screener.storage.object_store import ImmutableObjectStore, create_s3_client
 from screener.postgres import evidence_artifact
 from screener.sources.prices import YahooPriceProvider
-from screener.storage_config import StorageSettings
+from screener.storage.storage_config import StorageSettings
 
 
 pytestmark = pytest.mark.skipif(os.getenv("RUN_STORAGE_INTEGRATION") != "1",

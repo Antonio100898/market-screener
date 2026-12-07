@@ -10,11 +10,11 @@ from test_market_captures import Repository
 from test_object_store import MemoryS3
 from test_shared_companies import repository, _company
 from screener import store, sync
-from screener.artifacts import store_evidence
+from screener.storage.artifacts import store_evidence
 from screener.captured_assembly import CapturedCanonicalPreparer, PreparationUnavailable, engine_identity, RECIPE_MEDIA_TYPE
 from screener.company_import import _canonical_json
 from screener.evidence import EvidenceBundle
-from screener.object_store import ImmutableObjectStore, ObjectVerificationError
+from screener.storage.object_store import ImmutableObjectStore, ObjectVerificationError
 from screener.shared_companies import SnapshotArtifact
 
 
@@ -247,14 +247,14 @@ def test_checkpoint_cannot_replace_immutable_graph_metadata(preparation, field, 
 
 
 @pytest.mark.parametrize('changed_file', ['captured_assembly.py', 'sources/sec_json.py', 'sources/sec_submission.py', 'exact_annual.py',
-                                        'artifacts.py', 'primary_input_plan.py', 'primary_input_transport.py',
+                                        'storage/artifacts.py', 'primary_input_plan.py', 'primary_input_transport.py',
                                         'figure_history.py', 'source_observations.py', 'source_validity.py',
                                         'durable_jobs.py', 'postgres.py', 'shared_companies.py'])
 def test_engine_identity_binds_reconstruction_source_known_manifest(monkeypatch, changed_file):
     from pathlib import Path
     from screener import captured_assembly
     root = Path(captured_assembly.__file__).parent
-    names = ('artifacts.py','primary_input_plan.py','primary_input_transport.py',
+    names = ('storage/artifacts.py','primary_input_plan.py','primary_input_transport.py',
         'figure_history.py','source_observations.py','source_validity.py',
         'durable_jobs.py','postgres.py','shared_companies.py',
         'balance.py','company_import.py','evidence.py','market_captures.py','models.py',

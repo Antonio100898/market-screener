@@ -21,7 +21,7 @@ from screener.figure_history import FigureHistoryRepository
 from screener.postgres import (active_data_release, company_snapshot, current_company_snapshot,
                               data_release, durable_job, exact_figure_bundle, source_observation)
 from screener.sources.edgar import EdgarTransportResult, NoXbrlDataError
-from screener.storage_config import AutomaticIngestionSettings
+from screener.storage.storage_config import AutomaticIngestionSettings
 from test_publication_storage import storage, pytestmark
 from test_sec_exact_annotation import annotated
 from test_captured_assembly import preparation
@@ -262,7 +262,7 @@ def test_unavailable_root_defers_without_snapshot_or_zero(storage,tmp_path):
 
 
 def test_pre_retained_synthetic_recipe1_uses_composed_handler_with_no_live_http(storage,tmp_path,monkeypatch,preparation):
-    from screener.artifacts import store_evidence
+    from screener.storage.artifacts import store_evidence
     from screener.company_import import _canonical_json
     from screener.shared_companies import SnapshotArtifact
     from test_captured_assembly_storage import _owners

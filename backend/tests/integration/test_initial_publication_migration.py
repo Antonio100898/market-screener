@@ -11,10 +11,10 @@ from alembic.config import Config
 from sqlalchemy import create_engine, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import OperationalError
-from screener.artifacts import SqlArtifactRepository, store_evidence
+from screener.storage.artifacts import SqlArtifactRepository, store_evidence
 from screener.postgres import (company_snapshot, current_company_snapshot, data_release, publication_candidate,
     publication_candidate_source, release_company)
-from screener.storage_config import StorageSettings
+from screener.storage.storage_config import StorageSettings
 from test_figure_history_contract2_storage import objects
 from test_publication_storage import _claim, _company, _source, NOW
 

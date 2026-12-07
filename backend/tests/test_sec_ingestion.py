@@ -8,10 +8,10 @@ import httpx
 import pytest
 from tests.helpers import ixbrl_cover
 
-from screener.artifacts import EvidenceArtifact
+from screener.storage.artifacts import EvidenceArtifact
 from screener.durable_jobs import DurableJobRecord, LeaseLost, LeaseToken
 from screener.job_runtime import JobContext
-from screener.object_store import VerifiedObject
+from screener.storage.object_store import VerifiedObject
 from screener.sec_ingestion import (
     SecCandidateStageHandler,
     SecDiscoveryStopped,

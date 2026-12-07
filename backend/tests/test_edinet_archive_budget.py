@@ -8,7 +8,7 @@ import pytest
 from screener import company_import
 from screener.company_availability import validate_unavailable_row
 from screener.company_import import RetainedInputCeiling, RetainedInputError
-from screener.source_files import SourceFiles
+from screener.storage.source_files import SourceFiles
 from screener.sources import edinet
 from tests.helpers import store_edinet_archive
 from test_company_import import retained, _edinet, _importer, _sec

@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from screener.artifacts import EvidenceArtifact
+from screener.storage.artifacts import EvidenceArtifact
 from screener.durable_jobs import DurableJobRecord, LeaseToken
 from screener.edinet_ingestion import (
     EdinetListDiscoveryHandler,
@@ -17,7 +17,7 @@ from screener.edinet_ingestion import (
     EdinetResourceFetchHandler,
 )
 from screener.job_runtime import JobContext
-from screener.object_store import VerifiedObject
+from screener.storage.object_store import VerifiedObject
 from screener.shared_companies import SnapshotArtifact
 from screener.sources.edinet import (
     EdinetClient,

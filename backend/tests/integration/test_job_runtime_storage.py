@@ -14,7 +14,7 @@ from sqlalchemy.engine import make_url
 from screener.durable_jobs import DurableJobRepository, RetryPolicy
 from screener.job_runtime import DurableJobRuntime, ScheduledOccurrence
 from screener.postgres import create_postgres_engine, durable_job, job_schedule_occurrence
-from screener.storage_config import StorageSettings
+from screener.storage.storage_config import StorageSettings
 
 
 pytestmark = pytest.mark.skipif(

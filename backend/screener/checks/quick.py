@@ -1,8 +1,8 @@
 """Seconds-long check of an engine change on a fixed set of hard companies.
 
-    python -m screener.quick                       # recompute, diff, audit
-    python -m screener.quick --show 5              # more examples per moved field
-    python -m screener.quick --select --flagged LOG [--flagged LOG ...]
+    python -m screener.checks.quick                       # recompute, diff, audit
+    python -m screener.checks.quick --show 5              # more examples per moved field
+    python -m screener.checks.quick --select --flagged LOG [--flagged LOG ...]
                                                    # rebuild the set from the rule below
 
 Each company in `data/quick_check.json` is recomputed from the local cache in
@@ -44,16 +44,17 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 from datetime import date, timedelta
 from pathlib import Path
 
-from . import audit, evidence, profiles, store
+from . import audit
+from .. import evidence, profiles, store
 from .regress import row_changes
-from .sources.edgar import EdgarClient
-from .sync import (
+from ..sources.edgar import EdgarClient
+from ..sync import (
     PRICEABLE_LISTINGS, _derive_cached_worker, _price_the_ratio_history,
     _valuation_fx_history, ship_row,
 )
-from .workers import worker_count
+from ..workers import worker_count
 
-SET_FILE = Path(__file__).parent / "data" / "quick_check.json"
+SET_FILE = Path(__file__).parents[1] / "data" / "quick_check.json"
 PER_CATEGORY = 10
 FLAGGED_PER_LOG = 50
 _BANK = re.compile(r"\bbanks?\b|savings institution", re.I)
@@ -243,7 +244,7 @@ def main(argv=None) -> int:
     if args.select:
         companies = select(store.connect(), args.flagged)
         SET_FILE.write_text(json.dumps({
-            "rule": "screener/quick.py module docstring",
+            "rule": "screener/checks/quick.py module docstring",
             "selected": date.today().isoformat(),
             "flagged_logs": [log.name for log in args.flagged],
             "companies": companies,

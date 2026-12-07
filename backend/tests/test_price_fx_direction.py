@@ -133,7 +133,7 @@ def test_reattachment_removes_stale_warning_and_keeps_two_purposes():
 
 
 def test_regression_reads_actual_directed_pair_and_native_has_no_fx_lookup(monkeypatch):
-    from screener import regress
+    from screener.checks import regress
     calls = []
     monkeypatch.setattr(sync.store, "fx_history", lambda conn, base, counter:
         calls.append((base, counter)) or record(base, counter, 108))
@@ -144,7 +144,8 @@ def test_regression_reads_actual_directed_pair_and_native_has_no_fx_lookup(monke
 
 
 def test_audit_portfolio_and_capture_keep_the_valuation_pair_and_wrong_target_fails():
-    from screener import audit, portfolio
+    from screener.checks import audit
+    from screener import portfolio
     from screener.display_publication import capture_fields
     row = priced_row("CAD", "JPY")
     row.update(price=20, price_reporting_currency=2160)
@@ -168,7 +169,7 @@ def test_audit_portfolio_and_capture_keep_the_valuation_pair_and_wrong_target_fa
     record("EUR", "CAD", "Infinity"), record("EUR", "CAD", "NaN"),
     record("EUR", "CAD", 0), record("EUR", "CAD", -1)])
 def test_audit_missing_bridge_never_certifies_stored_conversion_or_dependent_ratios(fx):
-    from screener import audit
+    from screener.checks import audit
     row = dict(quote_currency="EUR", reporting_currency="CAD", price=40,
         price_reporting_currency=80, ttm_eps=4, tbvps=20, valuation_fx=fx,
         current_assets=100, current_liabilities=50, pe=20, ptbv=4)

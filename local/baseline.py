@@ -21,7 +21,7 @@ from screener import sync  # noqa: E402
 from screener.sources.cover import primary_document_cache_path  # noqa: E402
 from screener.sources.edinet_mapper import build_edinet_companyfacts, merge_companyfacts  # noqa: E402
 
-from screener.source_files import open_local  # noqa: E402
+from screener.storage.source_files import open_local  # noqa: E402
 
 QUICK = Path(__file__).resolve().parent.parent / "backend/screener/data/quick_check.json"
 

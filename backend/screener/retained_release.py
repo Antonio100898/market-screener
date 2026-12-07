@@ -25,14 +25,15 @@ from typing import Iterable, Mapping
 
 from sqlalchemy import func, select
 
-from . import assumed_view, source_files, store
-from .artifacts import SqlArtifactRepository, store_evidence
+from . import assumed_view, store
+from .storage import source_files
+from .storage.artifacts import SqlArtifactRepository, store_evidence
 from .company_availability import ARTIFACT_ROLE, read_snapshot_info
 from .company_import import CompanyImporter, ImportedCompany, UnlistedTickerError, _read_only_sqlite
 from .display_publication import (CAPTURE_FIELDS, IO_THREADS, DisplayCompanyInput, DisplayReleasePreparer, batches,
                                   canonical_bytes, capture_fields, registered_artifacts)
 from .durable_jobs import DurableJobRepository, JobIdentityConflict, LeaseToken
-from .object_store import ImmutableObjectStore, create_s3_client
+from .storage.object_store import ImmutableObjectStore, create_s3_client
 from .company_query_schema import release_company_projection
 from .postgres import (company_snapshot, company_snapshot_artifact, create_postgres_engine, durable_job, issuer,
                        priced_security, release_company, release_company_source, source_observation)
@@ -41,7 +42,7 @@ from .shared_companies import SharedCompanyRepository
 from .sources import filing_shares
 from .source_validity import current_observation_id
 from .source_observations import SourceItemIdentity, SourceObservationRepository
-from .storage_config import StorageSettings
+from .storage.storage_config import StorageSettings
 
 
 RETRIEVAL = "RETAINED_LOCAL_EVIDENCE"

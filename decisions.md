@@ -42,6 +42,9 @@ the moment it is taken, as a dated line. Product requirements (P-xx) stay in
 - 2026-12-07: Rename the `api/` folder to `backend/`. The web API code goes in
   `backend/screener/api/` (the `screener` package stays). Remove unused files.
   Check of every file and what moved: `docs/backend-structure-check.md`.
+- 2026-12-07: Move the checks (`audit`, `regress`, `quick`, `gate`, `coverage`) into
+  `screener/checks/` and file storage (`source_files`, `object_store`,
+  `storage_config`, `artifacts`) into `screener/storage/`.
 
 ## Current work
 
@@ -51,7 +54,7 @@ the moment it is taken, as a dated line. Product requirements (P-xx) stay in
   `local/data/`.
   2026-12-05 progress: step 1 done (`local/baseline.py`, saved in
   `local/data/baseline-2026-12-05.json`: 178 quick-check companies; 17 more are no
-  longer on SEC's ticker list). Step 2 done (`api/screener/source_files.py`,
+  longer on SEC's ticker list). Step 2 done (`api/screener/storage/source_files.py`,
   `LocalObjectStore` in `object_store.py`). Step 3 mostly done: Company Facts,
   ticker list, filing lists, main documents, EDINET lists and archives are read
   and written through storage; EDINET company facts are built from stored

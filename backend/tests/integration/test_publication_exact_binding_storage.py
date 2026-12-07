@@ -416,7 +416,7 @@ def test_bound_publication_replays_with_original_witnesses_in_a_new_process(stor
 import json,sys
 from datetime import datetime,timezone
 from sqlalchemy import create_engine,select
-from screener.storage_config import StorageSettings
+from screener.storage.storage_config import StorageSettings
 from screener.publication import PublicationRepository
 from screener.durable_jobs import LeaseToken
 from screener.postgres import release_company_source
@@ -500,8 +500,8 @@ def test_pre_check_legacy_source_cannot_claim_exact_accepted_activation(monkeypa
     from alembic.config import Config
     from sqlalchemy import create_engine
     from sqlalchemy.engine import make_url
-    from screener.storage_config import StorageSettings
-    from screener.artifacts import SqlArtifactRepository,store_evidence
+    from screener.storage.storage_config import StorageSettings
+    from screener.storage.artifacts import SqlArtifactRepository,store_evidence
     from test_figure_history_contract2_storage import objects
     from tests.test_figure_history import example_bundle
     settings=StorageSettings.from_env();base=make_url(settings.database_url)

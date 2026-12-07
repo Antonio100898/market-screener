@@ -16,7 +16,7 @@ from sqlalchemy.engine import make_url
 
 from screener.postgres import create_postgres_engine, evidence_artifact
 from screener.shared_companies import SharedCompanyRepository, SnapshotArtifact
-from screener.storage_config import StorageSettings
+from screener.storage.storage_config import StorageSettings
 
 
 pytestmark = pytest.mark.skipif(

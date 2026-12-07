@@ -8,10 +8,10 @@ from pathlib import Path
 import httpx
 import pytest
 
-from screener.artifacts import store_evidence
+from screener.storage.artifacts import store_evidence
 from screener.market_captures import (MarketCaptureError, MarketCaptureHTTP, MarketReplay,
     MAX_RESPONSE_BYTES, RECIPE_MEDIA_TYPE, retain_recipe, retain_response)
-from screener.object_store import ImmutableObjectStore, ObjectVerificationError
+from screener.storage.object_store import ImmutableObjectStore, ObjectVerificationError
 from screener.sources.prices import YahooPriceProvider, YAHOO_URL
 from test_artifacts import MemoryRepository
 from test_object_store import MemoryS3

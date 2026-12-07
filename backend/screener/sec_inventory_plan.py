@@ -11,7 +11,7 @@ from typing import Annotated, Literal
 
 from pydantic import AwareDatetime, Field, JsonValue, StrictInt, model_validator
 
-from .artifacts import read_registered_artifact, store_evidence
+from .storage.artifacts import read_registered_artifact, store_evidence
 from .captured_metadata import SourceRef
 from .complete_accounting import Identity, Sha, Text, _Record
 from .durable_jobs import _utc_datetime
@@ -67,7 +67,7 @@ def load(model, raw, *, record_count=None, index_start=None):
 
 
 _BUILD_FILES = ("sec_inventory_plan.py", "sec_ingestion.py", "durable_jobs.py", "automatic_ingestion.py",
-    "source_observations.py", "source_validity.py", "artifacts.py", "object_store.py", "job_runtime.py",
+    "source_observations.py", "source_validity.py", "storage/artifacts.py", "storage/object_store.py", "job_runtime.py",
     "captured_metadata.py", "complete_accounting.py", "sources/edgar.py", "sources/sec_json.py", "sources/sec_submission.py")
 
 

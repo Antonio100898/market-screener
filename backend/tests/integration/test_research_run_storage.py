@@ -30,7 +30,7 @@ from screener.postgres import data_release, durable_job, research_run, research_
 from screener.api.research_api import require_principal, workspace_repository
 from screener.api.research_run_api import router, require_research_dispatch, run_repository
 from screener.research_runs import ResearchRunRepository, RESEARCH_JOB_KIND, RunConflict, TERMINAL
-from screener.storage_config import StorageSettings
+from screener.storage.storage_config import StorageSettings
 from screener.workspaces import VerifiedPrincipal, WorkspaceRepository, WorkspaceNotFound, DisabledResearchUser
 
 

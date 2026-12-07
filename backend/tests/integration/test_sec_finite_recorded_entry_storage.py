@@ -13,7 +13,7 @@ from screener.sec_ingestion import SecDiscoveryStopped
 from screener.shared_companies import SharedCompanyRepository
 from screener.figure_history import FigureHistoryRepository
 from screener.sources.edgar import EdgarTransportResult, TICKER_MAP_URL
-from screener.storage_config import AutomaticIngestionSettings
+from screener.storage.storage_config import AutomaticIngestionSettings
 from test_sec_ingestion_storage import storage, database_url, pytestmark, _index, _row, _url, RESOURCE_ACCESSION
 from test_automatic_ingestion_storage import fixture_responses
 from test_sec_partial_registered_caller_storage import BoundedTransport

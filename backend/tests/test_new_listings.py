@@ -3,7 +3,7 @@ and a share count reported only by class."""
 from decimal import Decimal
 
 from screener import sync
-from screener.audit import _annualized_checks
+from screener.checks.audit import _annualized_checks
 from screener.normalize import build_snapshot
 from helpers import GAAP, dur, facts_doc, inst, tagdata, texts
 
@@ -242,7 +242,7 @@ def test_a_margin_needs_its_figure_on_revenues_window():
 
 
 def test_audit_verifies_trailing_flows_and_their_arithmetic():
-    from screener.audit import _trailing_checks
+    from screener.checks.audit import _trailing_checks
     gaap = _new_listing(
         RevenueFromContractWithCustomerExcludingAssessedTax=tagdata("USD", [
             dur("2025-01-01", "2025-12-31", 300e6, **PROSPECTUS),
@@ -263,7 +263,7 @@ def test_derived_operating_income_standing_alone_is_audited_as_the_annual_figure
     """STLY, KAVL, JNJ: operating income is gross profit less operating expenses,
     reconciled to pretax income. The trailing figure is that annual subtotal; the
     audit must not re-add the reconciling lines it names."""
-    from screener.audit import _trailing_checks
+    from screener.checks.audit import _trailing_checks
     gaap = {**GAAP,
             "GrossProfit": tagdata("USD", [dur("2025-01-01", "2025-12-31", 10e9, **K25)]),
             "OperatingExpenses": tagdata("USD", [dur("2025-01-01", "2025-12-31", 6e9, **K25)]),
@@ -283,7 +283,7 @@ def test_derived_operating_income_standing_alone_is_audited_as_the_annual_figure
 def test_audit_applies_a_named_presentation_scale():
     """FLYYQ files thousands as dollars; the engine scales the year 1000x and says
     so in the concept. The audit reads the filed value through the same factor."""
-    from screener.audit import _trailing_checks
+    from screener.checks.audit import _trailing_checks
     gaap = {"NetCashProvidedByUsedInOperatingActivities": tagdata("USD", [
         dur("2025-01-01", "2025-12-31", -2760453, **K25)])}
     source = {"tag": "us-gaap:NetCashProvidedByUsedInOperatingActivities", "accn": "k25",

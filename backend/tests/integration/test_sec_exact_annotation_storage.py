@@ -21,11 +21,11 @@ from sqlalchemy.engine import make_url
 from sqlalchemy import create_engine
 
 from screener import sync, store
-from screener.artifacts import SqlArtifactRepository, store_evidence
+from screener.storage.artifacts import SqlArtifactRepository, store_evidence
 from screener.durable_jobs import DurableJobRepository, LeaseLost
 from screener.figure_history import FigureHistoryRepository
 from screener.postgres import company_snapshot, current_company_snapshot, durable_job, exact_figure_bundle, job_schedule_occurrence, create_postgres_engine
-from screener.storage_config import StorageSettings
+from screener.storage.storage_config import StorageSettings
 from screener.sec_ingestion import SecCandidateStageHandler, SecResourceFetchHandler
 from screener.shared_companies import SharedCompanyRepository, SnapshotArtifact
 from screener.evidence import EvidenceBundle
@@ -324,16 +324,16 @@ import json, sys, threading
 from datetime import datetime
 from sqlalchemy import create_engine, select
 from screener import sync
-from screener.artifacts import SqlArtifactRepository
+from screener.storage.artifacts import SqlArtifactRepository
 from screener.durable_jobs import DurableJobRepository, LeaseToken, _job_record
 from screener.figure_history import FigureHistoryRepository
 from screener.job_runtime import JobContext
-from screener.object_store import ImmutableObjectStore, create_s3_client
+from screener.storage.object_store import ImmutableObjectStore, create_s3_client
 from screener.postgres import durable_job
 from screener.sec_ingestion import SecResourceFetchHandler, SecCandidateStageHandler
 from screener.shared_companies import SharedCompanyRepository
 from screener.source_observations import SourceObservationRepository
-from screener.storage_config import StorageSettings
+from screener.storage.storage_config import StorageSettings
 data=json.load(sys.stdin)
 engine=create_engine(data['url'])
 now=datetime.fromisoformat(data['now'])

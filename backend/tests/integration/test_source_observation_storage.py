@@ -14,9 +14,9 @@ from sqlalchemy import create_engine, func, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
 
-from screener.artifacts import SqlArtifactRepository, store_evidence
+from screener.storage.artifacts import SqlArtifactRepository, store_evidence
 from screener.durable_jobs import DurableJobRepository, LeaseLost
-from screener.object_store import (
+from screener.storage.object_store import (
     ImmutableObjectStore,
     ObjectVerificationError,
     create_s3_client,
@@ -35,7 +35,7 @@ from screener.source_observations import (
     SourceObservationIdentityConflict,
     SourceObservationRepository,
 )
-from screener.storage_config import StorageSettings
+from screener.storage.storage_config import StorageSettings
 
 
 pytestmark = pytest.mark.skipif(

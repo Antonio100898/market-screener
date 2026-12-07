@@ -3,7 +3,8 @@ from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 
-from screener import audit, evidence, sync
+from screener.checks import audit
+from screener import evidence, sync
 from screener.models import Fact, Provenance
 from screener.sources import edinet_mapper
 from tests.helpers import GAAP, facts_doc

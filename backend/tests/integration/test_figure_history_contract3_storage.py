@@ -8,14 +8,14 @@ from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 
 from screener import figure_history as owner
-from screener.artifacts import SqlArtifactRepository, store_evidence
+from screener.storage.artifacts import SqlArtifactRepository, store_evidence
 from screener.durable_jobs import LeaseLost
-from screener.object_store import ImmutableObjectStore, create_s3_client
+from screener.storage.object_store import ImmutableObjectStore, create_s3_client
 from screener.postgres import (active_data_release, data_release, exact_figure_bundle,
     figure_selection, publication_candidate, release_candidate, release_company, source_observation)
 from screener.publication import PublicationRepository
 from screener.source_observations import SourceItemIdentity, SourceObservationRepository
-from screener.storage_config import StorageSettings
+from screener.storage.storage_config import StorageSettings
 from tests.test_figure_history import example_bundle, validate_changed
 from tests.test_figure_history_contract2 import document_bundle
 from tests.test_figure_history_contract3 import declared_bundle, native_bundle

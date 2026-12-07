@@ -25,7 +25,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.engine import Engine
 
-from .storage_config import StorageSettings
+from .storage.storage_config import StorageSettings
 
 
 metadata = MetaData()

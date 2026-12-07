@@ -24,7 +24,7 @@ from screener.postgres import (active_data_release, data_release, evidence_artif
                               release_company_lineage, release_company_source)
 from screener.source_observations import SourceItemIdentity, SourceObservationRepository
 from screener.shared_companies import SharedCompanyRepository
-from screener.storage_config import StorageSettings
+from screener.storage.storage_config import StorageSettings
 
 
 pytestmark = pytest.mark.skipif(os.getenv("RUN_STORAGE_INTEGRATION") != "1", reason="requires real local PostgreSQL")

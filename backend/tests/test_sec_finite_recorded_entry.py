@@ -7,7 +7,7 @@ import json
 import pytest
 
 from screener import automatic_ingestion as automatic, sec_inventory_plan as owner
-from screener.artifacts import store_evidence
+from screener.storage.artifacts import store_evidence
 from screener.figure_history import FigureHistoryRepository
 from screener.sec_ingestion import SecCandidateStageHandler
 from screener.shared_companies import SharedCompanyRepository

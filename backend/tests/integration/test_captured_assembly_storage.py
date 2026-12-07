@@ -14,17 +14,17 @@ from sqlalchemy import event, func, select, update
 
 from test_publication_storage import storage, pytestmark
 from screener import store
-from screener.artifacts import SqlArtifactRepository, store_evidence
+from screener.storage.artifacts import SqlArtifactRepository, store_evidence
 from screener.captured_assembly import CapturedCanonicalPreparer, CapturedPreparationHandler, PreparationUnavailable, engine_identity
 from screener.company_import import CompanyImporter, _canonical_json, _read_only_sqlite
 from screener.durable_jobs import DurableJobRepository, LeaseLost, RetryPolicy
 from screener.job_runtime import JobContext
 from screener.market_captures import retain_recipe, retain_response
-from screener.object_store import ImmutableObjectStore, create_s3_client
+from screener.storage.object_store import ImmutableObjectStore, create_s3_client
 from screener.postgres import active_data_release, durable_job, durable_job_item, data_release
 from screener.shared_companies import SharedCompanyRepository
 from screener.source_observations import SourceObservationRepository
-from screener.storage_config import StorageSettings
+from screener.storage.storage_config import StorageSettings
 
 ROOT=Path(__file__).parents[3]
 

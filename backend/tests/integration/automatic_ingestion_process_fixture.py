@@ -9,7 +9,7 @@ from time import monotonic,sleep
 
 root=Path(__file__).resolve().parents[3]
 sys.path[:0]=[str(root/'api'),str(root/'api/tests'),str(root/'api/tests/integration')]
-from screener import automatic_ingestion as owner,exact_annual,normalize,sync
+from screener import automatic_ingestion as owner, exact_annual, normalize, sync
 from screener.durable_jobs import DurableJobRepository,RetryPolicy
 from screener.job_runtime import DurableJobRuntime
 from screener.sec_ingestion import SecResourceFetchHandler,SecCandidateStageHandler

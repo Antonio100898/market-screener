@@ -81,12 +81,12 @@ def test_fresh_process_pending_row_result_matches_and_no_mutation(storage,monkey
 import json,sys
 from datetime import datetime
 from screener import sec_inventory_plan as owner
-from screener.storage_config import StorageSettings
+from screener.storage.storage_config import StorageSettings
 from screener.postgres import create_postgres_engine
-from screener.artifacts import SqlArtifactRepository
+from screener.storage.artifacts import SqlArtifactRepository
 from screener.durable_jobs import DurableJobRepository
 from screener.source_observations import SourceObservationRepository
-from screener.object_store import ImmutableObjectStore,create_s3_client
+from screener.storage.object_store import ImmutableObjectStore,create_s3_client
 class NoFetch:
  def fetch(self,*a,**kw):raise AssertionError('inspection fetched')
 settings=StorageSettings.from_env();engine=create_postgres_engine(settings)

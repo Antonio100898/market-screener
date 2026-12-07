@@ -7,7 +7,7 @@ every TSE-listed company: its EDINET annual report archives. Without ``--history
 only each company's latest annual report is downloaded; with it, every one.
 
 The engine's own clients do the downloading and store every file through
-``screener.source_files`` (compressed, by checksum, under ``local/data``), so a
+``screener.storage.source_files`` (compressed, by checksum, under ``local/data``), so a
 file is downloaded the same way here and in the engine. A filing already stored
 is not downloaded again; lists and Company Facts are stored again when changed.
 
@@ -26,7 +26,7 @@ from pathlib import Path
 # ponytail: the engine lives under backend/; installing it as a package would replace this line.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "backend"))
 
-from screener.source_files import SourceFiles, open_local  # noqa: E402
+from screener.storage.source_files import SourceFiles, open_local  # noqa: E402
 from screener.sources import dera, edinet, insiders, jpx  # noqa: E402
 from screener.sources.edgar import EdgarClient, NoXbrlDataError  # noqa: E402
 

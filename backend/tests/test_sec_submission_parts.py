@@ -10,7 +10,7 @@ from datetime import timedelta
 import pytest
 
 from screener import sec_ingestion
-from screener.artifacts import store_evidence
+from screener.storage.artifacts import store_evidence
 from screener.durable_jobs import DurableJobRepository, LeaseLost, LeaseToken
 from screener.job_runtime import JobContext
 from screener.source_observations import (
@@ -233,7 +233,7 @@ import json
 import pytest
 
 from screener import sec_ingestion
-from screener.artifacts import store_evidence
+from screener.storage.artifacts import store_evidence
 from screener.source_observations import SourceItemIdentity
 from screener.sources import sec_submission
 

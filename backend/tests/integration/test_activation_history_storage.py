@@ -61,7 +61,7 @@ def test_exact_100_90_95_release_pointers_restart_and_sealed_replay(storage):
     process = subprocess.run([sys.executable, "-c", """
 import json
 from sqlalchemy import create_engine,select
-from screener.storage_config import StorageSettings
+from screener.storage.storage_config import StorageSettings
 from screener.postgres import figure_activation_transition
 engine=create_engine(StorageSettings.from_env().database_url)
 with engine.connect() as c:

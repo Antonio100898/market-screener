@@ -8,8 +8,8 @@ import pytest
 from pydantic import ValidationError
 
 from screener import figure_history as owner
-from screener.artifacts import store_evidence
-from screener.object_store import ImmutableObjectStore
+from screener.storage.artifacts import store_evidence
+from screener.storage.object_store import ImmutableObjectStore
 from tests.test_artifacts import MemoryRepository
 from tests.test_figure_history import example_bundle, validate_changed
 from tests.test_figure_history_contract2 import basis_graph, document_bundle

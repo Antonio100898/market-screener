@@ -14,7 +14,7 @@ from time import monotonic, sleep
 import pytest
 from sqlalchemy import func, select, text, update
 
-from screener.artifacts import SqlArtifactRepository, store_evidence
+from screener.storage.artifacts import SqlArtifactRepository, store_evidence
 from screener.display_publication import DisplayReleasePreparer, joined_rows
 from screener.durable_jobs import LeaseLost
 from screener.postgres import (active_data_release, company_snapshot, current_company_snapshot, data_release,
@@ -166,8 +166,8 @@ def test_identical_first_publication_replays_after_process_restart(storage, tmp_
 import json, sys
 from datetime import datetime
 from sqlalchemy import create_engine
-from screener.storage_config import StorageSettings
-from screener.object_store import ImmutableObjectStore,create_s3_client
+from screener.storage.storage_config import StorageSettings
+from screener.storage.object_store import ImmutableObjectStore,create_s3_client
 from screener.display_publication import PreparedDisplayRelease
 from screener.durable_jobs import LeaseToken
 from screener.publication import PublicationRepository

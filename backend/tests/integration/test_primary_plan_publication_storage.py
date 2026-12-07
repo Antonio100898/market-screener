@@ -6,7 +6,7 @@ from types import SimpleNamespace as NS
 import pytest
 from sqlalchemy import event, func, select
 
-from screener.artifacts import store_evidence
+from screener.storage.artifacts import store_evidence
 from screener.display_publication import (CAPTURE_FIELDS, DisplayCompanyInput, DisplayReleasePreparer,
     canonical_bytes, capture_fields)
 from screener.postgres import publication_candidate, data_release, source_observation

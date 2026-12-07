@@ -15,7 +15,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Iterable, Mapping
 
-from . import evidence, source_files, store, sync
+from . import evidence, store, sync
+from .storage import source_files
 from .display_publication import CAPTURE_FIELDS, canonical_bytes, capture_fields, digest
 from .workers import ordered_map, worker_count
 

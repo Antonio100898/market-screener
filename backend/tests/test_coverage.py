@@ -3,7 +3,7 @@ from datetime import date
 from decimal import Decimal
 from types import SimpleNamespace
 
-from screener import coverage
+from screener.checks import coverage
 from screener.models import Fact, Provenance
 
 

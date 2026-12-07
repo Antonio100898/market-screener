@@ -22,7 +22,7 @@ from screener.postgres import (company_snapshot, durable_job, exact_figure_bundl
     figure_selection, figure_dependency, figure_bundle_coverage, figure_bundle_source, publication_candidate,
     source_item_current, source_check_occurrence, source_item, release_company)
 from screener.source_observations import SourceObservationRepository, SourceItemIdentity
-from screener.storage_config import StorageSettings
+from screener.storage.storage_config import StorageSettings
 from tests.test_figure_history import example_bundle, derived_graph
 from test_publication_storage import NOW, _claim, _company, _source, _setup, storage
 
@@ -56,7 +56,7 @@ def test_exact_values_replay_restart_and_immutable_storage(storage, value):
     process = subprocess.run([sys.executable, "-c", """
 import sys
 from sqlalchemy import create_engine
-from screener.storage_config import StorageSettings
+from screener.storage.storage_config import StorageSettings
 from screener.figure_history import FigureHistoryRepository
 engine = create_engine(StorageSettings.from_env().database_url)
 try:
@@ -269,8 +269,8 @@ def test_empty_and_populated_0011_upgrade_preserves_legacy_and_single_head(monke
                 security_id = connection.scalar(text("INSERT INTO priced_security(issuer_id,security_identifier) VALUES (:issuer,'legacy') RETURNING security_id"), {"issuer": issuer_id})
                 connection.execute(text("INSERT INTO company_snapshot(security_id,engine_revision,payload_sha256,snapshot_sha256,canonical_payload,ticker,security_basis) VALUES (:security,187,:hash,:hash,'{}','ABT','PRIMARY_COMMON_SHARE')"), {"security": security_id, "hash": "a" * 64})
         if starting == "20261004_0012":
-            from screener.artifacts import SqlArtifactRepository, store_evidence
-            from screener.object_store import ImmutableObjectStore, create_s3_client
+            from screener.storage.artifacts import SqlArtifactRepository, store_evidence
+            from screener.storage.object_store import ImmutableObjectStore, create_s3_client
             objects = ImmutableObjectStore(create_s3_client(settings), settings.s3_bucket)
             artifact = store_evidence(b"forward migration exact-history fixture", "application/json", objects, SqlArtifactRepository(engine))
             _, lease, _, bundle = bound_bundle((engine, artifact), value="-0.0000")
