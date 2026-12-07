@@ -7,16 +7,21 @@ import pytest
 
 from screener import gate, jobs, payload, quick, store, sync, workers
 from screener.sources import parsed_cache
-from screener.sources.edinet_mapper import build_edinet_companyfacts, rebuild_companyfacts
-from tests.test_edinet_replay import retained_report
+from screener.sources.edinet_mapper import build_edinet_companyfacts
+from tests.helpers import source_files, store_edinet_archive
+from tests.test_edinet_replay import RECORD, retained_report
 
 
 def _retained_cache(tmp_path):
     cached, archive = retained_report()
-    (tmp_path / "companyfacts_E00009.json").write_text(json.dumps(cached))
-    (tmp_path / "edinet").mkdir()
-    (tmp_path / "edinet" / "S100Z3O7.zip").write_bytes(archive)
+    store_edinet_archive(source_files(), RECORD, archive)
     return cached, archive
+
+
+def _drop_stored_archive(document):
+    files = source_files()
+    stored = files.filing("edinet_archive", document)
+    (files.objects.root / "raw" / "sha256" / stored.sha256[:2] / f"{stored.sha256}.gz").unlink()
 
 
 # --- parsed EDINET cache -------------------------------------------------------
@@ -85,7 +90,8 @@ def test_worker_derives_the_same_row_with_a_cold_and_warm_parse_cache(tmp_path):
     cached, archive = _retained_cache(tmp_path)
     plain = sync._derive_evidence(sync.evidence.EvidenceBundle(
         cik="E00009", ticker="1381.T",
-        facts=rebuild_companyfacts(cached, lambda d: archive), dimensioned=None, receipt=None))
+        facts=build_edinet_companyfacts(RECORD, archive, ticker="1381.T"),
+        dimensioned=None, receipt=None))
     task = ("E00009", "1381.T", None, str(tmp_path))
     assert sync._derive_cached_worker(task)[1] == plain          # cold: parses and stores
     assert list((tmp_path / "edinet-parsed").rglob("*.pickle"))
@@ -176,7 +182,7 @@ def test_quick_check_reports_moved_fields_and_audits_without_writing(tmp_path, c
 
 def test_quick_check_fails_when_a_company_cannot_be_recomputed(tmp_path):
     _retained_cache(tmp_path)
-    (tmp_path / "edinet" / "S100Z3O7.zip").unlink()
+    _drop_stored_archive("S100Z3O7")
     conn = store.connect(tmp_path / "s.db")
     lines = []
     assert quick.run([{"cik": "E00009"}], workers=1, conn=conn, cache_dir=tmp_path,
@@ -313,7 +319,10 @@ def test_derive_writes_every_recomputed_snapshot_with_bounded_queue(tmp_path, mo
     class LocalEdgar:
         cache_dir = tmp_path
 
-        def _cached(self, *_args):
+        def __init__(self):
+            self.files = source_files()
+
+        def ticker_list(self):
             return {}
 
     monkeypatch.setattr(sync, "EdgarClient", LocalEdgar)

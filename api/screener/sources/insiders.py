@@ -14,6 +14,7 @@ import re
 import zipfile
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from typing import BinaryIO
 
 import httpx
 
@@ -36,20 +37,17 @@ def quarter_urls(user_agent: str, first: str = FIRST_QUARTER) -> dict[str, str]:
             for href, quarter in _QUARTER_ZIP.findall(page.text) if quarter >= first}
 
 
-def download(quarter: str, url: str, cache_dir: Path, user_agent: str) -> Path:
-    """One quarter's zip, cached; a published quarter does not change."""
-    path = cache_dir / f"insiders_{quarter}.zip"
-    if path.exists() and path.stat().st_size > 0:
-        return path
-    tmp = path.with_suffix(".part")
-    with httpx.stream("GET", url, headers={"User-Agent": user_agent},
-                      timeout=None, follow_redirects=True) as resp:
-        resp.raise_for_status()
-        with tmp.open("wb") as fh:
-            for chunk in resp.iter_bytes(1 << 20):
-                fh.write(chunk)
-    tmp.replace(path)
-    return path
+KIND = "sec_insiders_quarter"
+
+
+def download(quarter: str, url: str, edgar) -> bytes:
+    """One quarter's zip, from storage or SEC; a published quarter does not change."""
+    stored = edgar.files.filing(KIND, quarter)
+    if stored is not None:
+        return edgar.files.read(stored)
+    data = edgar.fetch(url).data
+    edgar.files.put(data, url=url, kind=KIND, accession=quarter)
+    return data
 
 
 def _rows(bundle: zipfile.ZipFile, name: str):
@@ -91,7 +89,7 @@ def _period_of(row: dict, filed: str) -> str:
 _COMPLETE_FORMS = {"3", "3/A"}
 
 
-def fold(zip_path: Path, issuers: set[str], latest: dict) -> None:
+def fold(zip_path: Path | BinaryIO, issuers: set[str], latest: dict) -> None:
     """Merge one quarter into `latest`, keyed (issuer CIK, owner CIK).
 
     Each entry keeps the person's newest filing (role, title, date) and, apart,

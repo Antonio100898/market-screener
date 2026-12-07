@@ -2,6 +2,7 @@
 import json
 from decimal import Decimal
 
+from helpers import source_files, store_company_facts
 from screener import audit
 from screener.portfolio import valuation_at_price
 from screener.sync import _derive, _provenance_source, apply_price
@@ -145,11 +146,11 @@ def test_audit_checks_the_yield_and_each_year_against_its_filing(tmp_path):
     cik = "0000000001"
     entry = {"start": "2025-01-01", "end": "2025-12-31", "accn": "k25",
              "form": "10-K", "filed": "2026-02-15"}
-    (tmp_path / f"companyfacts_{cik}.json").write_text(json.dumps({"facts": {"us-gaap": {
+    store_company_facts(source_files(), cik, ({"facts": {"us-gaap": {
         "CommonStockDividendsPerShareDeclared": {"units": {"USD/shares": [
             {**entry, "val": 2.0}]}},
         "PaymentsOfDividends": {"units": {"USD": [{**entry, "val": 9e9}]}},
-    }}}), encoding="utf-8")
+    }}}))
     source = {**entry, "tag": "us-gaap:CommonStockDividendsPerShareDeclared"}
     row = {"cik": cik, "ticker": "TEST", "price": 40.0, "dividend_yield": 5.0,
            "dividend_yield_year": 2025,
@@ -174,9 +175,9 @@ def test_audit_divides_the_filed_dividend_by_the_recorded_split_divisor(tmp_path
     cik = "0000000001"
     entry = {"start": "2017-01-01", "end": "2017-12-30", "accn": "k20",
              "form": "10-K", "filed": "2020-02-26"}
-    (tmp_path / f"companyfacts_{cik}.json").write_text(json.dumps({"facts": {"us-gaap": {
+    store_company_facts(source_files(), cik, ({"facts": {"us-gaap": {
         "CommonStockDividendsPerShareDeclared": {"units": {"USD/shares": [
-            {**entry, "val": 8.4}]}}}}}), encoding="utf-8")
+            {**entry, "val": 8.4}]}}}}}))
     source = {**entry, "tag": "us-gaap:CommonStockDividendsPerShareDeclared", "split_divisor": 4.0}
     row = {"cik": cik, "ticker": "TEST", "annual_dividends_per_share": {"2017": 2.1},
            "dividend_sources": {"per_share": {"2017": source}}}

@@ -16,7 +16,9 @@ from screener.sources.prices import YahooPriceProvider
 from screener.sync import (apply_price, _restate_historical_ratios,
                            _statement_source_namespace, _validated_price_history)
 
-from tests.helpers import build, ixbrl_cover
+from tests.helpers import (build, ixbrl_cover, source_files, store_company_facts,
+                           store_main_document)
+from screener.sources.edgar import ARCHIVE_URL, EdgarClient
 
 
 def _provenance_leaf(tag: str, annual: bool) -> Provenance:
@@ -1074,7 +1076,7 @@ def test_new_ticker_index_prefers_the_cover_verified_common_share_over_a_spac_un
     ], "cover25")
 
     class Edgar:
-        def _cached(self, *_args):
+        def ticker_list(self):
             return {
                 "0": {"cik_str": 2015502, "ticker": "LPAAU", "title": "Launch One"},
                 "1": {"cik_str": 2015502, "ticker": "LPAA", "title": "Launch One"},
@@ -1096,7 +1098,7 @@ def test_ticker_index_preserves_an_established_live_symbol_when_cover_is_partial
     ], "cover26")
 
     class Edgar:
-        def _cached(self, *_args):
+        def ticker_list(self):
             return {
                 "0": {"cik_str": 5513, "ticker": "UNMA", "title": "Unum"},
                 "1": {"cik_str": 5513, "ticker": "UNM", "title": "Unum"},
@@ -1213,12 +1215,19 @@ class _CoverEdgar:
         self.filing = filing
         self.requests = []
         self.submission_requests = []
+        self.files = source_files()
 
-    def _request(self, url):
+    main_document = EdgarClient.main_document
+
+    def fetch(self, url):
         self.requests.append(url)
         if self.fail:
             raise RuntimeError("source unavailable")
-        return SimpleNamespace(content=self.raw)
+        return SimpleNamespace(data=self.raw)
+
+    def stored_document(self, accession):
+        stored = self.files.filing("sec_main_document", accession)
+        return None if stored is None else self.files.read(stored)
 
     def submissions(self, cik):
         self.submission_requests.append(cik)
@@ -1251,13 +1260,10 @@ def test_later_ticker_filing_is_retained_before_identity_parse(tmp_path, monkeyp
         b"listed on the Nasdaq Capital Market under the symbol BRNX."
     )
     edgar = _ContinuityEdgar(tmp_path / "cache", raw)
-    path = cover.primary_document_cache_path(
-        edgar.cache_dir, edgar.accession, edgar.document
-    )
     resolve = sync.evidence.continuity_security
 
     def resolve_after_retention(*args):
-        assert path.read_bytes() == raw
+        assert edgar.stored_document(edgar.accession) == raw
         return resolve(*args)
 
     monkeypatch.setattr(sync.evidence, "continuity_security", resolve_after_retention)
@@ -1288,7 +1294,10 @@ def test_later_ticker_filing_is_retained_before_identity_parse(tmp_path, monkeyp
         edgar.accession,
         "2026-09-25",
     )
-    assert proved[3] == path
+    stored = edgar.files.filing("sec_main_document", edgar.accession)
+    assert stored.url == ARCHIVE_URL.format(
+        cik=int(cik), folder=edgar.accession.replace("-", ""), document=edgar.document)
+    assert (stored.company, stored.form, stored.filed) == (cik, "F-3", "2026-09-25")
 
 
 def test_missing_later_filing_bytes_fail_closed(tmp_path):
@@ -1307,9 +1316,7 @@ def test_missing_later_filing_bytes_fail_closed(tmp_path):
             "accn": "annual-1",
         }],
     ) is None
-    assert not cover.primary_document_cache_path(
-        edgar.cache_dir, edgar.accession, edgar.document
-    ).exists()
+    assert edgar.files.filing("sec_main_document", edgar.accession) is None
 
 
 @pytest.mark.parametrize("prior", [
@@ -1365,12 +1372,8 @@ def test_annual_reread_reselects_retained_continuity_without_sec_access(
 
     raw_a = ixbrl_cover((None, "Common Shares, no par value", "OLD"))
     edgar = _CoverEdgar(tmp_path / "cache", b"", fail=True)
-    facts = edgar.cache_dir / f"companyfacts_{cik}.json"
-    facts.parent.mkdir(parents=True)
-    facts.write_text("{}")
-    path_a = cover.primary_document_cache_path(edgar.cache_dir, annual_a, "issuer-20251231.htm")
-    path_a.parent.mkdir(parents=True)
-    path_a.write_bytes(raw_a)
+    store_company_facts(edgar.files, cik, {})
+    store_main_document(edgar.files, cik, annual_a, "issuer-20251231.htm", raw_a)
     monkeypatch.setattr(sync, "EdgarClient", lambda: edgar)
     current = [annual_a, "2026-04-01"]
     monkeypatch.setattr(sync, "_current_supported_annual", lambda _facts: tuple(current))
@@ -1397,9 +1400,7 @@ def test_annual_reread_reselects_retained_continuity_without_sec_access(
     assert store.needs_recompute(conn) == []
 
     raw_a2 = raw_a.replace(b"OLD", b"OLD2")
-    path_a2 = cover.primary_document_cache_path(edgar.cache_dir, annual_a2, "issuer-20261231.htm")
-    path_a2.parent.mkdir(parents=True)
-    path_a2.write_bytes(raw_a2)
+    store_main_document(edgar.files, cik, annual_a2, "issuer-20261231.htm", raw_a2)
     current[:] = [annual_a2, "2027-04-01"]
     sync.cover_pages(
         conn, progress=lambda *_args: None, foreign_only=True,
@@ -1455,11 +1456,10 @@ def test_cover_reparse_atomically_caches_exact_bytes_and_reuses_them(
     raw = ixbrl_cover((None, "Common Shares, Without Par Value", "ABT"))
     edgar = _CoverEdgar(tmp_path / "cache", raw, filing=(accession, "abt-20251231.htm"))
     monkeypatch.setattr(sync, "EdgarClient", lambda: edgar)
-    path = cover.primary_document_cache_path(edgar.cache_dir, accession, "abt-20251231.htm")
     parse = cover.securities
 
     def parse_after_retention(document):
-        assert path.read_bytes() == raw
+        assert edgar.stored_document(accession) == raw
         return parse(document)
 
     monkeypatch.setattr(cover, "securities", parse_after_retention)
@@ -1503,8 +1503,7 @@ def test_failed_cover_fetch_keeps_existing_parse_and_creates_no_cache(
 
     assert len(edgar.requests) == 1
     assert store.cover_for(conn, cik, "ABT")["title"] == "Old parsed cover"
-    assert not cover.primary_document_cache_path(
-        edgar.cache_dir, accession, "abt-20251231.htm").exists()
+    assert edgar.files.filing("sec_main_document", accession) is None
 
 
 def test_cached_foreign_reparse_makes_no_request_and_keeps_stored_ratio(
@@ -1525,12 +1524,8 @@ def test_cached_foreign_reparse_makes_no_request_and_keeps_stored_ratio(
 
     raw = ixbrl_cover(("dei:AdrMember", "American Depositary Shares", "NTES"))
     edgar = _CoverEdgar(tmp_path / "cache", raw)
-    facts = edgar.cache_dir / f"companyfacts_{cik}.json"
-    facts.parent.mkdir(parents=True)
-    facts.write_text("{}")
-    path = cover.primary_document_cache_path(edgar.cache_dir, accession, "ntes-20251231.htm")
-    path.parent.mkdir(parents=True)
-    path.write_bytes(raw)
+    store_company_facts(edgar.files, cik, {})
+    store_main_document(edgar.files, cik, accession, "ntes-20251231.htm", raw)
     monkeypatch.setattr(sync, "EdgarClient", lambda: edgar)
     monkeypatch.setattr(
         sync,
@@ -1576,13 +1571,9 @@ def _foreign_cover_reparse(tmp_path, monkeypatch, raw_primary, *, retained=False
             }
 
     edgar = Edgar(tmp_path / "cache", raw_primary)
-    facts = edgar.cache_dir / f"companyfacts_{cik}.json"
-    facts.parent.mkdir(parents=True)
-    facts.write_text("{}")
+    store_company_facts(edgar.files, cik, {})
     if retained:
-        path = cover.primary_document_cache_path(edgar.cache_dir, accession, primary_document)
-        path.parent.mkdir(parents=True)
-        path.write_bytes(raw_primary)
+        store_main_document(edgar.files, cik, accession, primary_document, raw_primary)
     monkeypatch.setattr(sync, "EdgarClient", lambda: edgar)
     monkeypatch.setattr(
         sync,
@@ -1625,14 +1616,11 @@ def test_primary_document_is_retained_before_ratio_parse_and_reused(
     conn, edgar, cik, ticker, accession, primary_document = _foreign_cover_reparse(
         tmp_path, monkeypatch, raw_primary
     )
-    primary_path = cover.primary_document_cache_path(
-        edgar.cache_dir, accession, primary_document
-    )
     parse = cover.depositary_ratio
 
     def parse_after_retention(text):
         if "two ADSs represent" in text:
-            assert primary_path.read_bytes() == raw_primary
+            assert edgar.stored_document(accession) == raw_primary
         return parse(text)
 
     monkeypatch.setattr(cover, "depositary_ratio", parse_after_retention)
@@ -2353,6 +2341,7 @@ def test_insiders_count_the_class_the_ticker_prices(tmp_path, monkeypatch):
     class Edgar:
         user_agent = "test"
         cache_dir = tmp_path
+        files = source_files()
 
     monkeypatch.setattr(sync, "EdgarClient", Edgar)
     monkeypatch.setattr(sync.insider_data, "quarter_urls", lambda *_: {})
@@ -2367,6 +2356,7 @@ class _InlineEdgar:
         annual_html=None,
     ):
         self.cache_dir = cache_dir
+        self.files = source_files()
         self.calls = []
         self.fail = fail
         self.annual_html = annual_html
@@ -2403,6 +2393,9 @@ class _InlineEdgar:
             content=(self.index if url.endswith("index.json") else url.encode()),
         )
 
+    def fetch(self, url):
+        return SimpleNamespace(data=self._request(url).content)
+
 
 class _IncorporatedInlineEdgar:
     annual_accession = "0000000001-26-000010"
@@ -2415,6 +2408,7 @@ class _IncorporatedInlineEdgar:
         list_linked_document=True, fail=None,
     ):
         self.cache_dir = cache_dir
+        self.files = source_files()
         self.fail = fail
         self.linked_accession = linked_accession or self.source_accession
         linked_digits = self.linked_accession.replace("-", "")
@@ -2470,6 +2464,9 @@ class _IncorporatedInlineEdgar:
             raw = url.encode()
         return SimpleNamespace(content=raw)
 
+    def fetch(self, url):
+        return SimpleNamespace(data=self._request(url).content)
+
 
 def test_inline_acquisition_requires_explicit_bounded_ciks(tmp_path):
     conn = store.connect(tmp_path / "store.db")
@@ -2485,13 +2482,10 @@ def test_inline_acquisition_publishes_after_all_bytes_and_is_idempotent(
     edgar = _InlineEdgar(tmp_path)
     verified = []
 
-    def verify(manifest, cache_dir, cik, **kwargs):
+    def verify(manifest, files, cik, **kwargs):
         if not verified:
-            assert not inline_xbrl.current_manifest_path(cache_dir, cik).exists()
-        directory = inline_xbrl.accession_directory(
-            cache_dir, manifest["annual"]["accession"]
-        )
-        assert all((directory / record["document"]).exists()
+            assert inline_xbrl.read_current_manifest(files, cik) is None
+        assert all(inline_xbrl.stored_file(files, record["url"], record["sha256"]) is not None
                    for record in manifest["files"].values())
         verified.append(cik)
         return {}
@@ -2525,8 +2519,7 @@ def test_inline_supplement_contradicting_company_facts_stays_inactive(tmp_path, 
             "form": "20-F", "filed": "2026-03-01"}
     concept = lambda val: {"us-gaap": {"CommonStockParOrStatedValuePerShare": {
         "units": {"USD/shares": [{**fact, "val": val}]}}}}
-    (edgar.cache_dir / "companyfacts_0000000001.json").write_text(
-        json.dumps({"cik": 1, "facts": concept(0.01)}))
+    store_company_facts(edgar.files, "0000000001", {"cik": 1, "facts": concept(0.01)})
     monkeypatch.setattr(sync, "_verified_inline_manifest",
                         lambda *args, **kwargs: {"cik": "1", "facts": concept(0.0001)})
 
@@ -2534,7 +2527,7 @@ def test_inline_supplement_contradicting_company_facts_stays_inactive(tmp_path, 
 
     assert result["0000000001"]["state"] == "error"
     assert "conflicting" in result["0000000001"]["error"]
-    assert not inline_xbrl.current_manifest_path(edgar.cache_dir, "1").exists()
+    assert inline_xbrl.read_current_manifest(edgar.files, "1") is None
 
 
 def test_direct_annual_instance_wins_over_unrelated_incorporation_text(
@@ -2592,7 +2585,7 @@ def test_incoherent_direct_wrapper_falls_back_to_incorporated_statements(
 
     assert result["0000000001"]["state"] == "activated"
     assert seen == ["direct_annual", "incorporated_annual_exhibit"]
-    manifest = inline_xbrl.read_current_manifest(tmp_path, "1")
+    manifest = inline_xbrl.read_current_manifest(edgar.files, "1")
     assert manifest["relationship"] == "incorporated_annual_exhibit"
 
 
@@ -2603,7 +2596,7 @@ def test_inline_acquisition_publishes_one_verified_incorporated_sec_exhibit(
     edgar = _IncorporatedInlineEdgar(tmp_path)
     seen = []
 
-    def verify(manifest, cache_dir, cik):
+    def verify(manifest, files, cik):
         seen.append(manifest)
         assert manifest["relationship"] == "incorporated_annual_exhibit"
         assert manifest["annual"]["accession"] == edgar.annual_accession
@@ -2616,8 +2609,8 @@ def test_inline_acquisition_publishes_one_verified_incorporated_sec_exhibit(
         for role, record in manifest["files"].items():
             accession = (edgar.annual_accession if role.startswith("annual_")
                          else edgar.source_accession)
-            directory = inline_xbrl.accession_directory(cache_dir, accession)
-            assert (directory / record["document"]).exists()
+            assert record["url"].split("/")[-2] == accession.replace("-", "")
+            assert inline_xbrl.stored_file(files, record["url"], record["sha256"]) is not None
         return {"facts": {}}
 
     monkeypatch.setattr(sync, "_verified_inline_manifest", verify)
@@ -2630,7 +2623,7 @@ def test_inline_acquisition_publishes_one_verified_incorporated_sec_exhibit(
         "state": "activated", "accession": edgar.annual_accession,
     }
     assert len(seen) == 1
-    persisted = inline_xbrl.read_current_manifest(tmp_path, "1")
+    persisted = inline_xbrl.read_current_manifest(edgar.files, "1")
     assert persisted["relationship_evidence"]["document"] == "statements.htm"
 
 
@@ -2671,25 +2664,25 @@ def test_incorporated_acquisition_rejects_identity_and_relationship_mismatch(
     tmp_path, kwargs, message,
 ):
     conn = store.connect(tmp_path / "store.db")
+    edgar = _IncorporatedInlineEdgar(tmp_path, **kwargs)
     result = sync.retain_inline_statements(
-        conn, {"1"}, progress=lambda *args: None,
-        edgar=_IncorporatedInlineEdgar(tmp_path, **kwargs),
+        conn, {"1"}, progress=lambda *args: None, edgar=edgar,
     )
 
     row = result["0000000001"]
     assert message in (row.get("error") or row.get("relationship") or "")
-    assert not inline_xbrl.current_manifest_path(tmp_path, "1").exists()
+    assert inline_xbrl.read_current_manifest(edgar.files, "1") is None
 
 
 def test_partial_incorporated_fetch_never_publishes_a_manifest(tmp_path):
     conn = store.connect(tmp_path / "store.db")
+    edgar = _IncorporatedInlineEdgar(tmp_path, fail="issuer.xsd")
     result = sync.retain_inline_statements(
-        conn, {"1"}, progress=lambda *args: None,
-        edgar=_IncorporatedInlineEdgar(tmp_path, fail="issuer.xsd"),
+        conn, {"1"}, progress=lambda *args: None, edgar=edgar,
     )
 
     assert result["0000000001"]["state"] == "error"
-    assert not inline_xbrl.current_manifest_path(tmp_path, "1").exists()
+    assert inline_xbrl.read_current_manifest(edgar.files, "1") is None
 
 
 def test_partial_inline_fetch_never_publishes_a_manifest(tmp_path, monkeypatch):
@@ -2705,7 +2698,7 @@ def test_partial_inline_fetch_never_publishes_a_manifest(tmp_path, monkeypatch):
     )
 
     assert result["0000000001"]["state"] == "error"
-    assert not inline_xbrl.current_manifest_path(tmp_path, "0000000001").exists()
+    assert inline_xbrl.read_current_manifest(edgar.files, "0000000001") is None
     assert conn.execute("SELECT * FROM snapshot_dirty").fetchone() is None
 
 
@@ -2727,7 +2720,7 @@ def test_inline_job_rejects_missing_incorporation_evidence(
         "state": "unsupported_relationship",
         "relationship": "incorporated_filing_relationship",
     }
-    assert not inline_xbrl.current_manifest_path(tmp_path, "0000000001").exists()
+    assert inline_xbrl.read_current_manifest(edgar.files, "0000000001") is None
 
 
 def test_inline_index_rejects_unsafe_archive_paths(tmp_path, monkeypatch):
@@ -2744,12 +2737,12 @@ def test_inline_index_rejects_unsafe_archive_paths(tmp_path, monkeypatch):
 
     assert result["0000000001"]["state"] == "error"
     assert "unsafe SEC filing document name" in result["0000000001"]["error"]
-    assert not (tmp_path / "escape.xml").exists()
+    assert not any("escape" in stored.url for stored in edgar.files.all(inline_xbrl.FILE_KIND))
 
 
 def test_process_worker_uses_the_same_retained_supplement_loader(tmp_path, monkeypatch):
     cik = "0000000001"
-    (tmp_path / f"companyfacts_{cik}.json").write_text(json.dumps({"facts": {}}))
+    store_company_facts(source_files(), cik, {"facts": {}})
     monkeypatch.setattr(
         inline_xbrl, "load_retained_supplement",
         lambda cache, requested, facts: ({"facts": {}, "supplement": requested}, "applied"),

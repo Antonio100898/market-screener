@@ -9,6 +9,7 @@ import pytest
 
 from screener import audit, evidence, sync
 from tests.test_jgaap_parent_equity import _archive, _bundle
+from helpers import source_files, store_edinet_archive
 
 
 def source_case(tmp_path, *, preferred=False, flows=False, stale=False, oci="5", serialized=True):
@@ -36,9 +37,10 @@ def source_case(tmp_path, *, preferred=False, flows=False, stale=False, oci="5",
 def retained_row(tmp_path, archive, *, entity="E03475", document="S100TEST", security="30280", serialized=True):
     facts = _bundle(archive, entity=entity, document=document, security=security)
     row = sync._derive_evidence_result(evidence.EvidenceBundle(entity, security[:-1] + ".T", facts, None, None)).row
-    (tmp_path / "edinet").mkdir(exist_ok=True)
-    (tmp_path / "edinet" / (document + ".zip")).write_bytes(archive)
-    (tmp_path / ("companyfacts_" + entity + ".json")).write_text(json.dumps(facts))
+    store_edinet_archive(source_files(), {"docID": document, "edinetCode": entity,
+        "secCode": security, "docTypeCode": "120", "xbrlFlag": "1",
+        "submitDateTime": "2026-09-24 09:00", "periodStart": "2025-07-01",
+        "periodEnd": "2026-06-30"}, archive)
     return (json.loads(json.dumps(row)) if serialized else row), audit._facts(entity, tmp_path)
 
 

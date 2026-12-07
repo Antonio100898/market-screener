@@ -18,7 +18,7 @@ from . import store
 from .models import (AdmittedPrimaryInput, CapturedSource, PrimaryInputMapping, RawFactOrigin,
                      UnavailablePrimaryInput)
 from .sources import cover, dera, filing_shares, inline_xbrl, sec_json
-from .sources.edinet_mapper import rebuild_companyfacts as rebuild_edinet_companyfacts
+from .sources import edinet_mapper
 
 
 @dataclass(frozen=True)
@@ -234,13 +234,29 @@ def continuity_security(
     }
 
 
+_EDINET_CODE = re.compile(r"E\d{5}")
+# every stored kind a company's derive reads
+EVIDENCE_KINDS = ("sec_company_facts", "dera_sidecar", "sec_filing_shares_instance",
+                  "inline_manifest", "edinet_archive")
+
+
+def stored_facts(files, cik: str, *, withdrawn: set[str] | None = None,
+                 parsed_cache=None) -> dict | None:
+    """A company's facts from storage, with no network request: SEC Company Facts,
+    or the EDINET bundle mapped from the company's stored annual archives."""
+    if _EDINET_CODE.fullmatch(cik):
+        if withdrawn is None:
+            withdrawn = edinet_mapper.stored_withdrawn(files)
+        return edinet_mapper.stored_companyfacts(files, cik, withdrawn, parsed_cache=parsed_cache)
+    stored = files.latest("sec_company_facts", cik)
+    return json.loads(files.read(stored)) if stored is not None else None
+
+
 class EvidenceLoader:
     """One evidence policy shared by every snapshot-producing workflow."""
 
-    def __init__(self, conn, edgar, *, inline_cache_dir=None, inline_retained_root=None):
+    def __init__(self, conn, edgar):
         self.edgar = edgar
-        self._inline_cache_dir = inline_cache_dir or edgar.cache_dir
-        self._inline_retained_root = inline_retained_root
         # SEC's current ticker file intentionally omits a delisted security, but
         # its cached facts and cover still belong to the last symbol this database
         # knew.  A caller with no current mapping must not replace that security
@@ -298,22 +314,17 @@ class EvidenceLoader:
              facts: dict | None = None, *, primary_mappings: tuple[PrimaryInputMapping, ...] = (),
              primary_payloads: Mapping[str, bytes] | None = None) -> EvidenceBundle:
         if facts is None:
-            path = self.edgar.cache_dir / f"companyfacts_{cik}.json"
-            facts = json.loads(path.read_text()) if path.exists() else self.edgar.company_facts(cik)
-        facts = rebuild_edinet_companyfacts(
-            facts, lambda document: (self.edgar.cache_dir / "edinet" / f"{document}.zip").read_bytes(),
-        )
-        facts, supplement_state = inline_xbrl.load_retained_supplement(
-            self._inline_cache_dir, cik, facts,
-            retained_root=self._inline_retained_root,
-        )
+            facts = stored_facts(self.edgar.files, cik)
+        if facts is None and not _EDINET_CODE.fullmatch(cik):
+            facts = self.edgar.company_facts(cik)
+        facts, supplement_state = inline_xbrl.load_retained_supplement(self.edgar.files, cik, facts)
         ticker, receipt = self.identity(cik, ticker)
         return EvidenceBundle(
             cik=cik,
             ticker=ticker,
             facts=facts,
             dimensioned=filing_shares.with_filing_shares(
-                dera.load_sidecar(self.edgar.cache_dir, cik), self.edgar.cache_dir, cik),
+                dera.load_sidecar(self.edgar.files, cik), self.edgar.files, cik),
             receipt=receipt,
             supplement_state=supplement_state,
             primary_inputs=admit_primary_inputs(cik, primary_mappings, primary_payloads or {}),

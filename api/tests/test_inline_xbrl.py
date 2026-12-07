@@ -10,14 +10,16 @@ from screener.sources.inline_xbrl import (
     InlineXbrlMetadata,
     InlineXbrlPaths,
     UnsupportedInlineXbrlRelationship,
-    current_manifest_path,
+    MANIFEST_KIND,
     current_retained_artifacts,
     incorporated_annual_source,
-    manifest_bytes,
     merge_missing_facts,
     parse_inline_xbrl,
     parse_inline_xbrl_bytes,
+    store_current_manifest,
+    stored_file,
 )
+from tests.helpers import source_files as open_source_files, store_inline_file
 
 
 def _write(path: Path, text: str) -> Path:
@@ -112,6 +114,7 @@ def _current_facts(
 
 def _manifest_fixture(tmp_path: Path, *, incorporated=False):
     cik = "0000000123"
+    storage = open_source_files()
     source_accession = "0000000123-26-000001"
     annual_accession = (
         "0000000123-26-000002" if incorporated else source_accession
@@ -132,6 +135,7 @@ def _manifest_fixture(tmp_path: Path, *, incorporated=False):
 
     def record(accession, path):
         raw = path.read_bytes()
+        store_inline_file(storage, cik, accession, path.name, raw)
         return {
             "document": path.name,
             "url": (
@@ -208,17 +212,19 @@ def _manifest_fixture(tmp_path: Path, *, incorporated=False):
     }
     if relationship_evidence is not None:
         manifest["relationship_evidence"] = relationship_evidence
-    manifest_path = current_manifest_path(tmp_path, cik)
-    manifest_path.parent.mkdir(parents=True)
-    manifest_path.write_bytes(manifest_bytes(manifest))
-    return manifest, manifest_path
+    store_current_manifest(storage, cik, manifest)
+    return manifest, storage
+
+
+def _stored_manifest(files, cik):
+    return files.read(files.latest(MANIFEST_KIND, cik))
 
 
 def test_direct_manifest_enumerates_exact_verified_artifacts(tmp_path):
-    manifest, manifest_path = _manifest_fixture(tmp_path)
+    manifest, files = _manifest_fixture(tmp_path)
 
     artifacts = current_retained_artifacts(
-        tmp_path, manifest["cik"], _current_facts(),
+        files, manifest["cik"], _current_facts(),
     )
 
     assert [artifact.role for artifact in artifacts] == [
@@ -230,19 +236,20 @@ def test_direct_manifest_enumerates_exact_verified_artifacts(tmp_path):
         "sec_inline_direct_annual_primary_document",
         "sec_inline_direct_annual_schema",
     ]
-    assert artifacts[0].payload == manifest_path.read_bytes()
+    assert artifacts[0].payload == _stored_manifest(files, manifest["cik"])
+    for artifact in artifacts[1:]:
+        assert artifact.payload == stored_file(files, artifact.url, artifact.sha256)
     for artifact in artifacts:
-        assert artifact.payload == artifact.path.read_bytes()
         assert hashlib.sha256(artifact.payload).hexdigest() == artifact.sha256
         assert len(artifact.payload) == artifact.byte_size
-        assert str(artifact.path) not in artifact.role
+        assert artifact.url not in artifact.role
 
 
 def test_incorporated_manifest_distinguishes_wrapper_and_source_roles(tmp_path):
-    manifest, _ = _manifest_fixture(tmp_path, incorporated=True)
+    manifest, files = _manifest_fixture(tmp_path, incorporated=True)
 
     artifacts = current_retained_artifacts(
-        tmp_path,
+        files,
         manifest["cik"],
         _current_facts(
             manifest["annual"]["accession"], "40-F", manifest["annual"]["filed"],
@@ -263,12 +270,12 @@ def test_incorporated_manifest_distinguishes_wrapper_and_source_roles(tmp_path):
 
 
 def test_artifact_enumerator_preserves_two_roles_for_identical_bytes(tmp_path):
-    manifest, manifest_path = _manifest_fixture(tmp_path)
+    manifest, files = _manifest_fixture(tmp_path)
     schema = manifest["files"]["schema"]
     manifest["files"]["presentation"] = dict(schema)
-    manifest_path.write_bytes(manifest_bytes(manifest))
+    store_current_manifest(files, manifest["cik"], manifest)
 
-    artifacts = current_retained_artifacts(tmp_path, manifest["cik"], _current_facts())
+    artifacts = current_retained_artifacts(files, manifest["cik"], _current_facts())
     by_role = {artifact.role: artifact for artifact in artifacts}
 
     presentation = by_role["sec_inline_direct_annual_presentation"]
@@ -281,44 +288,56 @@ def test_artifact_enumerator_preserves_two_roles_for_identical_bytes(tmp_path):
     ("partial", "must name every required file"),
     ("unsafe", "unsafe SEC filing document name"),
     ("tampered", "file verification failed: instance"),
+    ("unstored", "missing retained Inline-XBRL file: instance"),
 ])
 def test_artifact_enumerator_rejects_partial_unsafe_or_tampered_manifest(
     tmp_path, change, message,
 ):
-    manifest, manifest_path = _manifest_fixture(tmp_path)
+    manifest, files = _manifest_fixture(tmp_path)
+    record = manifest["files"]["instance"]
     if change == "partial":
         del manifest["files"]["schema"]
-        manifest_path.write_bytes(manifest_bytes(manifest))
     elif change == "unsafe":
         manifest["files"]["schema"]["document"] = "../issuer.xsd"
-        manifest_path.write_bytes(manifest_bytes(manifest))
+    elif change == "tampered":
+        # the manifest no longer describes the stored bytes it names
+        record["size"] += 1
     else:
-        record = manifest["files"]["instance"]
-        path = (
-            tmp_path / "sec-inline" / "accessions"
-            / manifest["annual"]["accession"].replace("-", "")
-            / record["document"]
-        )
-        path.write_bytes(b"changed")
+        # the manifest names bytes that were never stored under that URL
+        record["sha256"] = hashlib.sha256(b"changed").hexdigest()
+        record["size"] = len(b"changed")
+    store_current_manifest(files, manifest["cik"], manifest)
 
     with pytest.raises(ValueError, match=message):
-        current_retained_artifacts(tmp_path, manifest["cik"], _current_facts())
+        current_retained_artifacts(files, manifest["cik"], _current_facts())
+
+
+def test_artifact_enumerator_fails_closed_on_a_corrupted_stored_file(tmp_path):
+    from screener.object_store import ObjectVerificationError
+    manifest, files = _manifest_fixture(tmp_path)
+    digest = manifest["files"]["instance"]["sha256"]
+    files.objects._path(f"raw/sha256/{digest}").write_bytes(b"changed")
+
+    with pytest.raises(ObjectVerificationError):
+        current_retained_artifacts(files, manifest["cik"], _current_facts())
 
 
 def test_artifact_enumerator_rejects_stale_or_duplicate_key_manifest(tmp_path):
-    manifest, manifest_path = _manifest_fixture(tmp_path)
+    manifest, files = _manifest_fixture(tmp_path)
 
     with pytest.raises(ValueError, match="manifest is stale"):
         current_retained_artifacts(
-            tmp_path, manifest["cik"], _current_facts("0000000123-26-000099"),
+            files, manifest["cik"], _current_facts("0000000123-26-000099"),
         )
 
-    manifest_path.write_text(
-        '{"schema":"sec_inline_supplement_v1",'
-        '"schema":"sec_inline_supplement_v1"}'
+    files.put(
+        b'{"schema":"sec_inline_supplement_v1",'
+        b'"schema":"sec_inline_supplement_v1"}',
+        url=f"derived:{MANIFEST_KIND}/{manifest['cik']}", kind=MANIFEST_KIND,
+        company=manifest["cik"],
     )
     with pytest.raises(ValueError, match="invalid retained Inline-XBRL manifest"):
-        current_retained_artifacts(tmp_path, manifest["cik"], _current_facts())
+        current_retained_artifacts(files, manifest["cik"], _current_facts())
 
 
 def test_ifrs_parser_preserves_values_periods_dimensions_roles_and_sources(tmp_path):

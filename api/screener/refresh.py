@@ -24,7 +24,6 @@ import argparse
 import hashlib
 import json
 import os
-import re
 import signal
 import sqlite3
 import subprocess
@@ -37,7 +36,7 @@ from typing import Callable, Mapping
 
 from sqlalchemy import select
 
-from . import store
+from . import source_files, store
 from .durable_jobs import DurableJobRepository
 from .job_runtime import DurableJobRuntime, JobContext, ScheduledOccurrence
 from .postgres import durable_job
@@ -50,7 +49,6 @@ MAX_LOOKBACK_DAYS = 30
 _API = Path(__file__).resolve().parents[1]
 REPORT_ROOT = _API.parent / "local"
 # Retained inputs a company derives from; a changed file is a new or corrected filing.
-_EVIDENCE = re.compile(r"^(?:companyfacts|dimensioned|filing_shares)_(\d{10}|E\d{5})\.json$")
 
 
 class StepFailed(RuntimeError):
@@ -104,21 +102,10 @@ def immediate(now: datetime) -> ScheduledOccurrence:
                                parameters={"day": now.astimezone().date().isoformat()}, due_at=now, max_attempts=1)
 
 
-def evidence_fingerprints(cache_dir: Path) -> dict[str, tuple]:
-    """Each issuer's retained input files, by name, size and modification time."""
-    found: dict[str, list] = {}
-    with os.scandir(cache_dir) as entries:
-        for entry in entries:
-            match = _EVIDENCE.match(entry.name)
-            if match and entry.is_file():
-                stat = entry.stat()
-                found.setdefault(match.group(1), []).append((entry.name, stat.st_size, stat.st_mtime_ns))
-    inline = cache_dir / "sec-inline" / "current"
-    if inline.is_dir():
-        for path in inline.glob("*.json"):
-            stat = path.stat()
-            found.setdefault(path.stem, []).append((f"inline:{path.name}", stat.st_size, stat.st_mtime_ns))
-    return {issuer: tuple(sorted(files)) for issuer, files in found.items()}
+def evidence_fingerprints(files) -> dict[str, tuple]:
+    """Each issuer's stored input files, by the checksum of their newest version."""
+    from .evidence import EVIDENCE_KINDS
+    return files.fingerprints(EVIDENCE_KINDS)
 
 
 def snapshot_fingerprints(sqlite_path: Path) -> dict[str, str]:
@@ -224,7 +211,7 @@ class Steps:
         finally:
             conn.close()
         return sorted(cik for cik in ciks if cik.isdigit()
-                      and not inline_xbrl.current_manifest_path(self.cache_dir, cik).exists())
+                      and inline_xbrl.read_current_manifest(source_files.open_local(), cik) is None)
 
     def gate(self, accept: Path, report_dir: Path) -> int:
         from . import gate
@@ -314,13 +301,13 @@ class DailyRefresh:
             before = {issuer: tuple(map(tuple, files)) for issuer, files in saved["evidence"].items()}
             snapshots = saved["snapshots"]
         else:
-            before, snapshots = evidence_fingerprints(self.cache_dir), snapshot_fingerprints(self.sqlite_path)
+            before, snapshots = evidence_fingerprints(source_files.open_local()), snapshot_fingerprints(self.sqlite_path)
             baseline.write_text(json.dumps({"evidence": before, "snapshots": snapshots}), encoding="utf-8")
         try:
             outcome["warnings"] = self.steps.ingest(since, today, report_dir)
         except Exception as error:
             return finish("failed", "ingest", str(error))
-        issuers = (changed_issuers(before, evidence_fingerprints(self.cache_dir))
+        issuers = (changed_issuers(before, evidence_fingerprints(source_files.open_local()))
                    | changed_issuers(snapshots, snapshot_fingerprints(self.sqlite_path)))
         tickers = self._tickers(self._unpublished(issuers))
         baseline.unlink()

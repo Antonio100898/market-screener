@@ -11,25 +11,15 @@ Layer 1: fetch, parse, retain. Which counts make a share total is decided in
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import xml.etree.ElementTree as ET
-from pathlib import Path
 
 PERIODIC_FORMS = frozenset(("10-Q", "10-K", "20-F", "40-F"))
 _TAGS = {("us-gaap", "CommonStockSharesOutstanding"),
          ("dei", "EntityCommonStockSharesOutstanding")}
 _XBRLI = "{http://www.xbrl.org/2003/instance}"
 _XBRLDI = "{http://xbrl.org/2006/xbrldi}"
-_DIRECTORY = "filing-shares"
-
-
-def retained_path(cache_dir: str | Path, cik: str) -> Path:
-    return Path(cache_dir) / f"filing_shares_{cik}.json"
-
-
-def instance_path(cache_dir: str | Path, cik: str, accession: str, document: str) -> Path:
-    return Path(cache_dir) / _DIRECTORY / cik / accession.replace("-", "") / document
+KIND = "sec_filing_shares_instance"
 
 
 def _namespace(uri: str) -> str | None:
@@ -87,21 +77,21 @@ def parse_instance(payload: bytes, *, accession: str, form: str, filed: str) -> 
     return out
 
 
-def load(cache_dir: str | Path, cik: str) -> list[dict]:
-    """Every retained filing record whose instance still matches its hash."""
-    path = retained_path(cache_dir, cik)
-    if not path.exists():
-        return []
-    try:
-        records = json.loads(path.read_text()).get("filings") or []
-    except ValueError:
-        return []
-    kept = []
-    for record in records:
-        raw = instance_path(cache_dir, cik, record["accession"], record["document"])
-        if raw.exists() and hashlib.sha256(raw.read_bytes()).hexdigest() == record.get("sha256"):
-            kept.append(record)
-    return kept
+def load(files, cik: str) -> list[dict]:
+    """Every stored filing instance of the company, newest version per filing, as
+    records: the filing's details, where it came from, and the counts it states."""
+    latest = {}
+    for stored in files.all(KIND, cik):  # newest first
+        latest.setdefault(stored.accession, stored)
+    records = []
+    for stored in latest.values():
+        details = json.loads(stored.metadata or "{}")
+        records.append({**details, "url": stored.url, "sha256": stored.sha256,
+                        "byte_size": stored.size,
+                        "entries": parse_instance(files.read(stored), accession=stored.accession,
+                                                  form=details.get("form", ""),
+                                                  filed=details.get("filed", ""))})
+    return sorted(records, key=lambda record: record.get("filed") or "")
 
 
 # The namespace derive reads filing class counts under. They are kept apart from
@@ -111,13 +101,13 @@ def load(cache_dir: str | Path, cik: str) -> list[dict]:
 NAMESPACE = "filing-shares"
 
 
-def with_filing_shares(dimensioned: dict | None, cache_dir: str | Path, cik: str, *,
+def with_filing_shares(dimensioned: dict | None, files, cik: str, *,
                        namespace: str | None = NAMESPACE) -> dict | None:
     """The dimensioned sidecar plus class counts from retained filings it does
     not yet cover. A filing the dataset already carries is read from the dataset,
     so nothing it settled can move. ``namespace=None`` files each count under its
     own taxonomy, for the audit's lookup by tag."""
-    records = load(cache_dir, cik)
+    records = load(files, cik)
     if not records:
         return dimensioned
     covered = {e.get("accn") for taxo in ((dimensioned or {}).get("facts") or {}).values()
@@ -161,30 +151,21 @@ def instance_document(index: dict) -> str | None:
 
 
 def retain(edgar, cik: str, filing: dict) -> bool:
-    """Fetch, retain and parse one filing's instance. A record with the same
-    accession is reused only when SEC's acceptance time and size are unchanged
-    and the retained bytes still match their hash; a filing ID alone does not
-    prove the content is unchanged. Returns whether the retained evidence changed."""
-    path = retained_path(edgar.cache_dir, cik)
-    records = {r["accession"]: r for r in load(edgar.cache_dir, cik)}
-    previous = records.get(filing["accession"])
-    if previous and all(previous.get(k) == filing.get(k) for k in ("acceptance", "size")):
+    """Fetch and store one filing's instance. A stored instance of the same
+    accession is reused only when SEC's acceptance time and size are unchanged;
+    a filing ID alone does not prove the content is unchanged. Returns whether
+    the stored evidence changed."""
+    previous = edgar.files.filing(KIND, filing["accession"])
+    details = json.loads(previous.metadata or "{}") if previous is not None else {}
+    if previous and all(details.get(k) == filing.get(k) for k in ("acceptance", "size")):
         return False
     base = (f"https://www.sec.gov/Archives/edgar/data/{int(cik)}/"
             f"{filing['accession'].replace('-', '')}/")
-    document = instance_document(edgar._get(base + "index.json"))
+    document = instance_document(json.loads(edgar.fetch(base + "index.json").data))
     if document is None:
         return False
-    raw = edgar._request(base + document).content
-    target = instance_path(edgar.cache_dir, cik, filing["accession"], document)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_bytes(raw)
-    record = {**filing, "document": document, "url": base + document,
-              "sha256": hashlib.sha256(raw).hexdigest(), "byte_size": len(raw),
-              "entries": parse_instance(raw, accession=filing["accession"],
-                                        form=filing["form"], filed=filing["filed"])}
-    changed = previous is None or previous.get("sha256") != record["sha256"]
-    records[filing["accession"]] = record
-    path.write_text(json.dumps({"filings": sorted(records.values(),
-                                                  key=lambda r: r["filed"])}))
-    return changed
+    raw = edgar.fetch(base + document).data
+    stored = edgar.files.put(raw, url=base + document, kind=KIND, company=cik,
+                             accession=filing["accession"], form=filing["form"],
+                             filed=filing["filed"], metadata={**filing, "document": document})
+    return previous is None or previous.sha256 != stored.sha256

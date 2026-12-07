@@ -12,14 +12,15 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Callable, Iterable, Mapping
 
-from . import store, sync
+from . import source_files, store, sync
 from .artifacts import EvidenceArtifact, SqlArtifactRepository, store_evidence
 from .evidence import EvidenceBundle, EvidenceLoader
 from .object_store import ImmutableObjectStore, create_s3_client
 from .postgres import create_postgres_engine
 from .shared_companies import SharedCompanyRepository, SnapshotArtifact, StoredCompany
 from .sources import cover, dera, filing_shares, inline_xbrl, edinet
-from .sources.edinet_mapper import ADAPTER_KIND as EDINET_ADAPTER, rebuild_companyfacts
+from .sources.edinet_mapper import (ADAPTER_KIND as EDINET_ADAPTER, stored_companyfacts,
+                                    stored_reports, stored_withdrawn)
 from .sources.edinet import EdinetError, EdinetInputCeilingError, validate_xbrl_archive
 from .storage_config import StorageSettings
 
@@ -37,9 +38,9 @@ class UnlistedTickerError(RetainedInputError):
 
 
 class RetainedInputMissing(RetainedInputError):
-    def __init__(self, path):
-        super().__init__(f"missing retained input: {path}")
-        self.input_name = Path(path).name
+    def __init__(self, name: str):
+        super().__init__(f"missing retained input: {name}")
+        self.input_name = name
 
 
 class RetainedInputCeiling(RetainedInputError):
@@ -120,23 +121,20 @@ class CompanyImporter:
     def __init__(
         self,
         sqlite_connection: sqlite3.Connection,
-        cache_dir: str | Path,
+        files: source_files.SourceFiles,
         object_store: ImmutableObjectStore,
         artifact_repository: SqlArtifactRepository,
         company_repository: SharedCompanyRepository,
         derive: Callable[[EvidenceBundle], tuple[str, dict | None]] = sync._derive_evidence,
     ):
         self.sqlite = sqlite_connection
-        self.cache_dir = Path(cache_dir)
+        self.files = files
         self.objects = object_store
         self.artifacts = artifact_repository
         self.companies = company_repository
         self.derive = derive
         self._sec_ticker_mapping: tuple[dict, RetainedArtifact] | None = None
-        self.loader = EvidenceLoader(
-            sqlite_connection,
-            SimpleNamespace(cache_dir=self.cache_dir),
-        )
+        self.loader = EvidenceLoader(sqlite_connection, SimpleNamespace(files=files))
 
     def import_tickers(self, tickers: Iterable[str], *, preserve_unavailable: bool = False) -> list[ImportedCompany]:
         if type(preserve_unavailable) is not bool:
@@ -336,23 +334,13 @@ class CompanyImporter:
         if not (cik.isdigit() and len(cik) == 10):
             raise RetainedInputError(f"{row['ticker']}: unsupported retained issuer {cik}")
 
-        facts, facts_artifact = self._json_file(
-            self.cache_dir / f"companyfacts_{cik}.json",
-            "official_api_facts",
-        )
+        facts, facts_artifact = self._json_file("sec_company_facts", cik, "official_api_facts")
         retained = [facts_artifact]
-        sidecar_path = dera.sidecar_path(self.cache_dir, cik)
-        if sidecar_path.exists():
-            _, sidecar_artifact = self._json_file(
-                sidecar_path,
-                "dimensioned_facts",
-            )
-            retained.append(sidecar_artifact)
+        if self.files.latest(dera.SIDECAR_KIND, cik) is not None:
+            retained.append(self._json_file(dera.SIDECAR_KIND, cik, "dimensioned_facts")[1])
         retained.extend(self._filing_shares(cik))
 
-        inline_artifacts = inline_xbrl.current_retained_artifacts(
-            self.cache_dir, cik, facts,
-        )
+        inline_artifacts = inline_xbrl.current_retained_artifacts(self.files, cik, facts)
         for source in inline_artifacts:
             artifact, verified = self._retain(
                 source.payload, source.media_type, source.role,
@@ -425,13 +413,10 @@ class CompanyImporter:
         """The retained main filing document whose cover tags name this class."""
         if receipt is None or not receipt.get("accn"):
             return None
-        primary_dir = cover.primary_document_cache_dir(
-            self.cache_dir, str(receipt["accn"])
-        )
-        paths = sorted(path for path in primary_dir.glob("*") if path.is_file())
-        if len(paths) != 1:
+        stored = self.files.filing("sec_main_document", str(receipt["accn"]))
+        if stored is None:
             return None
-        raw = paths[0].read_bytes()
+        raw = self.files.read(stored)
         title = str(receipt.get("title") or "")
         if not any(
             security["symbol"] == receipt.get("symbol") and security["title"] == title
@@ -443,16 +428,15 @@ class CompanyImporter:
                 and cover.depositary_ratio(cover.text_of(raw.decode("utf-8", errors="replace")))
                 != Decimal(str(ratio))):
             return None
-        return self._file_bytes(
-            paths[0], "text/html", "raw_cover_primary_document"
-        )[1]
+        return self._retain(raw, "text/html", "raw_cover_primary_document")[0]
 
     def _official_sec_ticker_mapping(self) -> tuple[dict, RetainedArtifact]:
         if self._sec_ticker_mapping is None:
-            self._sec_ticker_mapping = self._json_file(
-                self.cache_dir / "company_tickers.json",
-                "official_sec_ticker_mapping",
-            )
+            stored = next(iter(self.files.all("sec_ticker_list")), None)
+            if stored is None:
+                raise RetainedInputMissing("sec_ticker_list")
+            self._sec_ticker_mapping = self._json_bytes(
+                self.files.read(stored), "official_sec_ticker_mapping")
         return self._sec_ticker_mapping
 
     def _dashboard_tickers(self) -> list[str]:
@@ -467,16 +451,50 @@ class CompanyImporter:
 
     def _prepare_edinet(self, row: Mapping[str, str | None]) -> _PreparedCompany:
         entity_id = str(row["cik"])
-        facts, facts_artifact = self._json_file(
-            self.cache_dir / f"companyfacts_{entity_id}.json",
-            "canonical_edinet_facts",
-        )
-        adapter = facts.get("_adapter") or {}
+        ticker = str(row["ticker"])
+        withdrawn = stored_withdrawn(self.files)
+        reports = stored_reports(self.files, entity_id, withdrawn)
+        if not reports:
+            raise RetainedInputMissing(f"edinet_archive/{entity_id}")
+
+        retained = []
+        for _, stored in reports:
+            document = str(stored.accession or "")
+            if not re.fullmatch(r"[A-Z0-9]+", document):
+                raise RetainedInputError(f"{ticker}: invalid stored EDINET document")
+            try:
+                if stored.size > edinet._XBRL_INPUT_LIMIT:  # refused before reading it
+                    raise EdinetInputCeilingError("EDINET archive exceeds the 16 MiB source ceiling")
+                raw = self.files.read(stored)
+                validate_xbrl_archive(raw, document)
+            except EdinetInputCeilingError as exc:
+                raise RetainedInputCeiling(f"{ticker}: {exc}", inputs=retained) from exc
+            except EdinetError as exc:
+                raise RetainedInputError(
+                    f"{ticker}: retained EDINET filing is invalid: {exc}"
+                ) from exc
+            artifact, verified = self._retain(raw, "application/zip", "raw_filing", locator=document)
+            if verified != raw:
+                raise RetainedInputError(f"{ticker}: retained EDINET archive readback differs")
+            retained.append(artifact)
+
+        # The bundle derive maps from the same stored archives; a report it cannot
+        # map is an import error here, not a report silently left out.
+        skipped: dict[str, str] = {}
+        try:
+            facts = stored_companyfacts(self.files, entity_id, withdrawn, skipped=skipped)
+        except EdinetInputCeilingError as exc:
+            raise RetainedInputCeiling(f"{ticker}: {exc}", inputs=retained) from exc
+        except (EdinetError, ValueError) as exc:
+            raise RetainedInputError(f"{ticker}: {exc}") from exc
+        if skipped:
+            document, reason = sorted(skipped.items())[0]
+            raise RetainedInputError(f"{ticker}: retained EDINET filing {document} cannot be mapped: {reason}")
+        adapter = (facts or {}).get("_adapter") or {}
         if adapter.get("kind") != EDINET_ADAPTER:
             raise RetainedInputError(
-                f"{row['ticker']}: retained canonical facts are not EDINET evidence"
+                f"{ticker}: retained canonical facts are not EDINET evidence"
             )
-        ticker = str(row["ticker"])
         if adapter.get("ticker") != ticker:
             raise RetainedInputError(
                 f"{ticker}: retained EDINET primary security does not match SQLite"
@@ -490,46 +508,8 @@ class CompanyImporter:
             raise RetainedInputError(
                 f"{ticker}: retained EDINET primary-security metadata is incomplete"
             )
-
-        retained = []
-        archives = {}
-        for document in sorted({str(report.get("document") or "") for report in reports}):
-            if not re.fullmatch(r"[A-Z0-9]+", document):
-                raise RetainedInputError(f"{ticker}: invalid EDINET document in manifest")
-            try:
-                path = self.cache_dir / "edinet" / f"{document}.zip"
-                try:
-                    with path.open("rb") as source:
-                        raw = source.read(edinet._XBRL_INPUT_LIMIT + 1)
-                except FileNotFoundError as exc:
-                    raise RetainedInputMissing(path) from exc
-                if len(raw) > edinet._XBRL_INPUT_LIMIT:
-                    raise EdinetInputCeilingError("EDINET archive exceeds the 16 MiB source ceiling")
-                validate_xbrl_archive(raw, document)
-            except EdinetInputCeilingError as exc:
-                raise RetainedInputCeiling(f"{ticker}: {exc}",
-                    inputs=(facts_artifact, *retained)) from exc
-            except EdinetError as exc:
-                raise RetainedInputError(
-                    f"{ticker}: retained EDINET filing is invalid: {exc}"
-                ) from exc
-            artifact, verified = self._retain(raw, "application/zip", "raw_filing", locator=document)
-            if verified != raw:
-                raise RetainedInputError(f"{ticker}: retained EDINET archive readback differs")
-            retained.append(artifact)
-            archives[document] = verified
-
-        try:
-            facts = rebuild_companyfacts(facts, archives.__getitem__)
-        except EdinetInputCeilingError as exc:
-            raise RetainedInputCeiling(f"{ticker}: {exc}",
-                inputs=(facts_artifact, *retained)) from exc
-        except (EdinetError, ValueError) as exc:
-            raise RetainedInputError(f"{ticker}: {exc}") from exc
         facts, facts_artifact = self._json_bytes(_canonical_json(facts), "canonical_edinet_facts")
         retained.insert(0, facts_artifact)
-        adapter = facts["_adapter"]
-        reports = adapter["reports"]
 
         latest = max(
             reports,
@@ -555,40 +535,31 @@ class CompanyImporter:
 
     def _filing_shares(self, cik: str) -> list[RetainedArtifact]:
         """The class share counts derive merges, and each filing instance they were read from."""
-        path = filing_shares.retained_path(self.cache_dir, cik)
-        if not path.exists():
+        records = filing_shares.load(self.files, cik)
+        if not records:
             return []
-        _, records = self._file_bytes(path, "application/json", "sec_filing_shares_records")
-        retained = [records]
-        for record in filing_shares.load(self.cache_dir, cik):  # only records whose instance still matches
+        retained = [self._retain(_canonical_json(records), "application/json", "sec_filing_shares_records")[0]]
+        for record in records:
             locator = f"{record['accession']}/{record['document']}"
-            _, instance = self._file_bytes(filing_shares.instance_path(
-                self.cache_dir, cik, record["accession"], record["document"]), "application/xml", "sec_filing_shares_instance")
+            raw = inline_xbrl.stored_file(self.files, record["url"], record["sha256"])
+            if raw is None:
+                raise RetainedInputMissing(f"{filing_shares.KIND}/{locator}")
+            instance, _ = self._retain(raw, "application/xml", "sec_filing_shares_instance", locator)
             if instance.artifact.content_sha256 != record["sha256"]:
                 raise RetainedInputError(f"{cik}: filing share instance {locator} changed while it was retained")
-            retained.append(RetainedArtifact(instance.role, instance.artifact, locator))
+            retained.append(instance)
         return retained
 
-    def _json_file(self, path: Path, role: str) -> tuple[dict, RetainedArtifact]:
-        raw, artifact = self._file_bytes(path, "application/json", role)
-        return _parse_json(raw, path), artifact
+    def _json_file(self, kind: str, company: str, role: str) -> tuple[dict, RetainedArtifact]:
+        """The company's newest stored file of this kind, retained under ``role``."""
+        stored = self.files.latest(kind, company)
+        if stored is None:
+            raise RetainedInputMissing(f"{kind}/{company}")
+        return self._json_bytes(self.files.read(stored), role)
 
     def _json_bytes(self, raw: bytes, role: str) -> tuple[dict, RetainedArtifact]:
         artifact, verified = self._retain(raw, "application/json", role)
-        return _parse_json(verified, Path(role)), artifact
-
-    def _file_bytes(
-        self,
-        path: Path,
-        media_type: str,
-        role: str,
-    ) -> tuple[bytes, RetainedArtifact]:
-        try:
-            raw = path.read_bytes()
-        except FileNotFoundError as exc:
-            raise RetainedInputMissing(path) from exc
-        artifact, verified = self._retain(raw, media_type, role)
-        return verified, artifact
+        return _parse_json(verified, role), artifact
 
     def _retain(
         self,
@@ -614,7 +585,7 @@ def _issuer_source(identifier: str) -> str:
     raise RetainedInputError("retained issuer has no supported explicit source kind")
 
 
-def _canonical_json(value: Mapping) -> bytes:
+def _canonical_json(value: Mapping | list) -> bytes:
     return json.dumps(
         value,
         sort_keys=True,
@@ -624,7 +595,7 @@ def _canonical_json(value: Mapping) -> bytes:
     ).encode()
 
 
-def _parse_json(raw: bytes, source: Path) -> dict:
+def _parse_json(raw: bytes, source: str) -> dict:
     try:
         value = json.loads(raw)
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -669,7 +640,6 @@ def main(argv: list[str] | None = None) -> int:
         help="import every SQLite dashboard-eligible company",
     )
     parser.add_argument("--sqlite", type=Path, default=store.DEFAULT_DB)
-    parser.add_argument("--cache-dir", type=Path)
     parser.add_argument("--preserve-unavailable", action="store_true",
                         help="retain explicit diagnoses for missing or unsupported inputs, without financial figures")
     args = parser.parse_args(argv)
@@ -684,7 +654,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         importer = CompanyImporter(
             sqlite_connection,
-            args.cache_dir or args.sqlite.parent,
+            source_files.open_local(),
             ImmutableObjectStore(create_s3_client(settings), settings.s3_bucket),
             SqlArtifactRepository(engine),
             SharedCompanyRepository(engine),

@@ -8,6 +8,7 @@ import pytest
 
 from screener import evidence, store
 from screener.sources import dera, inline_xbrl
+from helpers import source_files, store_company_facts, store_dera_sidecar, store_inline_file
 
 
 def test_dera_candidate_is_the_immediately_preceding_closed_quarter():
@@ -21,14 +22,16 @@ def test_dera_candidate_is_the_immediately_preceding_closed_quarter():
 class EdgarStub:
     def __init__(self, cache_dir):
         self.cache_dir = cache_dir
+        self.files = source_files()
 
     def company_facts(self, cik):  # pragma: no cover - supplied facts should win
         raise AssertionError("unexpected network fetch")
 
 
-def _write_manifest(tmp_path, cik="0000000001", accession="0000000001-26-000001"):
-    directory = inline_xbrl.accession_directory(tmp_path, accession)
-    directory.mkdir(parents=True)
+def _write_manifest(tmp_path, cik="0000000001", accession="0000000001-26-000001", *, skip=()):
+    """Store the filing files and the company's current manifest; ``skip`` roles
+    are named by the manifest but never stored."""
+    files = source_files()
     documents = {
         "index": "index.json",
         "instance": "annual_htm.xml",
@@ -42,7 +45,8 @@ def _write_manifest(tmp_path, cik="0000000001", accession="0000000001-26-000001"
             f"{int(cik)}/{accession.replace('-', '')}/")
     for role, document in documents.items():
         raw = f"{role}-bytes".encode()
-        (directory / document).write_bytes(raw)
+        if role not in skip:
+            store_inline_file(files, cik, accession, document, raw)
         records[role] = {
             "document": document,
             "url": base + document,
@@ -70,10 +74,8 @@ def _write_manifest(tmp_path, cik="0000000001", accession="0000000001-26-000001"
         },
         "files": records,
     }
-    path = inline_xbrl.current_manifest_path(tmp_path, cik)
-    path.parent.mkdir(parents=True)
-    path.write_bytes(inline_xbrl.manifest_bytes(manifest))
-    return manifest, path
+    inline_xbrl.store_current_manifest(files, cik, manifest)
+    return manifest, files
 
 
 def _current_facts(accession="0000000001-26-000001"):
@@ -89,7 +91,7 @@ def test_loader_always_adds_dimensioned_and_cover_evidence(tmp_path):
     cik, ticker = "0000000001", "ADR"
     facts = {"facts": {"us-gaap": {}}}
     dimensioned = {"facts": {"us-gaap": {"EarningsPerShareDiluted": {}}}}
-    (tmp_path / f"dimensioned_{cik}.json").write_text(json.dumps(dimensioned))
+    store_dera_sidecar(source_files(), cik, dimensioned)
     conn = store.connect(tmp_path / "store.db")
     store.set_cover(conn, cik, [{
         "symbol": ticker,
@@ -116,7 +118,7 @@ def test_loader_merges_only_a_verified_current_manifest(tmp_path, monkeypatch):
         }]}}}},
         "_inline_xbrl": {"source_accession": manifest["annual"]["accession"]},
     }
-    monkeypatch.setattr(inline_xbrl, "parse_inline_xbrl", lambda *args: supplemental)
+    monkeypatch.setattr(inline_xbrl, "parse_inline_xbrl_bytes", lambda *args: supplemental)
 
     bundle = evidence.EvidenceLoader(
         store.connect(tmp_path / "store.db"), EdgarStub(tmp_path)
@@ -131,7 +133,7 @@ def test_loader_merges_only_a_verified_current_manifest(tmp_path, monkeypatch):
 def test_loader_ignores_a_stale_manifest_with_explicit_state(tmp_path, monkeypatch):
     _write_manifest(tmp_path)
     monkeypatch.setattr(
-        inline_xbrl, "parse_inline_xbrl",
+        inline_xbrl, "parse_inline_xbrl_bytes",
         lambda *args: pytest.fail("stale manifest must not be parsed"),
     )
     facts = _current_facts("0000000001-26-000002")
@@ -145,21 +147,27 @@ def test_loader_ignores_a_stale_manifest_with_explicit_state(tmp_path, monkeypat
 
 
 def test_loader_fails_closed_for_missing_or_changed_retained_bytes(tmp_path, monkeypatch):
-    manifest, _ = _write_manifest(tmp_path)
-    monkeypatch.setattr(inline_xbrl, "parse_inline_xbrl", lambda *args: {})
-    directory = inline_xbrl.accession_directory(tmp_path, manifest["annual"]["accession"])
-    (directory / manifest["files"]["instance"]["document"]).write_bytes(b"changed")
+    monkeypatch.setattr(inline_xbrl, "parse_inline_xbrl_bytes", lambda *args: {})
+    loader = lambda: evidence.EvidenceLoader(
+        store.connect(tmp_path / "store.db"), EdgarStub(tmp_path))
 
+    # a file the manifest names that was never stored
+    _write_manifest(tmp_path, skip=("instance",))
+    with pytest.raises(ValueError, match="missing retained Inline-XBRL file: instance"):
+        loader().load("0000000001", "TEST", _current_facts())
+
+    # stored bytes that differ from the manifest's record
+    manifest, files = _write_manifest(tmp_path)
+    manifest["files"]["instance"]["size"] += 1
+    inline_xbrl.store_current_manifest(files, "0000000001", manifest)
     with pytest.raises(ValueError, match="file verification failed: instance"):
-        evidence.EvidenceLoader(
-            store.connect(tmp_path / "store.db"), EdgarStub(tmp_path)
-        ).load("0000000001", "TEST", _current_facts())
+        loader().load("0000000001", "TEST", _current_facts())
 
 
 def test_loader_rejects_an_incorporated_source_relationship(tmp_path):
-    manifest, path = _write_manifest(tmp_path)
+    manifest, files = _write_manifest(tmp_path)
     manifest["source"]["accession"] = "0000000001-26-000099"
-    path.write_bytes(inline_xbrl.manifest_bytes(manifest))
+    inline_xbrl.store_current_manifest(files, "0000000001", manifest)
 
     with pytest.raises(
         inline_xbrl.UnsupportedInlineXbrlRelationship,
@@ -366,15 +374,16 @@ def test_loader_repairs_retained_current_cover_grammar_without_rewriting_evidenc
     conn = store.connect(tmp_path / "store.db")
     store.set_cover(conn, cik, [{"symbol": ticker, "title": title, "ratio": None}], accession)
     facts = {"facts": {"us-gaap": {}}}
-    facts_path = tmp_path / f"companyfacts_{cik}.json"
-    facts_path.write_text(json.dumps(facts))
+    edgar = EdgarStub(tmp_path)
+    store_company_facts(edgar.files, cik, facts)
     before = dict(store.cover_for(conn, cik, ticker))
-    bundle = evidence.EvidenceLoader(conn, EdgarStub(tmp_path)).load(cik, ticker)
+    bundle = evidence.EvidenceLoader(conn, edgar).load(cik, ticker)
     assert bundle.receipt["title"] == title
     assert bundle.receipt["accn"] == accession
     assert bundle.receipt["ratio"] == expected_ratio
     assert dict(store.cover_for(conn, cik, ticker)) == before
-    assert json.loads(facts_path.read_text()) == facts
+    stored = edgar.files.all("sec_company_facts", cik)
+    assert len(stored) == 1 and json.loads(edgar.files.read(stored[0])) == facts
 
 
 def test_store_prefers_the_priced_equity_when_cover_rows_share_a_symbol(tmp_path):
@@ -464,8 +473,9 @@ def test_dera_merge_reports_only_real_evidence_changes(tmp_path):
     }]}}}}}}
     quarter = dera.Quarter(2026, 1)
 
-    assert dera.merge_into_sidecars(harvested, tmp_path, quarter) == {cik}
-    assert dera.merge_into_sidecars(harvested, tmp_path, quarter) == set()
+    files = source_files()
+    assert dera.merge_into_sidecars(harvested, files, quarter) == {cik}
+    assert dera.merge_into_sidecars(harvested, files, quarter) == set()
 
 
 def test_dera_recognizes_ifrs_version_as_standard_and_keeps_per_share_fact(tmp_path):

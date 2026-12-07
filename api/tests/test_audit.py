@@ -7,6 +7,8 @@ from decimal import Decimal
 from screener import audit, coverage
 import pytest
 
+from helpers import source_files, store_company_facts, store_dera_sidecar
+
 
 def physical_views(printed, tagged, headings, unit="USD"):
     """Statement fixtures include the physical evidence required by callers."""
@@ -275,19 +277,19 @@ def test_dimensioned_share_source_is_checked_against_the_exact_dera_class(tmp_pa
         "end": "2025-12-31", "accn": "test-2025", "form": "10-K",
         "filed": "2026-02-01", "start": "2025-01-01",
     }
-    (tmp_path / f"companyfacts_{cik}.json").write_text(json.dumps({
+    store_company_facts(source_files(), cik, ({
         "facts": {"us-gaap": {tag: {"units": {"shares": [
             {**base, "val": 1_500_000},
         ]}}}},
-    }), encoding="utf-8")
-    (tmp_path / f"dimensioned_{cik}.json").write_text(json.dumps({
+    }))
+    store_dera_sidecar(source_files(), cik, {
         "facts": {"us-gaap": {tag: {"units": {"shares": [
             {**base, "val": 1_500_000,
              "segments": "ClassOfStock=CommonClassA;"},
             {**base, "val": 10_000_000,
              "segments": "ClassOfStock=CommonClassB;"},
         ]}}}},
-    }), encoding="utf-8")
+    })
     row = {
         "cik": cik, "ticker": "CLASS-B", "shares": 10_000_000,
         "sources": {"shares": {
@@ -1210,7 +1212,7 @@ def test_combined_goodwill_line_is_checked_against_the_filed_fact(tmp_path):
     cik = "0000000001"
     facts = {"facts": {"us-gaap": {"IntangibleAssetsNetIncludingGoodwill": {"units": {
         "USD": [{"end": "2025-12-31", "val": 100, "accn": "k", "form": "10-K"}]}}}}}
-    (tmp_path / f"companyfacts_{cik}.json").write_text(json.dumps(facts))
+    store_company_facts(source_files(), cik, (facts))
     source = {"tag": "us-gaap:IntangibleAssetsNetIncludingGoodwill", "accn": "k",
               "end": "2025-12-31",
               "concept": "Goodwill (contained in the combined intangibles line)"}
@@ -1227,7 +1229,7 @@ def test_newest_annual_eps_is_checked_against_its_source(tmp_path):
     facts = {"facts": {"us-gaap": {"EarningsPerShareDiluted": {"units": {
         "USD/shares": [{"start": "2025-01-01", "end": "2025-12-31", "val": 1.84,
                         "accn": "k", "form": "10-K"}]}}}}}
-    (tmp_path / f"companyfacts_{cik}.json").write_text(json.dumps(facts))
+    store_company_facts(source_files(), cik, (facts))
     row = {"cik": cik, "ticker": "T", "annual_eps": {"2024": 0.07, "2025": 1.94},
            "sources": {"eps": {"tag": "us-gaap:EarningsPerShareDiluted", "accn": "k",
                                "end": "2025-12-31"}}}
@@ -1257,7 +1259,7 @@ def test_unknown_ticker_fails_instead_of_auditing_nothing(tmp_path, monkeypatch)
 def _eps_row(tmp_path, entries, shown, concept=None):
     cik = "0000000001"
     facts = {"facts": {"us-gaap": {"EarningsPerShareBasic": {"units": {"USD/shares": entries}}}}}
-    (tmp_path / f"companyfacts_{cik}.json").write_text(json.dumps(facts))
+    store_company_facts(source_files(), cik, (facts))
     source = {"tag": "us-gaap:EarningsPerShareBasic", "accn": "k", "end": "2025-12-31",
               "filed": "2026-04-16"}
     if concept:
@@ -1295,15 +1297,15 @@ def test_disclosed_sign_correction_matches_the_negated_filed_eps(tmp_path):
 def test_dera_sidecar_fact_matches_a_source_ending_earlier_in_the_same_month(tmp_path):
     cik = "0000000001"
     tag = "WeightedAverageNumberOfDilutedSharesOutstanding"
-    (tmp_path / f"companyfacts_{cik}.json").write_text(json.dumps({"facts": {
+    store_company_facts(source_files(), cik, ({"facts": {
         "us-gaap": {tag: {"units": {"shares": [
             {"end": "2025-11-30", "start": "2024-12-01", "accn": "k",
              "val": 9_000_000, "segments": "ClassOfStock=CommonClassB;"}]}}}}}))
     # written by older code: no flag, and a start on the last day of a month
-    (tmp_path / f"dimensioned_{cik}.json").write_text(json.dumps({"facts": {
+    store_dera_sidecar(source_files(), cik, {"facts": {
         "us-gaap": {tag: {"units": {"shares": [
             {"end": "2025-12-31", "start": "2024-12-31", "accn": "k",
-             "val": 10_000_000, "segments": "ClassOfStock=CommonClassB;"}]}}}}}))
+             "val": 10_000_000, "segments": "ClassOfStock=CommonClassB;"}]}}}}})
     source = {"tag": f"us-gaap:{tag}", "accn": "k", "start": "2024-12-29",
               "end": "2025-12-27", "segments": "ClassOfStock=CommonClassB;"}
     facts = audit._facts(cik, tmp_path)

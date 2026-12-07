@@ -1,10 +1,13 @@
 import io
+import json
 import zipfile
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 import httpx
 import pytest
+
+from helpers import source_files
 
 from screener.sources.edinet import (
     EdinetClient,
@@ -87,34 +90,42 @@ def test_edinet_http_failure_does_not_expose_key(tmp_path):
         return httpx.Response(401)
 
     with httpx.Client(transport=httpx.MockTransport(reject)) as http:
-        client = EdinetClient("private-test-key", http=http, cache_dir=tmp_path)
+        client = EdinetClient("private-test-key", http=http, files=source_files())
         with pytest.raises(EdinetError) as error:
             client.documents_on("2026-06-19")
     assert "private-test-key" not in str(error.value)
 
 
-def test_edinet_cache_replays_closed_days_and_archives_without_key(tmp_path):
+def test_edinet_storage_replays_closed_days_and_archives_without_key(tmp_path):
     payload = io.BytesIO()
     with zipfile.ZipFile(payload, "w") as bundle:
         bundle.writestr("XBRL/PublicDoc/report.xbrl", "<xbrl/>")
     today = datetime.now(timezone(timedelta(hours=9))).date().isoformat()
+    record = {"docID": "S100YETA", "edinetCode": "E01772", "docTypeCode": "120",
+              "submitDateTime": "2026-06-19 15:00"}
 
     def respond(request):
         if request.url.path.endswith("documents.json"):
             return httpx.Response(200, json={"metadata": {"status": "200"},
-                                             "results": [{"docID": "S100YETA"}]})
+                                             "results": [record]})
         return httpx.Response(200, content=payload.getvalue())
 
     with httpx.Client(transport=httpx.MockTransport(respond)) as http:
-        online = EdinetClient("private-test-key", http=http, cache_dir=tmp_path)
+        online = EdinetClient("private-test-key", http=http, files=source_files())
         online.documents_on("2026-06-19")
         online.documents_on(today)
-        online.xbrl_archive("S100YETA")
+        online.xbrl_archive(record)
 
-    offline = EdinetClient(None, cache_dir=tmp_path)
+    files = source_files()
+    # one closed-day list and one archive stored; today's growing list is not
+    assert [stored.filed for stored in files.all("edinet_daily_list")] == ["2026-06-19"]
+    stored = files.filing("edinet_archive", "S100YETA")
+    assert stored.company == "E01772" and json.loads(stored.metadata) == record
+    assert files.read(stored) == payload.getvalue()  # read back by checksum
+    offline = EdinetClient(None, files=files)
     offline.api_key = None  # the Actions job exports the real key to this test
-    assert offline.documents_on("2026-06-19") == [{"docID": "S100YETA"}]
-    assert offline.xbrl_archive("S100YETA") == payload.getvalue()
+    assert offline.documents_on("2026-06-19") == [record]
+    assert offline.xbrl_archive(record) == payload.getvalue()
     with pytest.raises(EdinetError, match="EDINET_API_KEY is required"):
         offline.documents_on(today)
 
@@ -134,8 +145,8 @@ def test_edinet_fetch_retains_annual_reports_and_counts_failures():
                     {"docID": "S100OTHR", "docTypeCode": "140", "xbrlFlag": "1",
                      "edinetCode": "E01772", "secCode": "67520"}]
 
-        def xbrl_archive(self, document_id):
-            self.fetched.append(document_id)
+        def xbrl_archive(self, record):
+            self.fetched.append(record["docID"])
 
     client = Client()
     assert edinet.fetch(date(2026, 6, 19), date(2026, 6, 20), client) == 1
@@ -166,10 +177,10 @@ def test_edinet_non_archive_body_is_an_error_and_not_retained(tmp_path):
         return httpx.Response(200, json={"StatusCode": 404, "message": "not found"})
 
     with httpx.Client(transport=httpx.MockTransport(respond)) as http:
-        client = EdinetClient("private-test-key", http=http, cache_dir=tmp_path)
+        client = EdinetClient("private-test-key", http=http, files=source_files())
         with pytest.raises(EdinetError, match="S100YETA"):
-            client.xbrl_archive("S100YETA")
-    assert not (tmp_path / "edinet" / "S100YETA.zip").exists()
+            client.xbrl_archive({"docID": "S100YETA", "edinetCode": "E01772"})
+    assert source_files().all("edinet_archive") == []
 
 
 def _annual(doc, day, **extra):

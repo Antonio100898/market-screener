@@ -1,13 +1,15 @@
 """Retained source replay repairs canonical gaps without downloading filings."""
 import io
-import json
 import zipfile
 from copy import deepcopy
 
 import pytest
 
 from screener import evidence, store, sync
+from screener.object_store import ObjectVerificationError
 from screener.sources.edinet_mapper import rebuild_companyfacts
+
+from helpers import source_files, store_edinet_archive
 
 
 def retained_report():
@@ -87,16 +89,22 @@ def test_replay_keeps_explicit_quote_currency_separate_from_statement_currency()
     assert rebuilt["_adapter"]["quote_currency"] == "USD"
 
 
+RECORD = {"docID": "S100Z3O7", "edinetCode": "E00009", "secCode": "13810",
+          "docTypeCode": "120", "xbrlFlag": "1", "submitDateTime": "2026-09-24 15:00",
+          "periodStart": "2025-07-01", "periodEnd": "2026-06-30",
+          "filerName": "AXYZ CO.,Ltd.", "parentDocID": None}
+
+
 def test_loader_and_process_worker_replay_the_same_local_source(tmp_path):
-    cached, archive = retained_report()
-    facts_path = tmp_path / "companyfacts_E00009.json"
-    before = json.dumps(cached).encode()
-    facts_path.write_bytes(before)
-    (tmp_path / "edinet").mkdir()
-    (tmp_path / "edinet" / "S100Z3O7.zip").write_bytes(archive)
+    _, archive = retained_report()
+    files = source_files()
+    store_edinet_archive(files, RECORD, archive)
 
     class LocalSource:
         cache_dir = tmp_path
+
+        def __init__(self):
+            self.files = files
 
         def company_facts(self, cik):
             raise AssertionError("unexpected source request")
@@ -109,13 +117,17 @@ def test_loader_and_process_worker_replay_the_same_local_source(tmp_path):
         assert cik == "E00009" and worker == direct
         assert direct[0] == "ok"
         assert direct[1]["owner_earnings"]["free_cash_flow"] == 3364000000
-        assert facts_path.read_bytes() == before
+        stored = files.all("edinet_archive", "E00009")
+        assert len(stored) == 1 and files.read(stored[0]) == archive
     finally:
         conn.close()
 
 
 def test_missing_archive_is_not_replaced_by_stale_canonical_data(tmp_path):
-    cached, _ = retained_report()
-    (tmp_path / "companyfacts_E00009.json").write_text(json.dumps(cached))
-    with pytest.raises(FileNotFoundError):
+    _, archive = retained_report()
+    files = source_files()
+    store_edinet_archive(files, RECORD, archive)
+    stored = files.filing("edinet_archive", "S100Z3O7")
+    (files.objects.root / "raw" / "sha256" / stored.sha256[:2] / f"{stored.sha256}.gz").unlink()
+    with pytest.raises(ObjectVerificationError):
         sync._derive_cached_worker(("E00009", "1381.T", None, str(tmp_path)))

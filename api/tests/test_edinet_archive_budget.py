@@ -1,6 +1,6 @@
 """Bound retained EDINET acquisition and total CRC work before registration."""
 import io
-from pathlib import Path
+import json
 import zipfile
 
 import pytest
@@ -8,7 +8,9 @@ import pytest
 from screener import company_import
 from screener.company_availability import validate_unavailable_row
 from screener.company_import import RetainedInputCeiling, RetainedInputError
+from screener.source_files import SourceFiles
 from screener.sources import edinet
+from tests.helpers import store_edinet_archive
 from test_company_import import retained, _edinet, _importer, _sec
 
 
@@ -61,32 +63,20 @@ def test_below_ceiling_archive_still_checks_all_member_crc():
     assert not isinstance(error.value, edinet.EdinetInputCeilingError)
 
 
-def test_retained_read_is_bounded_before_validation_or_zip_retention(retained, monkeypatch):
+def test_stored_size_is_bounded_before_reading_validation_or_zip_retention(retained, monkeypatch):
     _edinet(*retained)
-    _, cache = retained
-    original = (cache / "edinet/S100OLD.zip").read_bytes()
-    limit = len(original) - 1
+    _, files = retained
+    old = next(stored for stored in files.all("edinet_archive", "E01772") if stored.accession == "S100OLD")
+    limit = old.size - 1
     monkeypatch.setattr(edinet, "_XBRL_INPUT_LIMIT", limit)
     reads = []
-    original_open = Path.open
+    original_read = SourceFiles.read
 
-    class BoundedReader:
-        def __init__(self, source):
-            self.source = source
-        def __enter__(self):
-            return self
-        def __exit__(self, *args):
-            self.source.close()
-        def read(self, amount):
-            reads.append(amount)
-            assert amount > 0 and amount <= limit + 1
-            return self.source.read(amount)
+    def tracked_read(self, stored):
+        reads.append(stored.kind)
+        return original_read(self, stored)
 
-    def tracked_open(path, *args, **kwargs):
-        source = original_open(path, *args, **kwargs)
-        return BoundedReader(source) if path.suffix == ".zip" else source
-
-    monkeypatch.setattr(Path, "open", tracked_open)
+    monkeypatch.setattr(SourceFiles, "read", tracked_read)
     monkeypatch.setattr(company_import, "validate_xbrl_archive", lambda *_: pytest.fail("read ceiling must precede CRC"))
     importer, objects, _, companies = _importer(retained, lambda _: pytest.fail("unsupported source cannot derive"))
     result = importer.import_ticker("6752.T", preserve_unavailable=True)
@@ -96,7 +86,7 @@ def test_retained_read_is_bounded_before_validation_or_zip_retention(retained, m
     assert assessment.kind == "LOCAL_RETAINED_INPUT_ASSESSMENT"
     assert not assessment.remote_observation_ids
     assert "not fully validated" in assessment.reason and "not checked" in assessment.reason
-    assert reads == [limit + 1]
+    assert "edinet_archive" not in reads  # the stored size refused it; no archive byte was read
     assert not any(body.startswith(b"PK") for body in objects.data.values())
 
 
@@ -113,9 +103,9 @@ def test_ceiling_default_mode_raises_with_source_cause(retained, monkeypatch):
 @pytest.mark.parametrize("failure", [edinet.EdinetError("ambiguous source"), MemoryError("memory"), RuntimeError("programming")])
 def test_rebuild_errors_never_become_unavailable_success(retained, monkeypatch, failure):
     _edinet(*retained)
-    def fail(*args):
+    def fail(*args, **kwargs):
         raise failure
-    monkeypatch.setattr(company_import, "rebuild_companyfacts", fail)
+    monkeypatch.setattr(company_import, "stored_companyfacts", fail)
     importer, _, _, companies = _importer(retained, lambda _: pytest.fail("invalid source cannot derive"))
     with pytest.raises(RetainedInputError if isinstance(failure, edinet.EdinetError) else type(failure)) as error:
         importer.import_ticker("6752.T", preserve_unavailable=True)
@@ -124,10 +114,27 @@ def test_rebuild_errors_never_become_unavailable_success(retained, monkeypatch, 
     assert not companies.calls
 
 
+def test_a_stored_report_that_cannot_be_mapped_is_an_error_not_left_out(retained):
+    _edinet(*retained)
+    _, files = retained
+    new = next(stored for stored in files.all("edinet_archive", "E01772") if stored.accession == "S100NEW")
+    relisted = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(files.read(new))) as source, zipfile.ZipFile(relisted, "w") as copy:
+        for name in source.namelist():
+            copy.writestr(name, source.read(name))
+        copy.comment = b"refiled"  # new bytes: a new stored version with the new list record
+    store_edinet_archive(files, {**json.loads(new.metadata), "xbrlFlag": "0"}, relisted.getvalue())
+    importer, _, _, companies = _importer(retained, lambda _: pytest.fail("unmapped report cannot derive"))
+    with pytest.raises(RetainedInputError, match="S100NEW cannot be mapped"):
+        importer.import_ticker("6752.T", preserve_unavailable=True)
+    assert not companies.calls
+
+
 def test_malformed_archive_is_not_retained_or_green_unavailable(retained):
     _edinet(*retained)
-    _, cache = retained
-    (cache / "edinet/S100NEW.zip").write_bytes(b"not a zip")
+    _, files = retained
+    new = next(stored for stored in files.all("edinet_archive", "E01772") if stored.accession == "S100NEW")
+    store_edinet_archive(files, json.loads(new.metadata), b"not a zip")  # a newer, broken version
     importer, objects, _, companies = _importer(retained, lambda _: pytest.fail("malformed source cannot derive"))
     with pytest.raises(RetainedInputError) as error:
         importer.import_ticker("6752.T", preserve_unavailable=True)

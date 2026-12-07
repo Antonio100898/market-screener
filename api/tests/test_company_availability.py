@@ -37,9 +37,7 @@ def observed_local(record, digest="a" * 64):
 
 
 def test_missing_local_file_has_a_real_retained_diagnosis_and_no_derivation(retained):
-    _, cache = retained
-    _sec(*retained)
-    (cache / "companyfacts_0000001800.json").unlink()
+    _sec(*retained, with_facts=False)
     importer, objects, _, companies = _importer(retained,
         lambda bundle: (_ for _ in ()).throw(AssertionError("missing input cannot derive")))
     with pytest.raises(RetainedInputMissing):
@@ -78,9 +76,7 @@ def test_unexpected_engine_errors_are_not_green_unavailable_records(retained):
 
 
 def test_local_assessment_ledger_uses_its_real_artifact_and_no_remote_headers(retained):
-    _sec(*retained)
-    _, cache = retained
-    (cache / "companyfacts_0000001800.json").unlink()
+    _sec(*retained, with_facts=False)
     importer, _, _, _ = _importer(retained, lambda bundle: None)
     imported = importer.import_ticker("ABT", preserve_unavailable=True)
     calls = []

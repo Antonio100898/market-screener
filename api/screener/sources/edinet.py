@@ -12,7 +12,6 @@ import zipfile
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
-from pathlib import Path
 
 import httpx
 
@@ -55,14 +54,16 @@ class EdinetTransportResult:
 
 
 class EdinetClient:
-    """Retains every filing list and archive it fetches, so a copy of the cache
-    replays imports without the API key."""
+    """Stores every closed day's filing list and every archive it fetches, so
+    stored files replay imports without the API key."""
 
     def __init__(self, api_key: str | None = None, http: httpx.Client | None = None,
-                 cache_dir: Path | None = None):
+                 files=None):
+        """``files``: a ``screener.source_files.SourceFiles``; needed by the
+        methods that store (``documents_on``, ``xbrl_archive``), not by ``fetch_*``."""
         self.api_key = api_key or os.environ.get("EDINET_API_KEY")
         self.http = http or httpx.Client(timeout=45, follow_redirects=True)
-        self.cache = Path(cache_dir or Path.home() / ".cache" / "graham-screener") / "edinet"
+        self.files = files
 
     def _get(self, path: str, **params) -> httpx.Response:
         if not self.api_key:
@@ -86,16 +87,19 @@ class EdinetClient:
     def documents_on(self, filing_date: str) -> list[dict]:
         if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", filing_date):
             raise ValueError("filing_date must be YYYY-MM-DD")
-        path = self.cache / "lists" / f"{filing_date}.json"
-        if path.exists():
-            return json.loads(path.read_text(encoding="utf-8"))
-        payload = json.loads(self.fetch_documents_on(filing_date).data)
+        stored = self.files.index.select("kind = 'edinet_daily_list' AND filed = ?", filing_date)
+        if stored:
+            return json.loads(self.files.read(stored[0])).get("results") or []
+        fetched = self.fetch_documents_on(filing_date)
+        payload = json.loads(fetched.data)
         if payload.get("metadata", {}).get("status") != "200":
             raise EdinetError(f"EDINET list unavailable for {filing_date}")
         results = payload.get("results") or []
-        # Today's list is still growing in Japan; only closed days are retained.
+        # Today's list is still growing in Japan; only closed days are stored.
         if date.fromisoformat(filing_date) < datetime.now(_JST).date():
-            _write(path, json.dumps(results, ensure_ascii=False).encode("utf-8"))
+            self.files.put(fetched.data, url=fetched.url, kind="edinet_daily_list",
+                           filed=filing_date,
+                           metadata={"withdrawn": sorted(withdrawn_documents(results))})
         return results
 
     def fetch_documents_on(self, filing_date: str) -> EdinetTransportResult:
@@ -110,18 +114,24 @@ class EdinetClient:
             response.headers.get("last-modified"),
         )
 
-    def xbrl_archive(self, document_id: str) -> bytes:
+    def xbrl_archive(self, record: dict) -> bytes:
+        """The archive of the report a list ``record`` names: stored, else fetched,
+        checked and stored with that record."""
+        document_id = record["docID"]
         if not _DOCUMENT_ID.fullmatch(document_id):
             raise ValueError("invalid EDINET document ID")
-        path = self.cache / f"{document_id}.zip"
-        if path.exists():
-            return path.read_bytes()
-        content = self.fetch_xbrl_archive(document_id).data
+        stored = self.files.filing("edinet_archive", document_id)
+        if stored is not None:
+            return self.files.read(stored)
+        fetched = self.fetch_xbrl_archive(document_id)
         # EDINET can answer HTTP 200 with a JSON error body instead of the archive.
-        if not zipfile.is_zipfile(io.BytesIO(content)):
+        if not zipfile.is_zipfile(io.BytesIO(fetched.data)):
             raise EdinetError(f"EDINET returned no XBRL archive for {document_id}")
-        _write(path, content)
-        return content
+        self.files.put(fetched.data, url=fetched.url, kind="edinet_archive",
+                       company=record["edinetCode"], accession=document_id,
+                       form=record.get("docTypeCode"),
+                       filed=str(record.get("submitDateTime") or "")[:10], metadata=record)
+        return fetched.data
 
     def fetch_xbrl_archive(self, document_id: str) -> EdinetTransportResult:
         if not _DOCUMENT_ID.fullmatch(document_id):
@@ -134,13 +144,6 @@ class EdinetClient:
             response.headers.get("etag"),
             response.headers.get("last-modified"),
         )
-
-
-def _write(path: Path, content: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    temporary.write_bytes(content)
-    temporary.replace(path)
 
 
 def annual_filings(rows: list[dict]) -> list[dict]:
@@ -532,9 +535,8 @@ def issuer_class_evidence(archive: bytes, document_id: str, entity_id: str) -> l
     return result
 
 
-def fetch(start: date, end: date, client: EdinetClient | None = None) -> int:
-    """Retain every annual report filed in a date range; returns failures."""
-    client = client or EdinetClient()
+def fetch(start: date, end: date, client: EdinetClient) -> int:
+    """Store every annual report filed in a date range; returns failures."""
     failures = 0
     day = start
     while day <= end:
@@ -545,7 +547,7 @@ def fetch(start: date, end: date, client: EdinetClient | None = None) -> int:
             print(f"{day}: {exc}", flush=True)
         for record in records:
             try:
-                client.xbrl_archive(record["docID"])
+                client.xbrl_archive(record)
             except EdinetError as exc:
                 failures += 1
                 print(f"{record['docID']}: {exc}", flush=True)
@@ -553,9 +555,3 @@ def fetch(start: date, end: date, client: EdinetClient | None = None) -> int:
         day += timedelta(days=1)
     return failures
 
-
-if __name__ == "__main__":
-    import sys
-
-    raise SystemExit(1 if fetch(date.fromisoformat(sys.argv[1]),
-                                date.fromisoformat(sys.argv[2])) else 0)

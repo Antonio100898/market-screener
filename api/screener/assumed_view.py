@@ -15,7 +15,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Iterable, Mapping
 
-from . import evidence, store, sync
+from . import evidence, source_files, store, sync
 from .display_publication import CAPTURE_FIELDS, canonical_bytes, capture_fields, digest
 from .workers import ordered_map, worker_count
 
@@ -28,10 +28,6 @@ NOTE = "Absent debt, goodwill and intangibles are assumed 0 where disclosed; P/E
 
 
 _REUSED_DIR = "assumed-derived"
-_EVIDENCE_FILES = ("companyfacts_{cik}.json", "dimensioned_{cik}.json", "filing_shares_{cik}.json",
-                   "sec-inline/current/{cik}.json")
-
-
 @functools.lru_cache(maxsize=1)
 def _code_digest() -> str:
     """The engine's own source: a code change rebuilds every reused derivation."""
@@ -42,16 +38,11 @@ def _code_digest() -> str:
     return hasher.hexdigest()
 
 
-def _reuse_key(cache_dir: Path, base: Mapping, canonical_sha256: str, loader) -> str:
-    """Everything the assumed derivation reads: the company's retained files (by name, size and
-    modification time; Inline-XBRL and EDINET documents those files name are immutable by
-    accession), its priced security, the strict snapshot it must agree with, and the engine."""
+def _reuse_key(base: Mapping, canonical_sha256: str, loader) -> str:
+    """Everything the assumed derivation reads: the company's stored files (by checksum),
+    its priced security, the strict snapshot it must agree with, and the engine."""
     ticker, receipt = loader.identity(base["cik"], base.get("ticker"))
-    files = []
-    for pattern in _EVIDENCE_FILES:
-        path = cache_dir / pattern.format(cik=base["cik"])
-        stat = path.stat() if path.exists() else None
-        files.append((pattern, stat and (stat.st_size, stat.st_mtime_ns)))
+    files = loader.edgar.files.fingerprints(evidence.EVIDENCE_KINDS, base["cik"]).get(base["cik"])
     return hashlib.sha256(json.dumps([store.ENGINE_VERSION, _code_digest(), base["cik"], ticker, receipt,
                                       canonical_sha256, files], default=str).encode()).hexdigest()
 
@@ -63,7 +54,7 @@ def _derive_assumed(conn, base: Mapping, client, canonical_sha256: str | None):
     if canonical_sha256 is None:
         return sync._derive_evidence(loader.load(base["cik"], base.get("ticker")), assume_absent_zero=True)
     cache_dir = Path(client.cache_dir)
-    key = _reuse_key(cache_dir, base, canonical_sha256, loader)
+    key = _reuse_key(base, canonical_sha256, loader)
     path = cache_dir / _REUSED_DIR / f"{base['cik']}.pickle"
     try:
         stored_key, result = pickle.loads(zlib.decompress(path.read_bytes()))
@@ -83,7 +74,8 @@ def assumed_row(conn, base: Mapping, *, client, captured_fx: bool = True,
                 canonical_sha256: str | None = None) -> dict | None:
     """One exported strict row's detail view with absent figures assumed zero, or None when not derivable.
 
-    ``client`` locates the retained filings; a client with only ``cache_dir`` never reaches a source.
+    ``client`` locates the stored filings (``files``) and the speed cache (``cache_dir``); a client
+    with only those never reaches a source.
     With ``captured_fx`` the current rate is the one the strict row captured, else the latest stored rate.
     ``canonical_sha256`` names the strict snapshot and lets an unchanged company reuse its derivation."""
     from .api import _STRICT_KEYS, _assumed_fields, _fill_assumed_ratio_gaps
@@ -141,7 +133,7 @@ def _view(conn, cache_dir: Path, canonical_sha256: str, base: Mapping) -> tuple[
     stored = conn.execute("SELECT data FROM snapshot WHERE cik = ?", (base["cik"],)).fetchone()
     if stored is None or stored["data"] is None or digest(json.loads(stored["data"])) != canonical_sha256:
         return None, EVIDENCE_CHANGED
-    shipped = assumed_row(conn, base, client=SimpleNamespace(cache_dir=cache_dir), canonical_sha256=canonical_sha256)
+    shipped = assumed_row(conn, base, client=SimpleNamespace(cache_dir=cache_dir, files=source_files.open_local()), canonical_sha256=canonical_sha256)
     if shipped is None:
         return None, DERIVATION_FAILED
     if any(capture_fields(role, shipped) != capture_fields(role, base) for role in CAPTURE_FIELDS if role != "history"):

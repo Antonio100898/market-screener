@@ -25,7 +25,7 @@ from typing import Iterable, Mapping
 
 from sqlalchemy import func, select
 
-from . import assumed_view, store
+from . import assumed_view, source_files, store
 from .artifacts import SqlArtifactRepository, store_evidence
 from .company_availability import ARTIFACT_ROLE, read_snapshot_info
 from .company_import import CompanyImporter, ImportedCompany, UnlistedTickerError, _read_only_sqlite
@@ -81,7 +81,7 @@ class Changes:
         return tuple(sorted(set(self.changed) | set(self.new)))
 
 
-def detect_changes(sqlite_connection: sqlite3.Connection, engine, release_id: int, cache_dir: Path | None = None) -> Changes:
+def detect_changes(sqlite_connection: sqlite3.Connection, engine, release_id: int, files=None) -> Changes:
     """Compare SQLite's derived snapshots with the release's: only differences need work.
 
     A released snapshot that lacks the retained filing share counts its company now derives from
@@ -100,8 +100,8 @@ def detect_changes(sqlite_connection: sqlite3.Connection, engine, release_id: in
             release_company, release_company.c.snapshot_id == company_snapshot.c.snapshot_id).join(
             company_snapshot_artifact, company_snapshot_artifact.c.snapshot_id == company_snapshot.c.snapshot_id).where(
             release_company.c.release_id == release_id, company_snapshot_artifact.c.role == "sec_filing_shares_records")))
-    unretained = set() if cache_dir is None else {ticker for ticker in released if ticker in ciks and ticker not in with_shares
-                                                  and filing_shares.retained_path(cache_dir, ciks[ticker]).exists()}
+    unretained = set() if files is None else {ticker for ticker in released if ticker in ciks and ticker not in with_shares
+                                              and files.latest(filing_shares.KIND, ciks[ticker]) is not None}
     return Changes(tuple(sorted(t for t, sha in derived.items() if t in released and (released[t] != sha or t in unretained))),
                    tuple(sorted(t for t in derived if t not in released)),
                    tuple(sorted(t for t in released if t not in derived)))
@@ -459,7 +459,8 @@ def main(argv=None) -> int:
     parent = publications.active()
     if parent is None:
         raise RetainedReleaseError("no active release; publish the first release with bootstrap")
-    changes = detect_changes(sqlite_connection, engine, parent.release_id, args.sqlite.parent)
+    files = source_files.open_local()
+    changes = detect_changes(sqlite_connection, engine, parent.release_id, files)
     log(f"parent release {parent.release_id}: {len(changes.changed)} changed, {len(changes.new)} new, "
         f"{len(changes.no_longer_eligible)} no longer eligible")
     if args.dry_run:
@@ -482,7 +483,7 @@ def main(argv=None) -> int:
 
     companies = SharedCompanyRepository(engine)
     observations = SourceObservationRepository(engine)
-    importer = CompanyImporter(sqlite_connection, args.sqlite.parent, objects, artifacts, companies)
+    importer = CompanyImporter(sqlite_connection, files, objects, artifacts, companies)
     step = RetainedReleaseStep(engine, importer, publications, observations, companies)
     staged = step.stage(lease, changes.to_stage, parent_release_id=parent.release_id, progress=log)
     log(f"candidates {len(staged.candidates)}, unchanged {len(staged.unchanged)}, failed {len(staged.failed)}")

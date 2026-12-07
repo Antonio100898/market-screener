@@ -20,10 +20,10 @@ from datetime import date
 from pathlib import Path
 
 from .normalize import _annual_eps, _registered_class_title, _unambiguous_dimensioned
+from . import source_files
 from .sources import dera
 
 DASHBOARD = Path(__file__).parent / "static" / "dashboard.json"
-CACHE = Path.home() / ".cache" / "graham-screener"
 DISAGREEMENT = 0.10  # a tenth of the earnings is a tenth of every multiple
 
 
@@ -37,11 +37,12 @@ def _filed_for(row: dict, year: int):
 
 def compare() -> dict:
     rows = json.loads(DASHBOARD.read_text())["rows"]
+    files = source_files.open_local()
     both = agree = restated = 0
     findings: list[dict] = []
     gained: list[str] = []
     for row in rows:
-        sidecar = dera.load_sidecar(CACHE, row["cik"])
+        sidecar = dera.load_sidecar(files, row["cik"])
         if not sidecar:
             continue
         # The cover distinguishes the listed common/Class A unit from preferred,

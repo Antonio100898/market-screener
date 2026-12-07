@@ -209,3 +209,89 @@ def ixbrl_cover(*classes, cik="0000000001"):
         + "".join(contexts) + "</ix:resources></ix:header></div><table><tr><td>"
         + "</td><td>".join(facts) + "</td></tr></table></body></html>"
     ).encode()
+
+
+# --- Source storage fixtures -------------------------------------------------
+# The engine reads every downloaded source file from storage
+# (screener.source_files); tests put their fixtures there the way the
+# downloaders do: under the real source URL, kind and filing keys.
+
+def source_files():
+    """This test's own empty storage (conftest points SCREENER_SOURCE_ROOT at it)."""
+    from screener.source_files import open_local
+    return open_local()
+
+
+def store_company_facts(files, cik: str, facts) -> None:
+    """SEC Company Facts for one 10-digit CIK, as ``EdgarClient.company_facts`` stores it."""
+    import json
+    from screener.sources.edgar import FACTS_URL
+    data = facts if isinstance(facts, bytes) else json.dumps(facts).encode()
+    files.put(data, url=FACTS_URL.format(cik=cik), kind="sec_company_facts", company=cik)
+
+
+def store_ticker_list(files, mapping) -> None:
+    """SEC company_tickers.json, as ``EdgarClient.ticker_list`` stores it."""
+    import json
+    from screener.sources.edgar import TICKER_MAP_URL
+    data = mapping if isinstance(mapping, bytes) else json.dumps(mapping).encode()
+    files.put(data, url=TICKER_MAP_URL, kind="sec_ticker_list")
+
+
+def store_main_document(files, cik: str, accession: str, document: str, data: bytes, *,
+                        form: str | None = None, filed: str | None = None) -> None:
+    """A filing's main document, as ``EdgarClient.main_document`` stores it."""
+    from screener.sources.edgar import ARCHIVE_URL
+    url = ARCHIVE_URL.format(cik=int(cik), folder=accession.replace("-", ""), document=document)
+    files.put(data, url=url, kind="sec_main_document", company=cik,
+              accession=accession, form=form, filed=filed)
+
+
+def store_edinet_archive(files, record: dict, archive: bytes) -> None:
+    """An EDINET XBRL archive with its list record, as ``EdinetClient.xbrl_archive`` stores it."""
+    document = record["docID"]
+    files.put(archive, url=f"https://api.edinet-fsa.go.jp/api/v2/documents/{document}?type=1",
+              kind="edinet_archive", company=record["edinetCode"], accession=document,
+              form=record.get("docTypeCode"),
+              filed=str(record.get("submitDateTime") or "")[:10], metadata=record)
+
+
+def store_edinet_list(files, filing_date: str, results: list[dict]) -> None:
+    """One closed day's EDINET filing list, as ``EdinetClient.documents_on`` stores it."""
+    import json
+    from screener.sources.edinet import withdrawn_documents
+    body = json.dumps({"metadata": {"status": "200"}, "results": results}).encode()
+    files.put(body, url=f"https://api.edinet-fsa.go.jp/api/v2/documents.json?date={filing_date}&type=2",
+              kind="edinet_daily_list", filed=filing_date,
+              metadata={"withdrawn": sorted(withdrawn_documents(results))})
+
+
+def store_dera_sidecar(files, cik: str, sidecar) -> None:
+    """A company's DERA dimensioned sidecar, as ``dera.merge_into_sidecars`` stores it."""
+    import json
+    from screener.sources import dera
+    data = sidecar if isinstance(sidecar, bytes) else json.dumps(sidecar).encode()
+    files.put(data, url=f"derived:{dera.SIDECAR_KIND}/{cik}", kind=dera.SIDECAR_KIND, company=cik,
+              metadata={"quarters": list((sidecar or {}).get("quarters") or ())
+                        if isinstance(sidecar, dict) else []})
+
+
+def store_filing_shares_instance(files, cik: str, filing: dict, document: str, data: bytes) -> None:
+    """A periodic filing's XBRL instance, as ``filing_shares.retain`` stores it.
+    ``filing`` is the submissions row: accession, form, filed (acceptance, size optional)."""
+    from screener.sources import filing_shares
+    url = (f"https://www.sec.gov/Archives/edgar/data/{int(cik)}/"
+           f"{filing['accession'].replace('-', '')}/{document}")
+    files.put(data, url=url, kind=filing_shares.KIND, company=cik, accession=filing["accession"],
+              form=filing.get("form"), filed=filing.get("filed"),
+              metadata={**filing, "document": document})
+
+
+def store_inline_file(files, cik: str, accession: str, document: str, data: bytes) -> str:
+    """One Inline-XBRL filing file under its SEC archive URL; returns the URL."""
+    from screener.sources import inline_xbrl
+    url = (f"https://www.sec.gov/Archives/edgar/data/{int(cik)}/"
+           f"{accession.replace('-', '')}/{document}")
+    files.put(data, url=url, kind=inline_xbrl.FILE_KIND, company=f"{int(cik):010d}",
+              accession=accession)
+    return url

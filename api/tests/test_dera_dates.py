@@ -2,6 +2,7 @@ import json
 import zipfile
 
 from screener.sources import dera
+from helpers import source_files, store_dera_sidecar
 
 
 def test_dera_periods_start_on_the_first_day_after_the_earlier_month_end():
@@ -33,15 +34,16 @@ def test_dera_sidecars_written_by_older_code_are_repaired(tmp_path):
            "segments": ""}
     annual = {"accn": "k-1", "start": "2023-07-01", "end": "2024-06-30", "val": 400.0,
               "segments": ""}
-    dera.sidecar_path(tmp_path, cik).write_text(json.dumps({"facts": {"us-gaap": {
-        "Revenues": {"units": {"USD": [old, annual]}}}}, "quarters": ["2024q3"]}))
-    entries = dera.load_sidecar(tmp_path, cik)["facts"]["us-gaap"]["Revenues"]["units"]["USD"]
+    files = source_files()
+    store_dera_sidecar(files, cik, {"facts": {"us-gaap": {
+        "Revenues": {"units": {"USD": [old, annual]}}}}, "quarters": ["2024q3"]})
+    entries = dera.load_sidecar(files, cik)["facts"]["us-gaap"]["Revenues"]["units"]["USD"]
     assert [e["start"] for e in entries] == ["2024-01-01", "2023-07-01"]
     assert all(e["end_rounded_to_month"] for e in entries)
 
     # the corrected entry harvested again is the same fact, not a second one
     fresh = dict(old, start="2024-01-01", end_rounded_to_month=True)
     dera.merge_into_sidecars({cik: {"facts": {"us-gaap": {"Revenues": {"units": {
-        "USD": [fresh]}}}}}}, tmp_path, dera.Quarter(2024, 4))
-    stored = json.loads(dera.sidecar_path(tmp_path, cik).read_text())
+        "USD": [fresh]}}}}}}, files, dera.Quarter(2024, 4))
+    stored = json.loads(files.read(files.latest(dera.SIDECAR_KIND, cik)))
     assert len(stored["facts"]["us-gaap"]["Revenues"]["units"]["USD"]) == 2

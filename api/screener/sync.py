@@ -44,7 +44,7 @@ from statistics import median
 
 import httpx
 
-from . import evidence, pricestats, profiles, sectors, store
+from . import evidence, pricestats, profiles, sectors, source_files, store
 from . import normalize
 from .balance import (STALE_FOR_PRICING_DAYS, oldest_end, settled_debt,
                       tangible_book_inputs, tangible_book_refusal)
@@ -52,14 +52,9 @@ from .models import FinancialSnapshot
 from .normalize import PendingFilingFactsError, UnsupportedFilerError, build_snapshot
 from .sources import cover, dera, filing_shares, indexes, inline_xbrl, jpx
 from .sources import insiders as insider_data
-from .sources import edinet
+from .sources import edinet, edinet_mapper
 from .sources.edinet import EdinetClient, EdinetError, directors as edinet_directors
-from .sources.edinet_mapper import (
-    ADAPTER_KIND as EDINET_ADAPTER, build_edinet_companyfacts,
-    merge_companyfacts as _merge_edinet_facts,
-    rebuild_companyfacts as rebuild_edinet_companyfacts,
-)
-from .sources.edgar import EdgarClient, EdgarError, NoXbrlDataError
+from .sources.edgar import FACTS_URL, EdgarClient, EdgarError, NoXbrlDataError
 from .payload import PayloadRows
 from .sources.prices import YahooPriceProvider
 from .workers import worker_count
@@ -103,35 +98,25 @@ def _print_progress(message: str, done: int = 0, total: int = 0) -> None:
     print(f"  {message}" if not total else f"  {message} ({done}/{total})", flush=True)
 
 
-def _facts_path(edgar: EdgarClient, cik: str) -> Path:
-    return edgar.cache_dir / f"companyfacts_{cik}.json"
-
-
 def _derive_cached_worker(task: tuple):
     """Read and derive one cached filer in a process with no database handle."""
     cik, ticker, receipt, cache_dir, *options = task
     assume_absent_zero = bool(options[0]) if options else False
     cache = Path(cache_dir)
-    fp = cache / f"companyfacts_{cik}.json"
-    if not fp.exists():
-        return cik, None
+    files = source_files.open_local()
     try:
-        cached_facts = rebuild_edinet_companyfacts(
-            json.loads(fp.read_text()),
-            lambda document: (cache / "edinet" / f"{document}.zip").read_bytes(),
-            parsed_cache=cache / "edinet-parsed",
-        )
+        cached_facts = evidence.stored_facts(files, cik, parsed_cache=cache / "edinet-parsed")
     except EdinetError as exc:
         # one unreadable retained archive is that filer's problem, never the run's
         return cik, ("error", {"error": repr(exc)[:200]})
-    facts, supplement_state = inline_xbrl.load_retained_supplement(
-        cache, cik, cached_facts,
-    )
+    if cached_facts is None:
+        return cik, None
+    facts, supplement_state = inline_xbrl.load_retained_supplement(files, cik, cached_facts)
     bundle = evidence.EvidenceBundle(
         cik=cik,
         ticker=ticker,
         facts=facts,
-        dimensioned=filing_shares.with_filing_shares(dera.load_sidecar(cache, cik), cache, cik),
+        dimensioned=filing_shares.with_filing_shares(dera.load_sidecar(files, cik), files, cik),
         receipt=receipt,
         supplement_state=supplement_state,
     )
@@ -1688,7 +1673,7 @@ def _tbvps(snap) -> float | None:
 def _index_tickers(conn, edgar: EdgarClient) -> dict[str, tuple[str, str]]:
     """CIK -> (ticker, name) from SEC's mapping; refreshed with the ticker file."""
     store.migrate(conn)
-    mapping = edgar._cached("company_tickers", "https://www.sec.gov/files/company_tickers.json")
+    mapping = edgar.ticker_list()
     candidates: dict[str, list[tuple[str, str]]] = {}
     for row in mapping.values():
         cik = f"{int(row['cik_str']):010d}"
@@ -1734,20 +1719,21 @@ def _index_tickers(conn, edgar: EdgarClient) -> dict[str, tuple[str, str]]:
 
 
 def bootstrap(conn, limit: int | None = None, progress=_print_progress) -> None:
-    """Derive from whatever raw facts are already cached locally — no network."""
+    """Derive every company whose facts are in storage — no network."""
     edgar = EdgarClient()
     tickers = _index_tickers(conn, edgar)
     loader = evidence.EvidenceLoader(conn, edgar)
-    cached = sorted(edgar.cache_dir.glob("companyfacts_*.json"))
+    cached = (edgar.files.companies("sec_company_facts")
+              + edgar.files.companies("edinet_archive"))
     if limit:
         cached = cached[:limit]
-    progress(f"deriving from {len(cached)} cached companies", 0, len(cached))
-    for i, fp in enumerate(cached, 1):
-        cik = fp.stem.replace("companyfacts_", "")
+    withdrawn = edinet_mapper.stored_withdrawn(edgar.files)
+    progress(f"deriving from {len(cached)} stored companies", 0, len(cached))
+    for i, cik in enumerate(cached, 1):
         ticker, name = tickers.get(cik, (None, None))
         try:
-            facts = json.loads(fp.read_text())
-        except ValueError:
+            facts = evidence.stored_facts(edgar.files, cik, withdrawn=withdrawn)
+        except (ValueError, EdinetError):
             continue
         status, data = _derive_evidence(loader.load(cik, ticker, facts))
         store.upsert_company(conn, cik, ticker, name, facts_synced=True)
@@ -1785,7 +1771,8 @@ def bulk(conn, limit: int | None = None, progress=_print_progress) -> None:
                 facts = json.loads(z.read(n))
             except ValueError:
                 continue
-            (edgar.cache_dir / f"companyfacts_{cik}.json").write_bytes(z.read(n))
+            edgar.files.put(z.read(n), url=FACTS_URL.format(cik=cik),
+                            kind="sec_company_facts", company=cik)
             status, data = _derive_evidence(loader.load(cik, ticker, facts))
             store.upsert_company(conn, cik, ticker, name, facts_synced=True)
             store.put_snapshot(conn, cik, status, data)
@@ -1885,7 +1872,6 @@ def dera_sync(conn, start: str | None = None, progress=_print_progress) -> None:
     Changed sidecars invalidate their companies' snapshots. The next derive or
     export reads them through the same evidence bundle as every other path."""
     edgar = EdgarClient()
-    cache = edgar.cache_dir
     ciks = {r["cik"] for r in conn.execute(
         "SELECT cik FROM company WHERE ticker IS NOT NULL").fetchall()}
     wanted, per_share = _dera_tags()
@@ -1893,12 +1879,12 @@ def dera_sync(conn, start: str | None = None, progress=_print_progress) -> None:
     quarters = dera.quarters_through(first, dera.latest_published(date.today()))
     progress(f"{len(quarters)} quarters to read for {len(ciks)} companies")
     for i, quarter in enumerate(quarters, 1):
-        path = dera.download(quarter, cache, edgar.user_agent)
-        if path is None:
+        archive = dera.download(quarter, edgar)
+        if archive is None:
             progress(f"{quarter} is not published yet", i, len(quarters))
             continue
-        harvested = dera.harvest(path, ciks, wanted, per_share)
-        changed = dera.merge_into_sidecars(harvested, cache, quarter)
+        harvested = dera.harvest(io.BytesIO(archive), ciks, wanted, per_share)
+        changed = dera.merge_into_sidecars(harvested, edgar.files, quarter)
         for cik in changed:
             store.mark_snapshot_dirty(conn, cik, f"DERA evidence updated through {quarter}")
         conn.commit()
@@ -1917,7 +1903,7 @@ def _retain_filing_shares(edgar: EdgarClient, cik: str) -> bool:
     filing = filing_shares.newest_periodic_filing(edgar.submissions(cik))
     if filing is None:
         return False
-    sidecar = dera.load_sidecar(edgar.cache_dir, cik) or {}
+    sidecar = dera.load_sidecar(edgar.files, cik) or {}
     covered = {e.get("accn") for taxo in (sidecar.get("facts") or {}).values()
                for body in taxo.values() for entries in (body.get("units") or {}).values()
                for e in entries}
@@ -1962,7 +1948,7 @@ def insiders(conn, progress=_print_progress) -> None:
     urls = insider_data.quarter_urls(edgar.user_agent)
     latest: dict = {}
     for i, (quarter, url) in enumerate(sorted(urls.items()), 1):
-        insider_data.fold(insider_data.download(quarter, url, edgar.cache_dir, edgar.user_agent),
+        insider_data.fold(io.BytesIO(insider_data.download(quarter, url, edgar)),
                           issuers, latest)
         progress(f"insider filings through {quarter}", i, len(urls))
     # the registered title of the class each company's ticker prices picks the
@@ -1973,22 +1959,24 @@ def insiders(conn, progress=_print_progress) -> None:
     us = insider_data.management(latest, class_titles)
 
     japan = []
+    withdrawn = edinet_mapper.stored_withdrawn(edgar.files)
     for (cik,) in conn.execute("SELECT cik FROM company WHERE cik GLOB 'E[0-9]*'").fetchall():
-        path = edgar.cache_dir / f"companyfacts_{cik}.json"
-        reports = (json.loads(path.read_text()).get("_adapter") or {}).get("reports") \
-            if path.exists() else None
+        reports = []
+        for record, stored in edinet_mapper.stored_reports(edgar.files, cik, withdrawn):
+            archive = edgar.files.read(stored)
+            # a correction's list row has no period end; its archive declares it
+            period_end = record.get("periodEnd") or edinet.reported_period_end(archive, stored.accession)
+            reports.append((period_end or "", record["submitDateTime"][:10], record, archive))
         if not reports:
             continue
-        report = max(reports, key=lambda r: (r["period_end"], r["published"]))
-        archive = edgar.cache_dir / "edinet" / f"{report['document']}.zip"
-        if not archive.exists():
-            continue
-        form = "Annual report correction" if report.get("corrects") else "Annual report"
+        _, published, record, archive = max(reports, key=lambda r: r[:2])
+        form = ("Annual report correction" if record.get("docTypeCode") == "130"
+                and record.get("parentDocID") else "Annual report")
         japan.extend({"cik": cik, "source": "EDINET", "person": p["name"], "name": p["name"],
                       "title": p["title"], "shares": p["shares"], "indirect_shares": None,
-                      "filed": report["published"], "accn": report["document"],
-                      "form": form, "last_filed": report["published"]}
-                     for p in edinet_directors(archive.read_bytes(), report["document"]))
+                      "filed": published, "accn": record["docID"],
+                      "form": form, "last_filed": published}
+                     for p in edinet_directors(archive, record["docID"]))
     store.set_insider_holdings(conn, "SEC", us)
     store.set_insider_holdings(conn, "EDINET", japan)
     conn.commit()
@@ -2148,19 +2136,6 @@ def _retained_record(document: str, url: str, raw: bytes) -> dict:
     }
 
 
-def _verified_previous_bytes(path: Path, record: dict | None) -> bytes | None:
-    if not record or not path.exists():
-        return None
-    try:
-        raw = path.read_bytes()
-    except OSError:
-        return None
-    if (record.get("size") == len(raw)
-            and record.get("sha256") == hashlib.sha256(raw).hexdigest()):
-        return raw
-    return None
-
-
 def _filing_metadata(submissions: dict, accession: str) -> dict:
     recent = (submissions.get("filings") or {}).get("recent") or {}
     accessions = recent.get("accessionNumber") or []
@@ -2187,21 +2162,25 @@ def _filing_metadata(submissions: dict, accession: str) -> dict:
 
 def _retained_or_fetched(
     edgar: EdgarClient,
-    directory: Path,
+    cik: str,
+    accession: str,
     base: str,
     document: str,
     previous_record: dict | None,
 ) -> bytes:
-    path = directory / document
-    raw = _verified_previous_bytes(path, previous_record)
+    """The stored file the previous manifest names, else downloaded and stored."""
+    url = base + document
+    raw = (inline_xbrl.stored_file(edgar.files, url, str(previous_record.get("sha256")))
+           if previous_record and previous_record.get("url") == url else None)
     if raw is None:
-        raw = edgar._request(base + document).content
-        _retain_source_bytes(path, raw)
+        raw = edgar.fetch(url).data
+        edgar.files.put(raw, url=url, kind=inline_xbrl.FILE_KIND, company=cik,
+                        accession=accession)
     return raw
 
 
-def _verified_inline_manifest(manifest: dict, cache_dir: Path, cik: str) -> dict:
-    supplement = inline_xbrl.verify_manifest(manifest, cache_dir, cik)
+def _verified_inline_manifest(manifest: dict, files, cik: str) -> dict:
+    supplement = inline_xbrl.verify_manifest(manifest, files, cik)
     annual = manifest["annual"]
     filing, basis = normalize._current_supported_foreign_annual(
         supplement.get("facts") or {}
@@ -2220,12 +2199,12 @@ def _retain_inline_annual(edgar: EdgarClient, cik: str) -> tuple[str, str]:
     accession = annual["accession"]
     base = _archive_base(cik, accession)
     try:
-        previous = inline_xbrl.read_current_manifest(edgar.cache_dir, cik)
+        previous = inline_xbrl.read_current_manifest(edgar.files, cik)
     except ValueError:
         previous = None
     if (previous and (previous.get("annual") or {}).get("accession") == accession):
         try:
-            _verified_inline_manifest(previous, edgar.cache_dir, cik)
+            _verified_inline_manifest(previous, edgar.files, cik)
         except ValueError:
             pass
         else:
@@ -2236,13 +2215,12 @@ def _retain_inline_annual(edgar: EdgarClient, cik: str) -> tuple[str, str]:
         if previous and (previous.get("annual") or {}).get("accession") == accession
         else {}
     )
-    annual_directory = inline_xbrl.accession_directory(edgar.cache_dir, accession)
     annual_index_role = (
         "annual_index" if previous and previous.get("relationship")
         == "incorporated_annual_exhibit" else "index"
     )
     index_raw = _retained_or_fetched(
-        edgar, annual_directory, base, "index.json",
+        edgar, cik, accession, base, "index.json",
         previous_files.get(annual_index_role),
     )
     try:
@@ -2251,7 +2229,7 @@ def _retain_inline_annual(edgar: EdgarClient, cik: str) -> tuple[str, str]:
         raise ValueError("invalid SEC filing index") from exc
     annual_document = _safe_archive_document(annual["document"])
     annual_primary_raw = _retained_or_fetched(
-        edgar, annual_directory, base, annual_document,
+        edgar, cik, accession, base, annual_document,
         previous_files.get("annual_primary_document")
         or previous_files.get("primary_document"),
     )
@@ -2279,7 +2257,7 @@ def _retain_inline_annual(edgar: EdgarClient, cik: str) -> tuple[str, str]:
             raw = document_payloads.get(document)
             if raw is None:
                 raw = _retained_or_fetched(
-                    edgar, annual_directory, base, document,
+                    edgar, cik, accession, base, document,
                     previous_files.get(role),
                 )
                 document_payloads[document] = raw
@@ -2296,7 +2274,7 @@ def _retain_inline_annual(edgar: EdgarClient, cik: str) -> tuple[str, str]:
             "files": records,
         }
         try:
-            supplement = _verified_inline_manifest(manifest, edgar.cache_dir, cik)
+            supplement = _verified_inline_manifest(manifest, edgar.files, cik)
         except ValueError as exc:
             if str(exc) != "retained Inline-XBRL statement has no coherent annual balance":
                 raise
@@ -2320,11 +2298,8 @@ def _retain_inline_annual(edgar: EdgarClient, cik: str) -> tuple[str, str]:
         if source["filed"] > annual["filed"]:
             raise ValueError("incorporated SEC source filing is later than annual wrapper")
         source_base = _archive_base(cik, source["accession"])
-        source_directory = inline_xbrl.accession_directory(
-            edgar.cache_dir, source["accession"]
-        )
         source_index_raw = _retained_or_fetched(
-            edgar, source_directory, source_base, "index.json",
+            edgar, cik, source["accession"], source_base, "index.json",
             previous_files.get("source_index"),
         )
         try:
@@ -2354,7 +2329,7 @@ def _retain_inline_annual(edgar: EdgarClient, cik: str) -> tuple[str, str]:
             raw = source_payloads.get(document)
             if raw is None:
                 raw = _retained_or_fetched(
-                    edgar, source_directory, source_base, document,
+                    edgar, cik, source["accession"], source_base, document,
                     previous_files.get(role),
                 )
                 source_payloads[document] = raw
@@ -2370,17 +2345,13 @@ def _retain_inline_annual(edgar: EdgarClient, cik: str) -> tuple[str, str]:
     # Parsing all verified retained inputs is the publication gate. A partial or
     # unsupported filing remains only an inactive accession directory.
     if relationship is not None:
-        supplement = _verified_inline_manifest(manifest, edgar.cache_dir, cik)
+        supplement = _verified_inline_manifest(manifest, edgar.files, cik)
     # A supplement that contradicts a retained Company Facts value would fail
     # every derive of this filer; it stays inactive instead.
-    facts_path = edgar.cache_dir / f"companyfacts_{cik}.json"
-    if facts_path.exists():
-        inline_xbrl.merge_missing_facts(json.loads(facts_path.read_text()), supplement)
-    encoded = inline_xbrl.manifest_bytes(manifest)
-    manifest_path = inline_xbrl.current_manifest_path(edgar.cache_dir, cik)
-    changed = not manifest_path.exists() or manifest_path.read_bytes() != encoded
-    if changed:
-        _retain_source_bytes(manifest_path, encoded)
+    stored_facts = evidence.stored_facts(edgar.files, cik)
+    if stored_facts is not None:
+        inline_xbrl.merge_missing_facts(stored_facts, supplement)
+    changed = inline_xbrl.store_current_manifest(edgar.files, cik, manifest)
     return ("activated" if changed else "reused"), accession
 
 
@@ -2453,29 +2424,14 @@ def _later_ticker_continuity(
         if filed <= annual_filed or form not in _TICKER_CONTINUITY_FORMS:
             continue
         try:
-            path = cover.primary_document_cache_path(
-                edgar.cache_dir, accn, document_name
-            )
-        except ValueError:
+            raw = edgar.main_document(cik, accn, document_name, form=form, filed=filed)
+        except Exception:
             continue
-        if path.exists():
-            try:
-                raw = path.read_bytes()
-            except OSError:
-                continue
-        else:
-            try:
-                url = (
-                    "https://www.sec.gov/Archives/edgar/data/"
-                    f"{int(cik)}/{accn.replace('-', '')}/{document_name}"
-                )
-                _retain_source_bytes(path, edgar._request(url).content)
-                raw = path.read_bytes()
-            except Exception:
-                continue
+        if raw is None:
+            continue
         security = evidence.continuity_security(prior_securities, raw, ticker, exchange)
         if security is not None:
-            return security, accn, filed, path
+            return security, accn, filed
     return None
 
 
@@ -2528,12 +2484,10 @@ def cover_pages(conn, progress=_print_progress, *, foreign_only: bool = False,
     for row in foreign_rows:
         if ciks is not None and row["cik"] not in ciks:
             continue
-        path = _facts_path(edgar, row["cik"])
-        if not path.exists():
-            continue
         try:
-            current = _current_supported_annual(json.loads(path.read_text()))
-        except (OSError, ValueError):
+            facts = evidence.stored_facts(edgar.files, row["cik"])
+            current = _current_supported_annual(facts) if facts is not None else None
+        except ValueError:
             continue
         if current:
             accn, filed = current
@@ -2586,29 +2540,10 @@ def cover_pages(conn, progress=_print_progress, *, foreign_only: bool = False,
                 pass
 
         def primary_document_bytes() -> bytes | None:
-            primary_dir = cover.primary_document_cache_dir(edgar.cache_dir, accn)
-            cached = sorted(path for path in primary_dir.glob("*") if path.is_file())
-            if len(cached) == 1:
-                return cached[0].read_bytes()
-            load_identity()
-            if not primary_document:
-                return None
+            if edgar.files.filing("sec_main_document", accn) is None:
+                load_identity()
             try:
-                path = cover.primary_document_cache_path(
-                    edgar.cache_dir, accn, primary_document
-                )
-            except ValueError:
-                return None
-            if path.exists():
-                return path.read_bytes()
-            try:
-                url = (
-                    "https://www.sec.gov/Archives/edgar/data/"
-                    f"{int(cik)}/{accn.replace('-', '')}/{primary_document}"
-                )
-                raw = edgar._request(url).content
-                _retain_source_bytes(path, raw)
-                return path.read_bytes()
+                return edgar.main_document(cik, accn, primary_document)
             except Exception:
                 return None
 
@@ -2686,7 +2621,7 @@ def cover_pages(conn, progress=_print_progress, *, foreign_only: bool = False,
         )
         if proved is None:
             continue
-        security, accn, filed, _ = proved
+        security, accn, filed = proved
         store.set_cover_continuity(conn, row["cik"], security, accn, filed)
     conn.commit()
     progress("done", len(todo), len(todo))
@@ -2796,15 +2731,6 @@ def daily(conn, days: int = 7, progress=_print_progress) -> None:
         derive(conn, progress)
 
 
-def _drop_edinet_reports(bundle: dict, documents: set[str]) -> None:
-    """Remove every fact, in every namespace, that one of these reports filed."""
-    for taxonomy in (bundle.get("facts") or {}).values():
-        for tagdata in taxonomy.values():
-            for unit, entries in tagdata.get("units", {}).items():
-                tagdata["units"][unit] = [entry for entry in entries
-                                          if entry.get("accn") not in documents]
-
-
 def _resolve_tse_listings(conn, listings: dict, progress) -> None:
     """Japanese companies the current TSE list no longer names cannot be bought."""
     gone = store.resolve_external_listings(
@@ -2834,47 +2760,28 @@ def _edinet_filings(client, start: date, end: date, listings: dict,
     return filings, withdrawn
 
 
-def _purge_withdrawn_edinet(conn, cache: Path, withdrawn: set[str], progress) -> int:
-    """Remove withdrawn reports, and corrections of them, from stored bundles.
+EDINET_PARSED_CACHE = Path.home() / ".cache" / "graham-screener" / "edinet-parsed"
 
-    The company is marked for re-derive. A withdrawn correction leaves its year
-    empty: the original it replaced is restored only by `edinet-rebuild`."""
-    if not withdrawn:
-        return 0
-    purged = 0
-    for path in sorted(cache.glob("companyfacts_E*.json")):
-        bundle = json.loads(path.read_text())
-        adapter = bundle.get("_adapter") or {}
-        if adapter.get("kind") != EDINET_ADAPTER:
-            continue
-        dropped = [report for report in adapter.get("reports") or ()
-                   if report["document"] in withdrawn or report.get("corrects") in withdrawn]
-        if not dropped:
-            continue
-        gone = {report["document"] for report in dropped}
-        adapter["reports"] = [report for report in adapter["reports"]
-                              if report["document"] not in gone]
-        _drop_edinet_reports(bundle, gone)
-        temporary = path.with_suffix(".json.tmp")
-        temporary.write_text(json.dumps(bundle, separators=(",", ":")), encoding="utf-8")
-        temporary.replace(path)
-        store.mark_snapshot_dirty(conn, bundle["cik"], "EDINET report withdrawn")
-        purged += 1
-        progress(f"EDINET {bundle['cik']}: withdrawn {', '.join(sorted(gone))} removed"
-                 + ("; run edinet-rebuild to restore the report a withdrawn correction "
-                    "replaced" if any(report.get("corrects") and report["document"] in withdrawn
-                                      for report in dropped) else ""))
+
+def _mark_withdrawn_edinet(conn, files, withdrawn: set[str], progress) -> int:
+    """Mark for re-derive every company with a stored report EDINET now lists as
+    withdrawn, or a correction of one. Its facts are rebuilt from storage without
+    that report; the report a withdrawn correction replaced stands again."""
+    marked = 0
+    for edinet_code in files.companies("edinet_archive"):
+        gone = sorted(stored.accession for stored in files.all("edinet_archive", edinet_code)
+                      if stored.accession in withdrawn
+                      or json.loads(stored.metadata).get("parentDocID") in withdrawn)
+        if gone:
+            store.mark_snapshot_dirty(conn, edinet_code, "EDINET report withdrawn")
+            marked += 1
+            progress(f"EDINET {edinet_code}: withdrawn {', '.join(gone)} left out")
     conn.commit()
-    return purged
+    return marked
 
 
-def _store_edinet(conn, cache: Path, ticker: str, listed: dict, bundle: dict,
+def _store_edinet(conn, ticker: str, listed: dict, entity_id: str,
                   status: str, data: dict, last_filing: str) -> None:
-    entity_id = bundle["cik"]
-    destination = cache / f"companyfacts_{entity_id}.json"
-    temporary = destination.with_suffix(".json.tmp")
-    temporary.write_text(json.dumps(bundle, separators=(",", ":")), encoding="utf-8")
-    temporary.replace(destination)
     store.upsert_company(conn, entity_id, ticker, listed["name"],
                          last_filing=last_filing, facts_synced=True)
     store.set_metadata(conn, entity_id, sic=None,
@@ -2891,35 +2798,34 @@ def _store_edinet(conn, cache: Path, ticker: str, listed: dict, bundle: dict,
 
 def import_edinet(conn, start: date, end: date, *, client: EdinetClient | None = None,
                   listings: dict | None = None, progress=_print_progress,
-                  limit: int | None = None, only_code: str | None = None,
-                  cache_dir: Path | None = None) -> int:
+                  limit: int | None = None, only_code: str | None = None) -> int:
     """Import TSE-listed annual EDINET reports into the shared dashboard store."""
     if end < start:
         raise ValueError("EDINET end date precedes start date")
-    client = client or EdinetClient()
+    client = client or EdinetClient(files=source_files.open_local())
     listings = listings if listings is not None else jpx.fetch_listed_companies()
-    cache = Path(cache_dir) if cache_dir is not None else EdgarClient().cache_dir
     _resolve_tse_listings(conn, listings, progress)
     filings, withdrawn = _edinet_filings(client, start, end, listings, only_code, progress)
-    _purge_withdrawn_edinet(conn, cache, withdrawn, progress)
+    _mark_withdrawn_edinet(conn, client.files, withdrawn, progress)
     imported = 0
     skipped = 0
     for record, ticker, listed in filings:
         document_id = record["docID"]
-        archive_path = cache / "edinet" / f"{document_id}.zip"
         try:
-            archive = (archive_path.read_bytes() if archive_path.exists()
-                       else client.xbrl_archive(document_id))
-            source = build_edinet_companyfacts(record, archive, ticker=ticker)
+            client.xbrl_archive(record)
         except (ValueError, EdinetError) as exc:
             skipped += 1
             progress(f"EDINET {document_id} skipped: {exc}")
             continue
-        entity_id = source["cik"]
-        destination = cache / f"companyfacts_{entity_id}.json"
-        previous = (json.loads(destination.read_text()) if destination.exists()
-                    else None)
-        bundle = _merge_edinet_facts(previous, source)
+        entity_id = record["edinetCode"]
+        unmapped: dict[str, str] = {}
+        bundle = edinet_mapper.stored_companyfacts(
+            client.files, entity_id, withdrawn, parsed_cache=EDINET_PARSED_CACHE,
+            skipped=unmapped)
+        if document_id in unmapped or bundle is None:
+            skipped += 1
+            progress(f"EDINET {document_id} skipped: {unmapped.get(document_id, 'not mappable')}")
+            continue
         status, data = _derive_evidence(evidence.EvidenceBundle(
             cik=entity_id, ticker=ticker, facts=bundle,
             dimensioned=None, receipt=None))
@@ -2927,10 +2833,7 @@ def import_edinet(conn, start: date, end: date, *, client: EdinetClient | None =
             skipped += 1
             progress(f"EDINET {document_id} skipped: derivation status {status}")
             continue
-        archive_path.parent.mkdir(parents=True, exist_ok=True)
-        if not archive_path.exists():
-            archive_path.write_bytes(archive)
-        _store_edinet(conn, cache, ticker, listed, bundle, status, data,
+        _store_edinet(conn, ticker, listed, entity_id, status, data,
                       record["submitDateTime"][:10])
         imported += 1
         progress(f"EDINET {ticker}: {document_id} ({status})")
@@ -2941,48 +2844,36 @@ def import_edinet(conn, start: date, end: date, *, client: EdinetClient | None =
 
 
 def _rebuild_edinet_company(task: tuple):
-    """Merge one company's retained annual reports in filing order, derive once."""
-    filings, cache_dir = task
-    cache = Path(cache_dir)
-    bundle, messages = None, []
-    for record, ticker, _ in filings:
-        archive_path = cache / "edinet" / f"{record['docID']}.zip"
-        if not archive_path.exists():
-            messages.append(f"EDINET {record['docID']} skipped: archive not retained")
-            continue
-        try:
-            source = build_edinet_companyfacts(record, archive_path.read_bytes(), ticker=ticker)
-        except (ValueError, EdinetError) as exc:
-            messages.append(f"EDINET {record['docID']} skipped: {exc}")
-            continue
-        bundle = _merge_edinet_facts(bundle, source)
+    """Map one company's stored annual reports in filing order, derive once."""
+    entity_id, ticker, withdrawn = task
+    unmapped: dict[str, str] = {}
+    bundle = edinet_mapper.stored_companyfacts(
+        source_files.open_local(), entity_id, withdrawn,
+        parsed_cache=EDINET_PARSED_CACHE, skipped=unmapped)
+    messages = [f"EDINET {document} skipped: {reason}" for document, reason in unmapped.items()]
     if bundle is None:
-        return filings, None, None, None, messages
+        return task, None, None, None, messages
     status, data = _derive_evidence(evidence.EvidenceBundle(
-        cik=bundle["cik"], ticker=filings[-1][1], facts=bundle,
-        dimensioned=None, receipt=None))
-    return filings, bundle, status, data, messages
+        cik=entity_id, ticker=ticker, facts=bundle, dimensioned=None, receipt=None))
+    return task, bundle, status, data, messages
 
 
 def rebuild_edinet(conn, start: date, end: date, *, client: EdinetClient | None = None,
                    listings: dict | None = None, progress=_print_progress,
-                   only_code: str | None = None, cache_dir: Path | None = None,
-                   workers: int = 4) -> int:
-    """Rebuild Japanese companies from retained EDINET lists and archives.
+                   only_code: str | None = None, workers: int = 4) -> int:
+    """Rebuild Japanese companies from stored EDINET lists and archives.
 
     After a mapping change every company's facts must be rebuilt from its
-    filings. Each company's reports are merged once, in filing order, under
-    the import's correction rules, and derived once. Nothing is downloaded.
+    filings. Each company with an annual report filed between ``start`` and
+    ``end`` is mapped from all its stored reports, in filing order, under the
+    import's correction rules, and derived once. Nothing is downloaded.
     """
-    client = client or EdinetClient()
+    client = client or EdinetClient(files=source_files.open_local())
     listings = listings if listings is not None else jpx.fetch_listed_companies()
-    cache = Path(cache_dir) if cache_dir is not None else EdgarClient().cache_dir
     _resolve_tse_listings(conn, listings, progress)
-    companies: dict[str, list] = {}
-    filings, _ = _edinet_filings(client, start, end, listings, only_code, progress)
-    for filing in filings:
-        companies.setdefault(filing[0]["edinetCode"], []).append(filing)
-    tasks = [(filings, str(cache)) for filings in companies.values()]
+    filings, withdrawn = _edinet_filings(client, start, end, listings, only_code, progress)
+    companies = {record["edinetCode"]: (ticker, listed) for record, ticker, listed in filings}
+    tasks = [(entity_id, ticker, withdrawn) for entity_id, (ticker, _) in companies.items()]
     if workers > 1:
         pool = ProcessPoolExecutor(max_workers=workers)
         results = as_completed([pool.submit(_rebuild_edinet_company, t) for t in tasks])
@@ -2991,17 +2882,16 @@ def rebuild_edinet(conn, start: date, end: date, *, client: EdinetClient | None 
         pool, results = None, map(_rebuild_edinet_company, tasks)
     rebuilt = 0
     try:
-        for i, (filings, bundle, status, data, messages) in enumerate(results, 1):
+        for i, ((entity_id, ticker, _), bundle, status, data, messages) in enumerate(results, 1):
             for message in messages:
                 progress(message)
-            record, ticker, listed = filings[-1]
             if bundle is None:
                 progress(f"EDINET {ticker} skipped: no mappable annual report")
             elif status != "ok":
                 progress(f"EDINET {ticker} skipped: derivation status {status}")
             else:
                 last = max(report["published"] for report in bundle["_adapter"]["reports"])
-                _store_edinet(conn, cache, ticker, listed, bundle, status, data, last)
+                _store_edinet(conn, ticker, companies[entity_id][1], entity_id, status, data, last)
                 rebuilt += 1
             if i % 200 == 0:
                 progress("rebuilding EDINET companies", i, len(tasks))
@@ -3947,7 +3837,7 @@ def main(argv=None) -> int:
     elif args.command == "edinet-import":
         if not args.start:
             ap.error("edinet-import requires --from YYYY-MM-DD")
-        client = EdinetClient(os.environ.get("EDINET_API_KEY")
+        client = EdinetClient(files=source_files.open_local(), api_key=os.environ.get("EDINET_API_KEY")
                               or getpass.getpass("EDINET API key: "))
         import_edinet(conn, date.fromisoformat(args.start),
                       date.fromisoformat(args.end or args.start), limit=args.limit,
@@ -3956,7 +3846,7 @@ def main(argv=None) -> int:
         if not (args.start and args.end):
             ap.error("edinet-rebuild requires --from and --to YYYY-MM-DD")
         rebuild_edinet(conn, date.fromisoformat(args.start), date.fromisoformat(args.end),
-                       client=EdinetClient(), only_code=args.edinet_code,
+                       client=EdinetClient(files=source_files.open_local()), only_code=args.edinet_code,
                        workers=worker_count(requested=args.workers))
     elif args.command == "export":
         export(conn, not args.no_prices, out=args.out)

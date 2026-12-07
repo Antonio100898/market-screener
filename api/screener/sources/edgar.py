@@ -6,12 +6,14 @@ import os
 import threading
 import time
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 import httpx
 
 TICKER_MAP_URL = "https://www.sec.gov/files/company_tickers.json"
 FACTS_URL = "https://data.sec.gov/api/xbrl/companyfacts/CIK{cik}.json"
+ARCHIVE_URL = "https://www.sec.gov/Archives/edgar/data/{cik}/{folder}/{document}"
 _MIN_INTERVAL = 0.11  # SEC cap: 10 req/s
 _RETRIES = 4
 
@@ -48,6 +50,7 @@ class EdgarClient:
         user_agent: str | None = None,
         cache_dir: str | Path | None = None,
         ttl_seconds: int = 86400,
+        files=None,
     ):
         # SEC mandates a User-Agent identifying the caller with contact details
         self.user_agent = user_agent or os.environ.get(
@@ -56,6 +59,10 @@ class EdgarClient:
         self.cache_dir = Path(cache_dir or Path.home() / ".cache" / "graham-screener")
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         self.ttl_seconds = ttl_seconds
+        if files is None:
+            from ..source_files import open_local
+            files = open_local()
+        self.files = files
         self._http = httpx.Client(
             headers={"User-Agent": self.user_agent}, timeout=30.0, follow_redirects=True
         )
@@ -68,20 +75,42 @@ class EdgarClient:
         self._http.close()
 
     def cik_for(self, ticker: str) -> str:
-        mapping = self._cached("company_tickers", TICKER_MAP_URL)
+        mapping = self.ticker_list()
         wanted = ticker.upper().replace(".", "-")  # SEC maps BRK.B as BRK-B
         for row in mapping.values():
             if row["ticker"].upper() == wanted:
                 return f"{int(row['cik_str']):010d}"
         raise UnknownTickerError(ticker)
 
+    def ticker_list(self) -> dict:
+        return self._current("sec_ticker_list", None, TICKER_MAP_URL)
+
     def company_facts(self, cik: str) -> dict:
-        return self._cached(f"companyfacts_{cik}", FACTS_URL.format(cik=cik))
+        return self._current("sec_company_facts", cik, FACTS_URL.format(cik=cik))
+
+    def main_document(self, cik: str, accession: str, document: str | None, *,
+                      form: str | None = None, filed: str | None = None) -> bytes | None:
+        """A filing's main document: from storage, else downloaded and stored when
+        its name is known. None when it cannot be had."""
+        stored = self.files.filing("sec_main_document", accession)
+        if stored is not None:
+            return self.files.read(stored)
+        if not document or Path(document).name != document:
+            return None
+        url = ARCHIVE_URL.format(cik=int(cik), folder=accession.replace("-", ""), document=document)
+        data = self.fetch(url).data
+        self.files.put(data, url=url, kind="sec_main_document", company=cik,
+                       accession=accession, form=form, filed=filed)
+        return data
 
     def submissions(self, cik: str) -> dict:
         """The filer's filing history header — the only source for how long the
-        company has been an SEC filer at all, which XBRL facts cannot show."""
-        return self._get(f"https://data.sec.gov/submissions/CIK{cik}.json")
+        company has been an SEC filer at all, which XBRL facts cannot show.
+        Always fetched, so a filing is seen the day it is filed; each version is stored."""
+        url = f"https://data.sec.gov/submissions/CIK{cik}.json"
+        data = self.fetch(url).data
+        self.files.put(data, url=url, kind="sec_submissions", company=cik)
+        return json.loads(data)
 
     def fetch(self, url: str, *, maximum_bytes: int | None = None) -> EdgarTransportResult:
         """Fetch exact response bytes and source metadata through the SEC limiter."""
@@ -96,17 +125,21 @@ class EdgarClient:
             last_modified=response.headers.get("last-modified"),
         )
 
-    def _cached(self, key: str, url: str) -> dict:
-        # Filings are immutable once filed; a day-long TTL is the main performance lever.
-        path = self.cache_dir / f"{key}.json"
-        if path.exists() and time.time() - path.stat().st_mtime < self.ttl_seconds:
-            try:
-                return json.loads(path.read_text())
-            except ValueError:
-                pass  # unreadable cache entry == cache miss
-        data = self._get(url)
-        path.write_text(json.dumps(data))
-        return data
+    def _current(self, kind: str, company: str | None, url: str) -> dict:
+        """The stored file while younger than the TTL, else downloaded again and
+        stored as a new version."""
+        stored = (self.files.latest(kind, company) if company is not None
+                  else next(iter(self.files.all(kind)), None))
+        if (stored is not None and time.time()
+                - datetime.fromisoformat(stored.fetched_at).timestamp() < self.ttl_seconds):
+            return json.loads(self.files.read(stored))
+        data = self.fetch(url).data
+        try:
+            parsed = json.loads(data)
+        except ValueError:
+            raise EdgarError(f"non-JSON body on HTTP 200 for {url}")
+        self.files.put(data, url=url, kind=kind, company=company)
+        return parsed
 
     def _get_text(self, url: str) -> str:
         """Plain-text fetch for index files, under the same rate limit and retries."""

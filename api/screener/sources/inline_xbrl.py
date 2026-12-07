@@ -64,10 +64,10 @@ class InlineXbrlPaths:
 
 @dataclass(frozen=True)
 class RetainedInlineXbrlArtifact:
-    """One verified local input ready for immutable object retention."""
+    """One verified stored input ready for immutable object retention."""
 
     role: str
-    path: Path
+    url: str
     media_type: str
     sha256: str
     byte_size: int
@@ -77,7 +77,8 @@ class RetainedInlineXbrlArtifact:
 @dataclass(frozen=True)
 class _VerifiedManifest:
     metadata: InlineXbrlMetadata
-    parser_paths: InlineXbrlPaths
+    parser_payloads: dict[str, bytes]
+    parser_documents: dict[str, str]
     parser_hashes: dict[str, str]
     artifacts: tuple[RetainedInlineXbrlArtifact, ...]
 
@@ -305,34 +306,26 @@ def _parse_inline_xbrl_bytes(
     }
 
 
-def current_manifest_path(cache_dir: str | Path, cik: str) -> Path:
-    return Path(cache_dir) / _CACHE_DIRECTORY / "current" / f"{_cik(cik)}.json"
+MANIFEST_KIND = "inline_manifest"  # built by the engine: which stored files make the supplement
+FILE_KIND = "sec_inline_file"
 
 
-def accession_directory(cache_dir: str | Path, accession: str) -> Path:
-    accession_digits = _accession_digits(accession)
-    return Path(cache_dir) / _CACHE_DIRECTORY / "accessions" / accession_digits
+def _manifest_url(cik: str) -> str:
+    return f"derived:{MANIFEST_KIND}/{_cik(cik)}"
 
 
-def read_current_manifest(cache_dir: str | Path, cik: str) -> dict | None:
-    path = current_manifest_path(cache_dir, cik)
-    retained = _read_manifest(path)
-    if retained is None:
+def read_current_manifest(files, cik: str) -> dict | None:
+    retained = _read_manifest(files, cik)
+    return retained[0] if retained is not None else None
+
+
+def _read_manifest(files, cik: str) -> tuple[dict, bytes] | None:
+    stored = files.latest(MANIFEST_KIND, _cik(cik))
+    if stored is None:
         return None
-    return retained[0]
-
-
-def _read_manifest(path: Path) -> tuple[dict, bytes] | None:
+    raw = files.read(stored)
     try:
-        raw = path.read_bytes()
-    except FileNotFoundError:
-        return None
-    except OSError as exc:
-        raise ValueError("invalid retained Inline-XBRL manifest") from exc
-    try:
-        value = json.loads(
-            raw, object_pairs_hook=_unique_json_object,
-        )
+        value = json.loads(raw, object_pairs_hook=_unique_json_object)
     except (UnicodeDecodeError, ValueError) as exc:
         raise ValueError("invalid retained Inline-XBRL manifest") from exc
     if not isinstance(value, dict):
@@ -340,26 +333,37 @@ def _read_manifest(path: Path) -> tuple[dict, bytes] | None:
     return value, raw
 
 
+def store_current_manifest(files, cik: str, manifest: Mapping) -> bool:
+    """Store the manifest as the company's current one; False when unchanged."""
+    encoded = manifest_bytes(manifest)
+    retained = _read_manifest(files, cik)
+    if retained is not None and retained[1] == encoded:
+        return False
+    files.put(encoded, url=_manifest_url(cik), kind=MANIFEST_KIND, company=_cik(cik))
+    return True
+
+
+def stored_file(files, url: str, sha256: str) -> bytes | None:
+    """One stored filing file by its source URL and checksum, or None."""
+    found = files.index.select("url = ? AND sha256 = ?", url, sha256)
+    return files.read(found[0]) if found else None
+
+
 def manifest_bytes(manifest: Mapping) -> bytes:
     return (json.dumps(manifest, sort_keys=True, separators=(",", ":")) + "\n").encode()
 
 
 def current_retained_artifacts(
-    cache_dir: str | Path,
+    files,
     cik: str,
     companyfacts: dict,
-    *,
-    retained_root: str | Path | None = None,
 ) -> tuple[RetainedInlineXbrlArtifact, ...]:
     """Enumerate every verified byte behind the active Inline-XBRL supplement."""
-    manifest_path = current_manifest_path(cache_dir, cik)
-    retained_manifest = _read_manifest(manifest_path)
+    retained_manifest = _read_manifest(files, cik)
     if retained_manifest is None:
         return ()
     manifest, raw_manifest = retained_manifest
-    verified = _verified_manifest_contract(
-        manifest, cik, cache_dir, retained_root=retained_root,
-    )
+    verified = _verified_manifest_contract(manifest, cik, files)
     current = _current_foreign_annual(companyfacts)
     expected = (
         verified.metadata.annual_filed,
@@ -372,7 +376,7 @@ def current_retained_artifacts(
     return (
         RetainedInlineXbrlArtifact(
             role="sec_inline_current_manifest",
-            path=manifest_path,
+            url=_manifest_url(cik),
             media_type="application/json",
             sha256=hashlib.sha256(raw_manifest).hexdigest(),
             byte_size=len(raw_manifest),
@@ -382,62 +386,40 @@ def current_retained_artifacts(
     )
 
 
-def load_retained_supplement(
-    cache_dir: str | Path,
-    cik: str,
-    companyfacts: dict,
-    *,
-    retained_root: str | Path | None = None,
-) -> tuple[dict, str]:
-    """Verify and merge one active direct-annual supplement.
-
-    ``retained_root`` is an explicit verifier override. It is never serialized in
-    the manifest, so production manifests remain portable between machines.
-    """
+def load_retained_supplement(files, cik: str, companyfacts: dict) -> tuple[dict, str]:
+    """Verify and merge one active direct-annual supplement."""
     if not str(cik).isdigit():
         return companyfacts, "not_sec"
-    manifest = read_current_manifest(cache_dir, cik)
+    manifest = read_current_manifest(files, cik)
     if manifest is None:
         return companyfacts, "missing"
-    metadata, paths, hashes = _manifest_contract(
-        manifest, cik, cache_dir, retained_root=retained_root,
-    )
+    verified = _verified_manifest_contract(manifest, cik, files)
+    metadata = verified.metadata
     current = _current_foreign_annual(companyfacts)
     expected = (metadata.annual_filed, metadata.annual_accession)
     if current is None:
         return companyfacts, "current_annual_unknown"
     if current != expected:
         return companyfacts, "stale"
-    supplement = parse_inline_xbrl(metadata, paths, hashes)
+    supplement = _parse_verified(verified)
     merged = merge_missing_facts(companyfacts, supplement)
     return merged, ("verified_no_change" if merged is companyfacts else "applied")
 
 
-def verify_current_manifest(
-    cache_dir: str | Path,
-    cik: str,
-    *,
-    retained_root: str | Path | None = None,
-) -> dict | None:
-    manifest = read_current_manifest(cache_dir, cik)
+def verify_current_manifest(files, cik: str) -> dict | None:
+    manifest = read_current_manifest(files, cik)
     if manifest is None:
         return None
-    return verify_manifest(
-        manifest, cache_dir, cik, retained_root=retained_root,
-    )
+    return verify_manifest(manifest, files, cik)
 
 
-def verify_manifest(
-    manifest: dict,
-    cache_dir: str | Path,
-    cik: str,
-    *,
-    retained_root: str | Path | None = None,
-) -> dict:
-    metadata, paths, hashes = _manifest_contract(
-        manifest, cik, cache_dir, retained_root=retained_root,
-    )
-    return parse_inline_xbrl(metadata, paths, hashes)
+def verify_manifest(manifest: dict, files, cik: str) -> dict:
+    return _parse_verified(_verified_manifest_contract(manifest, cik, files))
+
+
+def _parse_verified(verified: "_VerifiedManifest") -> dict:
+    return parse_inline_xbrl_bytes(verified.metadata, verified.parser_payloads,
+                                   verified.parser_documents, verified.parser_hashes)
 
 
 def merge_missing_facts(companyfacts: dict, supplement: dict) -> dict:
@@ -542,25 +524,10 @@ def _current_foreign_annual(companyfacts: dict) -> tuple[str, str] | None:
     return max(found, default=None)
 
 
-def _manifest_contract(
-    manifest: dict,
-    cik: str,
-    cache_dir: str | Path,
-    *,
-    retained_root: str | Path | None,
-) -> tuple[InlineXbrlMetadata, InlineXbrlPaths, dict[str, str]]:
-    verified = _verified_manifest_contract(
-        manifest, cik, cache_dir, retained_root=retained_root,
-    )
-    return verified.metadata, verified.parser_paths, verified.parser_hashes
-
-
 def _verified_manifest_contract(
     manifest: dict,
     cik: str,
-    cache_dir: str | Path,
-    *,
-    retained_root: str | Path | None,
+    files,
 ) -> _VerifiedManifest:
     normalized_cik = _cik(cik)
     if manifest.get("schema") != MANIFEST_SCHEMA:
@@ -591,8 +558,6 @@ def _verified_manifest_contract(
             raise ValueError("incorporated SEC source form does not match Form 6-K")
         if str(source.get("filed") or "") > str(annual.get("filed") or ""):
             raise ValueError("incorporated SEC source filing is later than annual wrapper")
-    root = (Path(retained_root) if retained_root is not None
-            else accession_directory(cache_dir, annual_accession).parent)
     records = manifest.get("files") or {}
     required = ({"index", *FILE_ROLES} if relationship == "direct_annual" else {
         "annual_index", "annual_primary_document", "source_index", *FILE_ROLES,
@@ -605,7 +570,8 @@ def _verified_manifest_contract(
             "href", "link_text", "incorporation_text",
         )):
             raise ValueError("retained Inline-XBRL relationship evidence is incomplete")
-    paths: dict[str, Path] = {}
+    payloads: dict[str, bytes] = {}
+    documents: dict[str, str] = {}
     hashes: dict[str, str] = {}
     artifacts = []
     for role, record in records.items():
@@ -630,18 +596,17 @@ def _verified_manifest_contract(
         expected_size = record.get("size")
         if not isinstance(expected_size, int) or expected_size < 0:
             raise ValueError(f"invalid retained Inline-XBRL size: {role}")
-        path = root / role_digits / document
-        try:
-            payload = path.read_bytes()
-        except OSError as exc:
-            raise ValueError(f"missing retained Inline-XBRL file: {role}") from exc
+        payload = stored_file(files, record["url"], expected_hash)
+        if payload is None:
+            raise ValueError(f"missing retained Inline-XBRL file: {role}")
         if len(payload) != expected_size or hashlib.sha256(payload).hexdigest() != expected_hash:
             raise ValueError(f"retained Inline-XBRL file verification failed: {role}")
-        paths[role] = path
+        payloads[role] = payload
+        documents[role] = document
         hashes[role] = expected_hash
         artifacts.append(RetainedInlineXbrlArtifact(
             role=_retained_artifact_role(relationship, role),
-            path=path,
+            url=record["url"],
             media_type=_retained_media_type(role),
             sha256=expected_hash,
             byte_size=expected_size,
@@ -650,7 +615,7 @@ def _verified_manifest_contract(
 
     if relationship == "incorporated_annual_exhibit":
         found = incorporated_annual_source(
-            paths["annual_primary_document"].read_bytes(), normalized_cik,
+            payloads["annual_primary_document"], normalized_cik,
         )
         evidence = manifest["relationship_evidence"]
         if (found != evidence or found["accession"] != source_accession
@@ -669,10 +634,10 @@ def _verified_manifest_contract(
         annual_form=str(annual.get("form") or ""),
         annual_filed=str(annual.get("filed") or ""),
     )
-    parser_paths = InlineXbrlPaths(**{role: paths[role] for role in FILE_ROLES})
     return _VerifiedManifest(
         metadata=metadata,
-        parser_paths=parser_paths,
+        parser_payloads={role: payloads[role] for role in FILE_ROLES},
+        parser_documents={role: documents[role] for role in FILE_ROLES},
         parser_hashes={role: hashes[role] for role in FILE_ROLES},
         artifacts=tuple(sorted(artifacts, key=lambda item: item.role)),
     )

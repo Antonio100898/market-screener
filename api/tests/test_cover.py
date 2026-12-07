@@ -1,7 +1,6 @@
 """SEC cover identity parsing and class policy."""
 
 from decimal import Decimal
-from pathlib import Path
 
 import pytest
 
@@ -9,21 +8,23 @@ from screener.sources import cover
 from tests.helpers import ixbrl_cover
 
 
-def test_primary_document_cache_path_stays_under_the_accession(tmp_path):
-    assert cover.primary_document_cache_path(
-        tmp_path, "0001104659-26-043468", "issuer-20251231.htm"
-    ) == Path(
-        tmp_path,
-        "covers",
-        "000110465926043468",
-        "primary",
-        "issuer-20251231.htm",
-    )
+def test_primary_document_is_stored_under_its_accession_and_a_path_name_is_refused(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from screener.sources.edgar import EdgarClient
+    from tests.helpers import source_files
+    files = source_files()
+    client = EdgarClient(cache_dir=tmp_path, files=files)
+    fetched = []
+    monkeypatch.setattr(client, "fetch", lambda url: fetched.append(url) or SimpleNamespace(data=b"<html/>"))
 
-    with pytest.raises(ValueError, match="primary document name"):
-        cover.primary_document_cache_path(
-            tmp_path, "0001104659-26-043468", "../other.htm"
-        )
+    assert client.main_document("0000001800", "0001104659-26-043468", "issuer-20251231.htm") == b"<html/>"
+    stored = files.filing("sec_main_document", "0001104659-26-043468")
+    assert stored.url == fetched[0] == (
+        "https://www.sec.gov/Archives/edgar/data/1800/000110465926043468/issuer-20251231.htm")
+
+    assert client.main_document("0000001800", "0001104659-26-043469", "../other.htm") is None
+    assert len(fetched) == 1
+    assert files.filing("sec_main_document", "0001104659-26-043469") is None
 
 
 def test_later_filing_lists_one_exact_class_symbol_and_exchange():

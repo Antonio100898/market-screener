@@ -25,27 +25,8 @@ import re
 import xml.etree.ElementTree as ET
 from decimal import Decimal
 from fractions import Fraction
-from pathlib import Path
 
 from . import inline_xbrl
-
-
-def primary_document_cache_path(
-    cache_dir: str | Path, accession: str, document_name: str
-) -> Path:
-    """Exact bytes for the filing's immutable primary document."""
-    if not document_name or Path(document_name).name != document_name:
-        raise ValueError("invalid SEC primary document name")
-    return primary_document_cache_dir(cache_dir, accession) / document_name
-
-
-def primary_document_cache_dir(cache_dir: str | Path, accession: str) -> Path:
-    return (
-        Path(cache_dir)
-        / "covers"
-        / accession.replace("-", "")
-        / "primary"
-    )
 
 
 _INTEGER_WORDS = {

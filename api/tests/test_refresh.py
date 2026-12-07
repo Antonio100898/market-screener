@@ -35,13 +35,24 @@ def test_invalid_settings_are_rejected(monkeypatch, name, value):
 
 
 def test_changed_and_new_retained_files_name_their_issuers(tmp_path):
-    for name in ("companyfacts_0000001800.json", "dimensioned_0000320193.json", "companyfacts_E01772.json", "screener.db"):
-        (tmp_path / name).write_text("x")
-    before = refresh.evidence_fingerprints(tmp_path)
-    (tmp_path / "companyfacts_0000001800.json").write_text("amended")
-    (tmp_path / "filing_shares_0000004457.json").write_text("new")
-    (tmp_path / "sec-inline" / "current").mkdir(parents=True)
-    (tmp_path / "sec-inline" / "current" / "0001561861.json").write_text("{}")
-    changed = refresh.changed_issuers(before, refresh.evidence_fingerprints(tmp_path))
+    from helpers import (source_files, store_company_facts, store_dera_sidecar,
+                         store_edinet_archive, store_filing_shares_instance)
+    from screener.sources import inline_xbrl
+    files = source_files()
+    store_company_facts(files, "0000001800", b"x")
+    store_dera_sidecar(files, "0000320193", b"x")
+    store_edinet_archive(files, {"docID": "S100AAAA", "edinetCode": "E01772",
+                                 "submitDateTime": "2026-06-19 09:00"}, b"x")
+    # a stored file derive does not read changes nothing
+    files.put(b"x", url="https://data.sec.gov/submissions/CIK0000000007.json",
+              kind="sec_submissions", company="0000000007")
+    before = refresh.evidence_fingerprints(files)
+    store_company_facts(files, "0000001800", b"amended")
+    files.put(b"y", url="https://data.sec.gov/submissions/CIK0000000007.json",
+              kind="sec_submissions", company="0000000007")
+    store_filing_shares_instance(files, "0000004457", {"accession": "0000004457-26-000001",
+                                 "form": "10-Q", "filed": "2026-10-22"}, "x_htm.xml", b"new")
+    inline_xbrl.store_current_manifest(files, "0001561861", {})
+    changed = refresh.changed_issuers(before, refresh.evidence_fingerprints(files))
     assert changed == {"0000001800", "0000004457", "0001561861"}
     assert refresh.accept_rules(set()) == []

@@ -781,10 +781,9 @@ def verify(limit: int | None = None) -> dict:
     loader = evidence.EvidenceLoader(conn, EdgarClient(cache_dir=CACHE))
 
     for row in sample:
-        path = CACHE / f"companyfacts_{row['cik']}.json"
-        if not path.exists():
+        facts = evidence.stored_facts(loader.edgar.files, row["cik"])
+        if facts is None:
             continue
-        facts = json.loads(path.read_text())
         try:
             bundle = loader.load(row["cik"], row["ticker"], facts)
             snap = build_snapshot(bundle.ticker, bundle.cik, bundle.facts,

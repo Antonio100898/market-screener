@@ -13,6 +13,7 @@ from screener import evidence
 from screener.models import AdmittedPrimaryInput, CapturedSource, UnavailablePrimaryInput
 from screener.sources import sec_json
 from test_native_primary_inputs import CIK, fixture, mapping
+from helpers import source_files
 
 
 def company_facts(token="2.33", *, cik=1066923, occurrence=3, unit="USD/shares", concept="EarningsPerShareDiluted"):
@@ -252,9 +253,7 @@ def test_native_only_and_loader_default_compatibility(monkeypatch, tmp_path):
     monkeypatch.setattr(evidence.inline_xbrl, "load_retained_supplement", lambda *a, **k: (a[2], "missing"))
     monkeypatch.setattr(evidence.dera, "load_sidecar", lambda *a: None)
     loader = evidence.EvidenceLoader.__new__(evidence.EvidenceLoader)
-    loader.edgar = SimpleNamespace(cache_dir=tmp_path)
-    loader._inline_cache_dir = tmp_path
-    loader._inline_retained_root = None
+    loader.edgar = SimpleNamespace(files=source_files())
     monkeypatch.setattr(loader, "identity", lambda *a: ("FTFT", None))
     declaration, payloads, tree = plan()
     bundle = loader.load(CIK, "FTFT", tree, primary_mappings=(declaration,), primary_payloads=payloads)

@@ -1,5 +1,6 @@
 """Independent raw-filing checks must not trust rebuilt canonical values."""
 import copy
+import io
 import ast
 import json
 import os
@@ -9,6 +10,8 @@ import zipfile
 import pytest
 
 from screener import audit
+
+from helpers import source_files, store_company_facts, store_edinet_archive
 
 
 MEMBER = "XBRL/PublicDoc/jpcrp030000-asr-001_E00009-000_2026-06-30_01_2026-09-24.xbrl"
@@ -33,15 +36,21 @@ def retained_edinet(tmp_path, *, entity="E00009-000", scheme="http://disclosure.
       <jppfs_cor:PurchaseOfPropertyPlantAndEquipmentInvCF contextRef="annual" unitRef="JPY" decimals="-3">{cash}</jppfs_cor:PurchaseOfPropertyPlantAndEquipmentInvCF>
       <jppfs_cor:NetCashProvidedByUsedInOperatingActivities contextRef="annual" unitRef="JPY" decimals="-3">-198197000</jppfs_cor:NetCashProvidedByUsedInOperatingActivities>
       {duplicate}</xbrli:xbrl>'''
-    native = tmp_path / "edinet"
-    native.mkdir()
-    with zipfile.ZipFile(native / "S100Z3O7.zip", "w") as archive:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
         archive.writestr(MEMBER, body)
-    # Deliberately stale/colluding canonical cache; this is not the audit oracle.
-    (tmp_path / "companyfacts_E00009.json").write_text(json.dumps({"facts": {"canonical": {
-        "Assets": {"units": {"JPY": [{"val": 999, "accn": "S100Z3O7", "end": "2026-06-30",
-          "_source_document": "S100Z3O7", "_source_tag": "Assets"}]}}
-    }}}))
+    store_archive("S100Z3O7", buffer.getvalue())
+
+
+def store_archive(document, data):
+    store_edinet_archive(source_files(), {
+        "docID": document, "edinetCode": "E00009", "secCode": "13810",
+        "docTypeCode": "120", "submitDateTime": "2026-09-24 09:00"}, data)
+
+
+def stored_archive(document="S100Z3O7"):
+    files = source_files()
+    return files.read(files.filing("edinet_archive", document))
 
 
 def row():
@@ -131,7 +140,9 @@ def test_annual_cash_bridge_full_source_is_checked_and_legacy_tuple_is_unchecked
 
 def test_missing_native_zip_cannot_fall_back_to_cached_canonical_values(tmp_path):
     retained_edinet(tmp_path)
-    (tmp_path / "edinet" / "S100Z3O7.zip").unlink()
+    files = source_files()
+    files.index.conn.execute("DELETE FROM source_file WHERE kind = 'edinet_archive'")
+    files.index.conn.commit()
     company = row()
     company["total_assets"] = 999
     result = audit.audit([company], tmp_path, quiet=True)
@@ -142,12 +153,13 @@ def test_missing_native_zip_cannot_fall_back_to_cached_canonical_values(tmp_path
 @pytest.mark.parametrize("kind", ["compressed", "expanded"])
 def test_native_input_frontier_refuses_before_xml_parse(tmp_path, monkeypatch, kind):
     retained_edinet(tmp_path)
-    path = tmp_path / "edinet" / "S100Z3O7.zip"
     if kind == "compressed":
-        path.write_bytes(b"x" * (16 * 1024 * 1024 + 1))
+        store_archive("S100Z3O7", b"x" * (16 * 1024 * 1024 + 1))
     else:
-        with zipfile.ZipFile(path, "a", compression=zipfile.ZIP_DEFLATED) as archive:
+        buffer = io.BytesIO(stored_archive())
+        with zipfile.ZipFile(buffer, "a", compression=zipfile.ZIP_DEFLATED) as archive:
             archive.writestr("XBRL/PublicDoc/second.xbrl", b" " * (16 * 1024 * 1024))
+        store_archive("S100Z3O7", buffer.getvalue())
     monkeypatch.setattr(audit.inline_xbrl, "_xml", lambda *args: pytest.fail("size refusal must precede XML parsing"))
     result = audit.audit([row()], tmp_path, quiet=True)
     assert result["totals"]["sourced_ok"] == 0
@@ -199,9 +211,8 @@ def test_actual_caller_boundary_allows_missing_declared_input_not_unprotected_pr
 def test_native_cache_retains_only_the_most_recent_documents(tmp_path, monkeypatch):
     monkeypatch.setattr(audit, "_EDINET_AUDIT_DOCUMENTS", 2)
     retained_edinet(tmp_path)
-    path = tmp_path / "edinet" / "S100Z3O7.zip"
     for name in ("S100Z3O8", "S100Z3O9"):
-        (tmp_path / "edinet" / f"{name}.zip").write_bytes(path.read_bytes())
+        store_archive(name, stored_archive())
     facts = audit._facts("E00009", tmp_path)
     assert audit._source_values(facts, SOURCE) == [28461000000]
     second = {**SOURCE, "document": "S100Z3O8", "accn": "S100Z3O8"}
@@ -221,7 +232,7 @@ def prior_fixture(tmp_path):
             "EarningsPerShareDiluted": 936.9}
     facts = {"facts": {"us-gaap": {tag: {"units": {"JPY/shares" if "PerShare" in tag else "JPY": [
         {**identity, "val": value}]}} for tag, value in tags.items()}}}
-    (tmp_path / "companyfacts_0000313838.json").write_text(json.dumps(facts))
+    store_company_facts(source_files(), "0000313838", facts)
     sources = [{**identity, "tag": "us-gaap:" + tag} for tag in tags]
     cash, capex, eps = sources
     group = {"basis": "US-GAAP", "current_basis": "IFRS", "currency": "JPY",

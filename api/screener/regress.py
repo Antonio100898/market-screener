@@ -145,8 +145,8 @@ def compare(sample: int | None, tickers: set[str] | None, field: str | None,
     prepared = []
     for order, position in enumerate(chosen):
         cik, shipped_ticker = shipped.ciks[position], shipped.tickers[position]
-        path = Path(edgar.cache_dir) / f"companyfacts_{cik}.json"
-        if not path.exists():
+        if (edgar.files.latest("sec_company_facts", cik) is None
+                and edgar.files.latest("edinet_archive", cik) is None):
             continue
         ticker = index.get(cik, (shipped_ticker, None))[0] or shipped_ticker
         ticker, receipt = loader.identity(cik, ticker)

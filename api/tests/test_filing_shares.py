@@ -1,11 +1,8 @@
 """Class share counts read from a filing's own XBRL instance, retained at ingest
 and read offline by derive."""
-import hashlib
-import json
-
 from screener import sync
 from screener.sources import filing_shares
-from helpers import dur, inst, tagdata
+from helpers import dur, inst, source_files, store_filing_shares_instance, tagdata
 
 INSTANCE = b"""<?xml version="1.0" encoding="utf-8"?>
 <xbrli:xbrl xmlns:xbrli="http://www.xbrl.org/2003/instance"
@@ -45,16 +42,12 @@ def test_parse_reads_class_counts_in_the_dataset_spelling():
     }
 
 
-def _retain(cache, accession=Q3["accn"]):
-    document = "x-20260930_htm.xml"
-    raw = filing_shares.instance_path(cache, CIK, accession, document)
-    raw.parent.mkdir(parents=True)
-    raw.write_bytes(INSTANCE)
-    record = {"accession": accession, "form": "10-Q", "filed": "2026-10-22",
-              "document": document, "sha256": hashlib.sha256(INSTANCE).hexdigest(),
-              "entries": filing_shares.parse_instance(INSTANCE, accession=accession,
-                                                      form="10-Q", filed="2026-10-22")}
-    filing_shares.retained_path(cache, CIK).write_text(json.dumps({"filings": [record]}))
+def _retain(accession=Q3["accn"], payload=INSTANCE):
+    files = source_files()
+    store_filing_shares_instance(files, CIK, {"accession": accession, "form": "10-Q",
+                                              "filed": "2026-10-22"},
+                                 "x-20260930_htm.xml", payload)
+    return files
 
 
 def _companyfacts():
@@ -67,10 +60,11 @@ def _companyfacts():
 
 
 def test_derive_reads_retained_class_counts_offline(tmp_path):
-    (tmp_path / f"companyfacts_{CIK}.json").write_text(json.dumps(_companyfacts()))
+    from helpers import store_company_facts
+    store_company_facts(source_files(), CIK, _companyfacts())
     _, (status, row) = sync._derive_cached_worker((CIK, "NEW", None, str(tmp_path)))
     assert row["shares"] == 120e6                      # weighted proxy, nothing retained
-    _retain(tmp_path)
+    _retain()
     _, (status, row) = sync._derive_cached_worker((CIK, "NEW", None, str(tmp_path)))
     assert row["shares"] == 135.8e6
     parts = row["sources"]["shares"]["components"]
@@ -80,15 +74,19 @@ def test_derive_reads_retained_class_counts_offline(tmp_path):
 
 
 def test_dataset_wins_for_a_filing_it_covers(tmp_path):
-    _retain(tmp_path)
+    files = _retain()
     dataset = {"facts": {"us-gaap": {"CommonStockSharesOutstanding": tagdata("shares", [
         {**inst("2026-09-30", 80e6, **Q3), "segments": "StatementClassOfStock=CommonClassA;"}])}}}
-    merged = filing_shares.with_filing_shares(dataset, tmp_path, CIK)
+    merged = filing_shares.with_filing_shares(dataset, files, CIK)
     assert merged is dataset
 
 
-def test_retained_bytes_that_no_longer_match_are_ignored(tmp_path):
-    _retain(tmp_path)
-    raw = next((tmp_path / "filing-shares").rglob("*.xml"))
-    raw.write_bytes(INSTANCE.replace(b"53400000", b"53400001"))
-    assert filing_shares.with_filing_shares(None, tmp_path, CIK) is None
+def test_a_replaced_instance_is_read_only_in_its_newest_version():
+    """A filing stored again with changed bytes counts once, from its newest bytes;
+    the earlier version is never mixed in."""
+    _retain()
+    files = _retain(payload=INSTANCE.replace(b"53400000", b"53400001"))
+    merged = filing_shares.with_filing_shares(None, files, CIK)
+    counts = [e["val"] for e in merged["facts"][filing_shares.NAMESPACE]
+              ["CommonStockSharesOutstanding"]["units"]["shares"]]
+    assert sorted(counts) == [53400001.0, 82400000.0]

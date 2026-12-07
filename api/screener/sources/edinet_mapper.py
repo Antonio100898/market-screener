@@ -5,9 +5,10 @@ from collections import defaultdict
 from dataclasses import asdict
 from datetime import date
 import hashlib
+import json
 import re
 from . import parsed_cache as parsed_cache_store
-from .edinet import issuer_class_evidence, reported_period_end, xbrl_facts
+from .edinet import EdinetError, issuer_class_evidence, reported_period_end, xbrl_facts
 
 
 ADAPTER_KIND = "edinet_xbrl"
@@ -641,3 +642,47 @@ def rebuild_companyfacts(cached: dict, load_archive, *, parsed_cache=None) -> di
         rebuilt = merge_companyfacts(rebuilt, mapped)
     rebuilt["_adapter"]["quote_currency"] = quote_currency
     return rebuilt
+
+
+def stored_withdrawn(files) -> set[str]:
+    """Every document a stored EDINET daily list shows as withdrawn."""
+    return {document for listing in files.all("edinet_daily_list")
+            for document in json.loads(listing.metadata or "{}").get("withdrawn", ())}
+
+
+def stored_reports(files, edinet_code: str, withdrawn: set[str]) -> list[tuple[dict, object]]:
+    """(EDINET list record, stored file) of the company's annual reports in filing
+    order, leaving out a withdrawn report and a correction of one."""
+    latest = {}
+    for stored in files.all("edinet_archive", edinet_code):  # newest version first
+        latest.setdefault(stored.accession, stored)
+    reports = []
+    for stored in latest.values():
+        record = json.loads(stored.metadata)
+        if stored.accession not in withdrawn and record.get("parentDocID") not in withdrawn:
+            reports.append((record, stored))
+    return sorted(reports, key=lambda item: (item[0]["submitDateTime"], item[1].accession))
+
+
+def stored_companyfacts(files, edinet_code: str, withdrawn: set[str], *,
+                        parsed_cache=None, skipped: dict | None = None) -> dict | None:
+    """The company's bundle, mapped from its stored annual archives in filing order.
+
+    A withdrawn report, and a correction of one, is left out; the report a withdrawn
+    correction replaced then stands again. A report that cannot be mapped is left
+    out and named in ``skipped`` (document ID -> reason). None when nothing maps.
+    """
+    bundle = None
+    for record, stored in stored_reports(files, edinet_code, withdrawn):
+        ticker = f"{record['secCode'][:-1]}.T"
+        try:
+            archive = files.read(stored)
+            mapped = (build_edinet_companyfacts(record, archive, ticker=ticker)
+                      if parsed_cache is None else parsed_cache_store.load_or_build(
+                          parsed_cache, record, archive, ticker, build_edinet_companyfacts))
+        except (ValueError, EdinetError) as exc:
+            if skipped is not None:
+                skipped[stored.accession] = str(exc)
+            continue
+        bundle = merge_companyfacts(bundle, mapped)
+    return bundle

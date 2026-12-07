@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
-import httpx
+from . import edgar as edgar_errors
 
 DATASET_URL = "https://www.sec.gov/files/dera/data/financial-statement-data-sets/{quarter}.zip"
 # co-registrant rows describe a subsidiary that files alongside the parent, not
@@ -72,24 +72,23 @@ def latest_published(today: date) -> Quarter:
     return Quarter(year, q)
 
 
-def download(quarter: Quarter, cache_dir: Path, user_agent: str) -> Path | None:
-    """The zip for one quarter, cached. Datasets are immutable once published."""
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    path = cache_dir / f"dera_{quarter}.zip"
-    if path.exists() and path.stat().st_size > 0:
-        return path
+KIND = "sec_dera_quarter"
+SIDECAR_KIND = "dera_sidecar"  # built by this module from the quarterly data sets
+
+
+def download(quarter: Quarter, edgar) -> bytes | None:
+    """The zip for one quarter, from storage or SEC. Datasets are immutable once
+    published; None while SEC has not published it."""
+    stored = edgar.files.filing(KIND, str(quarter))
+    if stored is not None:
+        return edgar.files.read(stored)
     url = DATASET_URL.format(quarter=quarter)
-    with httpx.stream("GET", url, headers={"User-Agent": user_agent},
-                      timeout=None, follow_redirects=True) as resp:
-        if resp.status_code == 404:
-            return None  # not published yet
-        resp.raise_for_status()
-        tmp = path.with_suffix(".part")
-        with tmp.open("wb") as fh:
-            for chunk in resp.iter_bytes(1 << 20):
-                fh.write(chunk)
-        tmp.rename(path)
-    return path
+    try:
+        data = edgar.fetch(url).data
+    except edgar_errors.NoXbrlDataError:  # SEC answers 404 until it publishes
+        return None
+    edgar.files.put(data, url=url, kind=KIND, accession=str(quarter))
+    return data
 
 
 def _period(ddate: str, qtrs: str) -> tuple[str | None, str]:
@@ -205,22 +204,23 @@ def _repaired(sidecar: dict) -> dict:
     return sidecar
 
 
-def sidecar_path(cache_dir: Path, cik: str) -> Path:
-    return cache_dir / f"dimensioned_{cik}.json"
+def _sidecar_url(cik: str) -> str:
+    return f"derived:{SIDECAR_KIND}/{cik}"
 
 
-def merge_into_sidecars(harvested: dict[str, dict], cache_dir: Path,
-                        quarter: Quarter) -> set[str]:
-    """Accumulate quarters into one file per company. A filing appears in every
-    quarter that carries it, so entries are deduplicated on what identifies a
-    fact: its accession, period, unit and dimensions."""
+def merge_into_sidecars(harvested: dict[str, dict], files, quarter: Quarter) -> set[str]:
+    """Accumulate quarters into one stored sidecar per company. A filing appears in
+    every quarter that carries it, so entries are deduplicated on what identifies a
+    fact: its accession, period, unit and dimensions. A changed sidecar is stored as
+    a new version."""
     changed: set[str] = set()
     for cik, doc in harvested.items():
-        path = sidecar_path(cache_dir, cik)
+        stored = files.latest(SIDECAR_KIND, cik)
+        before = files.read(stored) if stored is not None else None
         existing = {"facts": {}, "quarters": []}
-        if path.exists():
+        if before is not None:
             try:
-                existing = _repaired(json.loads(path.read_text()))
+                existing = _repaired(json.loads(before))
             except ValueError:
                 pass
         for namespace, tags in doc["facts"].items():
@@ -238,19 +238,19 @@ def merge_into_sidecars(harvested: dict[str, dict], cache_dir: Path,
                             seen.add(key)
         quarters = set(existing.get("quarters") or ()) | {str(quarter)}
         existing["quarters"] = sorted(quarters)
-        encoded = json.dumps(_repaired(existing), separators=(",", ":"))
-        before = path.read_text() if path.exists() else None
+        encoded = json.dumps(_repaired(existing), separators=(",", ":")).encode()
         if encoded != before:
-            path.write_text(encoded)
+            files.put(encoded, url=_sidecar_url(cik), kind=SIDECAR_KIND, company=cik,
+                      metadata={"quarters": existing["quarters"]})
             changed.add(cik)
     return changed
 
 
-def load_sidecar(cache_dir: Path, cik: str) -> dict | None:
-    path = sidecar_path(cache_dir, cik)
-    if not path.exists():
+def load_sidecar(files, cik: str) -> dict | None:
+    stored = files.latest(SIDECAR_KIND, cik)
+    if stored is None:
         return None
     try:
-        return _repaired(json.loads(path.read_text()))
+        return _repaired(json.loads(files.read(stored)))
     except ValueError:
         return None

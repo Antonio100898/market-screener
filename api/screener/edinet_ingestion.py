@@ -17,7 +17,7 @@ from .shared_companies import SharedCompanyRepository, SnapshotArtifact
 from .source_observations import SourceItemIdentity, SourceObservationRepository
 from .sources import edinet
 from .sources.edinet import EdinetClient, EdinetHttpError, EdinetInputCeilingError, validate_xbrl_archive
-from .sources.edinet_mapper import build_edinet_companyfacts, rebuild_companyfacts
+from .sources.edinet_mapper import build_edinet_companyfacts, merge_companyfacts, rebuild_companyfacts
 
 
 _DOCUMENT_ID = re.compile(r"S[0-9A-Z]{7}")
@@ -658,7 +658,7 @@ class EdinetResourceFetchHandler:
     def _merge_current(self, ticker: str, edinet_code: str, mapped: dict, incoming_archive: bytes):
         current = self._companies.current_by_ticker(ticker)
         if current is None:
-            return sync._merge_edinet_facts(None, mapped), ()
+            return merge_companyfacts(None, mapped), ()
         if (
             current.issuer_source != "EDINET"
             or current.issuer_identifier != edinet_code
@@ -689,7 +689,7 @@ class EdinetResourceFetchHandler:
         raw = tuple(
             artifact for artifact in current.artifacts if artifact.role == "raw_filing"
         )
-        merged = sync._merge_edinet_facts(previous, mapped)
+        merged = merge_companyfacts(previous, mapped)
         incoming_document = mapped["_adapter"]["reports"][0]["document"]
         retained_hashes = {artifact.content_sha256 for artifact in raw}
         security_code = merged["_adapter"].get("security_code")

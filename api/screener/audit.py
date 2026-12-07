@@ -40,7 +40,7 @@ from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import balance
+from . import balance, evidence, source_files
 from .normalize import _is_annual_form, _is_financial_form
 from .sources import dera, edinet_mapper, filing_shares, inline_xbrl, statements
 from .sources.edgar import EdgarClient
@@ -77,14 +77,14 @@ TOLERANCE = 0.005          # a rounded display figure, not a different number
 
 
 def _facts(cik: str, cache: Path) -> dict:
-    path = cache / f"companyfacts_{cik}.json"
-    facts = json.loads(path.read_text()) if path.exists() else {"facts": {}}
+    files = source_files.open_local()
+    facts = evidence.stored_facts(files, cik) or {"facts": {}}
     if re.fullmatch(r"E\d{5}", cik):
-        facts["_audit_edinet"] = {"issuer": cik, "cache": cache, "documents": {}, "sources": []}
+        facts["_audit_edinet"] = {"issuer": cik, "files": files, "documents": {}, "sources": []}
     # Company Facts omits dimensioned observations. The independent SEC DERA
     # sidecar retains them, so an exact share-class source can still be checked
     # against accession, period, unit and dimension instead of being waived.
-    dimensioned = filing_shares.with_filing_shares(dera.load_sidecar(cache, cik), cache, cik,
+    dimensioned = filing_shares.with_filing_shares(dera.load_sidecar(files, cik), files, cik,
                                                  namespace=None)
     if dimensioned is None:
         return facts
@@ -160,11 +160,12 @@ def _edinet_source_values(facts: dict, source: dict) -> list[float]:
         else:
             while len(state["documents"]) >= _EDINET_AUDIT_DOCUMENTS:
                 state["documents"].pop(next(iter(state["documents"])))
-            archive_path = state["cache"] / "edinet" / (document + ".zip")
-            with archive_path.open("rb") as stream:
-                archive = stream.read(_EDINET_AUDIT_INPUT_LIMIT + 1)
-            if len(archive) > _EDINET_AUDIT_INPUT_LIMIT:
+            stored = state["files"].filing("edinet_archive", document)
+            if stored is None:
+                raise ValueError(f"EDINET archive {document} is not stored")
+            if stored.size > _EDINET_AUDIT_INPUT_LIMIT:
                 raise ValueError("EDINET compressed input exceeds 16 MiB audit ceiling")
+            archive = state["files"].read(stored)
             members = []
             with zipfile.ZipFile(io.BytesIO(archive)) as bundle:
                 names = [item.filename for item in bundle.infolist()]
@@ -193,7 +194,7 @@ def _edinet_source_values(facts: dict, source: dict) -> list[float]:
                     if len(identities) != len(set(identities)):
                         raise ValueError("duplicate original XML identity")
                     members.append((name, hashlib.sha256(payload).hexdigest(), root, namespaces))
-            state["documents"][document] = (str(archive_path), hashlib.sha256(archive).hexdigest(), members)
+            state["documents"][document] = (stored.url, stored.sha256, members)
         archive_path, archive_sha, members = state["documents"][document]
         if source.get("source_artifact_sha256") and source["source_artifact_sha256"] != archive_sha:
             raise ValueError("source archive digest differs from retained bytes")

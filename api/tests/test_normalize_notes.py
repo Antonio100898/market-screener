@@ -110,11 +110,14 @@ def test_retained_cover_repair_flows_through_loader_and_foreign_admission(tmp_pa
                 if entry["accn"] == "k25":
                     entry.update(accn=accession, filed=filed)
     facts = facts_doc(gaap)
-    (tmp_path / f"companyfacts_{cik}.json").write_text(json.dumps(facts))
+    files = source_files()
+    store_company_facts(files, cik, facts)
     conn = store.connect(tmp_path / "store.db")
     store.set_cover(conn, cik, [{"symbol": ticker, "title": title, "ratio": None}], accession)
     class RetainedEdgar:
         cache_dir = tmp_path
+        def __init__(self):
+            self.files = files
         def company_facts(self, _):
             raise AssertionError("parser repair cannot fetch sources")
     bundle = evidence.EvidenceLoader(conn, RetainedEdgar()).load(cik, ticker)

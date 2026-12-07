@@ -16,6 +16,7 @@ from screener.models import (AdmittedPrimaryInput, CapturedSource, Fact, NativeC
                              NativeXmlOrdinalLocation, PrimaryInputMapping, Provenance,
                              UnavailablePrimaryInput)
 from screener.sources.inline_xbrl import read_native_numeric
+from helpers import source_files
 
 CIK = "0001066923"
 ACCESSION = "0001213900-23-022083"
@@ -564,7 +565,7 @@ def test_list_annotations_are_copied_to_immutable_tuples():
 
 def test_loader_absent_default_and_supplied_result_do_not_mutate_facts(tmp_path):
     class Edgar:
-        cache_dir = tmp_path
+        files = source_files()
         def company_facts(self, cik):
             raise AssertionError("source fetch forbidden")
     connection = store.connect(tmp_path / "test.db")

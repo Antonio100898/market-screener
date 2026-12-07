@@ -83,20 +83,22 @@ def test_assumed_view_ships_the_engine_201_fields(monkeypatch):
 def test_unchanged_company_reuses_its_derivation_until_its_evidence_changes(tmp_path, monkeypatch):
     from types import SimpleNamespace
     calls = []
-    loader = SimpleNamespace(load=lambda cik, ticker: None, identity=lambda cik, ticker: (ticker, None))
+    from helpers import source_files, store_company_facts
+    files = source_files()
+    client = SimpleNamespace(cache_dir=tmp_path, files=files)
+    loader = SimpleNamespace(load=lambda cik, ticker: None, identity=lambda cik, ticker: (ticker, None),
+                             edgar=client)
     monkeypatch.setattr(assumed_view.evidence, "EvidenceLoader", lambda conn, client: loader)
     monkeypatch.setattr(assumed_view.sync, "_derive_evidence",
                         lambda bundle, assume_absent_zero: calls.append(1) or ("ok", {"debt": len(calls)}))
-    facts = tmp_path / "companyfacts_0000001800.json"
-    facts.write_text("{}")
-    client = SimpleNamespace(cache_dir=tmp_path)
+    store_company_facts(files, "0000001800", b"{}")
     derive = lambda sha="a" * 64, base=BASE: assumed_view._derive_assumed(None, base, client, sha)
 
     assert derive() == ("ok", {"debt": 1})
     assert derive("a" * 64, {**BASE, "price": 11}) == ("ok", {"debt": 1})  # a new price
     assert len(calls) == 1
     assert derive("b" * 64) == ("ok", {"debt": 2})          # another strict snapshot
-    facts.write_text('{"facts": "amended"}')
+    store_company_facts(files, "0000001800", b'{"facts": "amended"}')
     assert derive("b" * 64) == ("ok", {"debt": 3})          # a changed retained file
     monkeypatch.setattr(assumed_view.store, "ENGINE_VERSION", assumed_view.store.ENGINE_VERSION + 1)
     assert derive("b" * 64) == ("ok", {"debt": 4})          # another engine

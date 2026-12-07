@@ -30,9 +30,56 @@ the moment it is taken, as a dated line. Product requirements (P-xx) stay in
   stores and reads source files compressed (gzip per file, read in memory), as the
   local alternative to PostgreSQL and S3. Data stays only on each machine, in
   `local/data/` (git-ignored). Old run folders moved to `local/data/old-runs/`.
+- 2026-12-05: The engine reads filings from storage, not from a cache folder
+  (approach 2). It asks storage for a company's file; on this Mac storage is
+  `local/` with its index, in the cloud S3 with PostgreSQL. One copy of each
+  filing, every read checked by checksum. Proof: `regress --all` shows no change
+  in computed figures. The kinds of files the engine reads but the download does
+  not keep yet are added to the download.
+- 2026-12-05: Agent tables are Parquet files queried with DuckDB (as in
+  `docs/agent-data-tools.md`). Owner asked why; answered: column reads, no server,
+  same file later in S3.
 
 ## Current work
 
+- Engine reads from storage (decision 2026-12-05). Plan with 7 steps:
+  `docs/source-storage-plan.md`. 2026-12-05 owner: storage code (object store and
+  file index) moves into `api/screener`; `local/` keeps the download command and
+  `local/data/`.
+  2026-12-05 progress: step 1 done (`local/baseline.py`, saved in
+  `local/data/baseline-2026-12-05.json`: 178 quick-check companies; 17 more are no
+  longer on SEC's ticker list). Step 2 done (`api/screener/source_files.py`,
+  `LocalObjectStore` in `object_store.py`). Step 3 mostly done: Company Facts,
+  ticker list, filing lists, main documents, EDINET lists and archives are read
+  and written through storage; EDINET company facts are built from stored
+  archives (no `companyfacts_E*.json`); `local/download.py` uses the engine's
+  clients. Same results on all 178 (later 177: E00327 since got 11 older reports
+  from the history download, so its inputs changed). Tests moved to storage
+  fixtures; tests use their own empty storage (`api/conftest.py`). Full suite:
+  3,989 passed, 1 failed (the old Mac `workers.py:36` failure).
+  Behaviour changes to note: a withdrawn EDINET correction now restores the
+  report it replaced at once (before: only after `edinet-rebuild`); a new
+  EDINET report whose derive is not "ok" stays stored and enters the facts at
+  the next rebuild (before: never merged).
+  Step 4 done in code: DERA quarters and per-company sidecars, filing-share
+  instances, Inline-XBRL files and manifests, insider data sets all in storage;
+  `refresh.py` and `assumed_view.py` compare stored checksums, not file times.
+  Engine-built files (sidecar, manifest) are stored as kinds `dera_sidecar` and
+  `inline_manifest` with `derived:` URLs. Storing the same bytes again makes
+  them the newest version (fixes A->B->A and a refetch loop after 24 h).
+  Step 5: `local/download.py --only datasets` downloads the quarterly data
+  sets (2009 on) and insider data sets (2016 on). Filing-share instances and
+  Inline-XBRL packages come from the engine's own steps (they need the
+  company database), so they arrive when the engine runs.
+  Cloud import (`company_import.py`, `retained_release.py`) reads storage too.
+  Full suite: 3,992 passed, 1 failed (old Mac failure). Quick-check: 177 of
+  178 same (E00327 explained). Next: step 6, a full engine run on this Mac
+  from storage, compared with today's engine on the same stored files.
+  Open items: integration tests `test_company_import_storage.py` and
+  `test_refresh_storage.py` (skipped without Postgres/S3) still use the old
+  cache paths; a corrupted stored file raises `ObjectVerificationError`
+  (RuntimeError), which Inline-XBRL reuse checks do not catch (they stop
+  loudly instead of refetching); `audit()` keeps an unused `cache` argument.
 - Agent data tools, step 1: per-release read-only tables (`companies`, `annual`,
   `sources`, `raw_facts`) plus the `describe` and `query` tools, 50 rows and about
   4,000 tokens per result. Design: `docs/agent-data-tools.md`. State: proposed,
@@ -54,7 +101,11 @@ the moment it is taken, as a dated line. Product requirements (P-xx) stay in
 - Local storage (decision 2026-12-04). `local/object_store.py` (owner approved):
   the local stand-in for S3, compressed. `local/download.py`: downloads SEC and
   EDINET source files into it, with an index in `local/data/index.db`. Trial: 3 SEC
-  and 2 EDINET companies. State: download script waiting for owner review.
+  and 2 EDINET companies. Owner approved; committed ed930a1.
+  2026-12-05: latest-report download done: 7,956 SEC companies, 6,356 main
+  documents, 6,965 Company Facts; 3,659 EDINET archives. 36.7 GB downloaded,
+  5.3 GB stored. 9 files failed (6 SEC server errors, 2 SEC files from 2000-2001
+  not found, 1 EDINET timeout); a rerun retries them.
 
 ## Deferred
 

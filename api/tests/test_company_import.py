@@ -4,7 +4,6 @@ import sqlite3
 import zipfile
 from dataclasses import replace
 from datetime import datetime, timezone
-from pathlib import Path
 
 import pytest
 
@@ -20,8 +19,10 @@ from screener.company_import import (
 )
 from screener.object_store import VerifiedObject, content_address
 from screener.shared_companies import StoredCompany
-from screener.sources import cover, inline_xbrl
-from tests.helpers import ixbrl_cover
+from screener.sources import inline_xbrl
+from tests.helpers import (ixbrl_cover, source_files, store_company_facts, store_dera_sidecar,
+                           store_edinet_archive, store_inline_file, store_main_document,
+                           store_ticker_list)
 
 
 class MemoryObjectStore:
@@ -129,7 +130,7 @@ def retained(tmp_path):
         );
         """
     )
-    yield connection, tmp_path
+    yield connection, source_files()
     connection.close()
 
 
@@ -142,6 +143,7 @@ def _sec(
     title=None,
     ratio=None,
     with_cover=True,
+    with_facts=True,
 ):
     title = title or "Common Shares, Without Par Value"
     connection.execute(
@@ -154,36 +156,29 @@ def _sec(
                VALUES (?, ?, ?, ?, ?)""",
             (cik, ticker, f"{ticker}-accession", title, ratio),
         )
-    (cache / f"companyfacts_{cik}.json").write_text(
-        json.dumps({"cik": int(cik), "entityName": f"{ticker} issuer", "facts": {}})
-    )
+    if with_facts:
+        store_company_facts(cache, cik, {"cik": int(cik), "entityName": f"{ticker} issuer", "facts": {}})
 
 
 def _ticker_map(cache, *pairs):
-    (cache / "company_tickers.json").write_text(
-        json.dumps(
-            {
-                str(index): {"cik_str": int(cik), "ticker": ticker, "title": ticker}
-                for index, (cik, ticker) in enumerate(pairs)
-            }
-        )
-    )
+    store_ticker_list(cache, {
+        str(index): {"cik_str": int(cik), "ticker": ticker, "title": ticker}
+        for index, (cik, ticker) in enumerate(pairs)
+    })
 
 
-def _raw_cover(cache, accession, title, symbol, text="", document="issuer-20251231.htm"):
+def _raw_cover(cache, accession, title, symbol, text="", document="issuer-20251231.htm",
+               cik="0000001800"):
     """The retained main filing document: tagged cover plus optional body text."""
     raw = ixbrl_cover((None, title, symbol)).replace(
         b"</body>", f"<p>{text}</p></body>".encode())
-    path = cover.primary_document_cache_path(cache, accession, document)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(raw)
+    store_main_document(cache, cik, accession, document, raw)
     return raw
 
 
 def _inline_manifest(cache, cik, *, same_schema_and_presentation=False):
     accession = f"{cik}-26-000001"
-    facts_path = cache / f"companyfacts_{cik}.json"
-    facts = json.loads(facts_path.read_bytes())
+    facts = json.loads(cache.read(cache.latest("sec_company_facts", cik)))
     facts["facts"] = {"dei": {"EntityPublicFloat": {"units": {"USD": [{
         "val": 1,
         "end": "2025-12-31",
@@ -191,10 +186,8 @@ def _inline_manifest(cache, cik, *, same_schema_and_presentation=False):
         "form": "20-F",
         "filed": "2026-03-01",
     }]}}}}
-    facts_path.write_text(json.dumps(facts))
+    store_company_facts(cache, cik, facts)
 
-    directory = inline_xbrl.accession_directory(cache, accession)
-    directory.mkdir(parents=True)
     documents = {
         "index": "index.json",
         "instance": "annual_htm.xml",
@@ -207,15 +200,11 @@ def _inline_manifest(cache, cik, *, same_schema_and_presentation=False):
     for role, document in documents.items():
         raw = (b"schema-or-presentation" if same_schema_and_presentation
                and role in {"schema", "presentation"} else role.encode())
-        path = directory / document
-        path.write_bytes(raw)
+        url = store_inline_file(cache, cik, accession, document, raw)
         digest = content_address(raw)[0]
         records[role] = {
             "document": document,
-            "url": (
-                "https://www.sec.gov/Archives/edgar/data/"
-                f"{int(cik)}/{accession.replace('-', '')}/{document}"
-            ),
+            "url": url,
             "sha256": digest,
             "size": len(raw),
         }
@@ -240,9 +229,7 @@ def _inline_manifest(cache, cik, *, same_schema_and_presentation=False):
         },
         "files": records,
     }
-    path = inline_xbrl.current_manifest_path(cache, cik)
-    path.parent.mkdir(parents=True)
-    path.write_bytes(inline_xbrl.manifest_bytes(manifest))
+    inline_xbrl.store_current_manifest(cache, cik, manifest)
     return manifest
 
 
@@ -251,33 +238,12 @@ def _edinet(connection, cache, documents=("S100OLD", "S100NEW")):
         "INSERT INTO company (cik, ticker, name, exchange) VALUES (?, ?, ?, ?)",
         ("E01772", "6752.T", "Panasonic Holdings Corporation", "TSE"),
     )
-    reports = [
-        {"document": document, "published": f"202{index + 5}-06-19",
-         "period_start": f"202{index + 4}-04-01", "period_end": f"202{index + 5}-03-31",
-         "mapping_record": {"docID": document, "edinetCode": "E01772", "secCode": "67520",
-                            "docTypeCode": "120", "xbrlFlag": "1",
-                            "submitDateTime": f"202{index + 5}-06-19",
-                            "periodStart": f"202{index + 4}-04-01", "periodEnd": f"202{index + 5}-03-31"}}
-        for index, document in enumerate(documents)
-    ]
-    facts = {
-        "cik": "E01772",
-        "entityName": "Panasonic Holdings Corporation",
-        "facts": {"canonical": {}},
-        "_adapter": {
-            "kind": "edinet_xbrl",
-            "statement_basis": "canonical",
-            "reporting_currency": "JPY",
-            "quote_currency": "JPY",
-            "ticker": "6752.T",
-            "security_code": "67520",
-            "security_basis": "PRIMARY_ORDINARY_SHARE",
-            "reports": reports,
-        },
-    }
-    (cache / "companyfacts_E01772.json").write_text(json.dumps(facts))
-    (cache / "edinet").mkdir()
     for index, document in enumerate(documents):
+        record = {"docID": document, "edinetCode": "E01772", "secCode": "67520",
+                  "docTypeCode": "120", "xbrlFlag": "1",
+                  "submitDateTime": f"202{index + 5}-06-19",
+                  "periodStart": f"202{index + 4}-04-01", "periodEnd": f"202{index + 5}-03-31",
+                  "filerName": "Panasonic Holdings Corporation"}
         output = io.BytesIO()
         with zipfile.ZipFile(output, "w") as archive:
             archive.writestr("XBRL/PublicDoc/report.xbrl", f'''<xbrli:xbrl
@@ -288,7 +254,7 @@ def _edinet(connection, cache, documents=("S100OLD", "S100NEW")):
               <xbrli:unit id="JPY"><xbrli:measure>JPY</xbrli:measure></xbrli:unit>
               <jppfs_cor:Assets contextRef="balance" unitRef="JPY">{(index + 1) * 100}</jppfs_cor:Assets>
             </xbrli:xbrl>''')
-        (cache / "edinet" / f"{document}.zip").write_bytes(output.getvalue())
+        store_edinet_archive(cache, record, output.getvalue())
 
 
 def _importer(retained, derive, companies=None):
@@ -307,9 +273,7 @@ def _importer(retained, derive, companies=None):
 def test_sec_import_uses_verified_facts_dimensioned_facts_and_cover(retained):
     connection, cache = retained
     _sec(connection, cache)
-    (cache / "dimensioned_0000001800.json").write_text(
-        json.dumps({"facts": {"us-gaap": {}}})
-    )
+    store_dera_sidecar(cache, "0000001800", {"facts": {"us-gaap": {}}})
 
     def derive(bundle):
         assert bundle.ticker == "ABT"
@@ -352,7 +316,7 @@ def test_sec_import_retains_and_applies_current_inline_manifest(
         }]}}}},
         "_inline_xbrl": {"source_accession": manifest["annual"]["accession"]},
     }
-    monkeypatch.setattr(inline_xbrl, "parse_inline_xbrl", lambda *_args: supplement)
+    monkeypatch.setattr(inline_xbrl, "parse_inline_xbrl_bytes", lambda *_args: supplement)
 
     def derive(bundle):
         assert bundle.supplement_state == "applied"
@@ -401,7 +365,7 @@ def test_sec_security_failure_happens_after_inline_bytes_are_retained(
     _inline_manifest(cache, "0000001800")
     monkeypatch.setattr(
         inline_xbrl,
-        "parse_inline_xbrl",
+        "parse_inline_xbrl_bytes",
         lambda *_args: {
             "cik": "0000001800",
             "facts": {},
@@ -723,8 +687,7 @@ def test_edinet_import_verifies_canonical_facts_and_every_manifest_zip(retained)
 
 def test_missing_retained_input_is_visible_and_does_not_derive(retained):
     connection, cache = retained
-    _sec(connection, cache)
-    (cache / "companyfacts_0000001800.json").unlink()
+    _sec(connection, cache, with_facts=False)
     called = False
 
     def derive(_bundle):
@@ -890,7 +853,7 @@ def test_sec_import_reads_the_dimensioned_sidecar_through_derives_repair(retaine
     from screener.sources import dera
     connection, cache = retained
     _sec(connection, cache)
-    (cache / "dimensioned_0000001800.json").write_text(json.dumps({"facts": {"raw": True}}))
+    store_dera_sidecar(cache, "0000001800", {"facts": {"raw": True}})
     monkeypatch.setattr(dera, "_repaired", lambda value: {**value, "repaired": True})
     seen = []
 

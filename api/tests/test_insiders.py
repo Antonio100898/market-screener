@@ -126,27 +126,37 @@ def test_insiders_command_uses_the_correction_of_the_latest_report(tmp_path, mon
     import json
     from screener import sync
 
+    from helpers import source_files, store_edinet_archive
+
     cache = tmp_path / "cache"
-    (cache / "edinet").mkdir(parents=True)
+    cache.mkdir()
     member = ('<jpcrp_cor:NameInformationAboutDirectorsAndCorporateAuditors contextRef="F_AMember">'
               'A</jpcrp_cor:NameInformationAboutDirectorsAndCorporateAuditors>'
               '<jpcrp_cor:NumberOfSharesHeldOrdinarySharesInformationAboutDirectorsAndCorporateAuditors'
               ' contextRef="F_AMember" unitRef="shares">{n}</jpcrp_cor:'
               'NumberOfSharesHeldOrdinarySharesInformationAboutDirectorsAndCorporateAuditors>')
-    for doc, n in (("S100OLD1", 1), ("S100CORR", 300)):
-        (cache / "edinet" / f"{doc}.zip").write_bytes(_archive(member.format(n=n)))
-    # the import keeps the latest version of each report; S100OLD1 is the prior year
-    (cache / "companyfacts_E00001.json").write_text(json.dumps({"_adapter": {"reports": [
-        {"period_end": "2025-03-31", "published": "2025-06-30", "document": "S100OLD1",
-         "corrects": None},
-        {"period_end": "2026-03-31", "published": "2026-08-01", "document": "S100CORR",
-         "corrects": "S100ORIG"}]}}))
+    # a correction's list row has no period end; its archive declares it
+    period = ('<jpdei_cor:CurrentPeriodEndDateDEI xmlns:jpdei_cor='
+              '"http://disclosure.edinet-fsa.go.jp/taxonomy/jpdei/2013-08-31/jpdei_cor"'
+              ' contextRef="FilingDateInstant">2026-03-31</jpdei_cor:CurrentPeriodEndDateDEI>')
+    files = source_files()
+    # S100OLD1 is the prior year; S100CORR corrects the latest report
+    store_edinet_archive(files, {
+        "docID": "S100OLD1", "edinetCode": "E00001", "secCode": "11110",
+        "docTypeCode": "120", "parentDocID": None, "periodEnd": "2025-03-31",
+        "submitDateTime": "2025-06-30 09:00"}, _archive(member.format(n=1)))
+    store_edinet_archive(files, {
+        "docID": "S100CORR", "edinetCode": "E00001", "secCode": "11110",
+        "docTypeCode": "130", "parentDocID": "S100ORIG", "periodEnd": None,
+        "submitDateTime": "2026-08-01 09:00"}, _archive(member.format(n=300) + period))
     conn = store.connect(tmp_path / "db.sqlite")
     store.upsert_company(conn, "E00001", "1111.T", "Test KK")
     store.put_snapshot(conn, "E00001", "ok", {"cik": "E00001", "shares": 3000})
 
     class Edgar:
         user_agent, cache_dir = "test", cache
+        def __init__(self):
+            self.files = files
     monkeypatch.setattr(sync, "EdgarClient", Edgar)
     monkeypatch.setattr(sync.insider_data, "quarter_urls", lambda _: {})
     sync.insiders(conn, progress=lambda *a: None)
