@@ -201,8 +201,8 @@ CREATE TABLE IF NOT EXISTS security_cover_observation (
     PRIMARY KEY (cik, accn, symbol, title)
 );
 
--- One rate series is shared by every filer reporting in the same currency.
--- `base=USD, counter=JPY` means JPY per USD; fixing that direction in storage
+-- The provider's current rate, shared by every filer reporting in the same
+-- currency. `base=USD, counter=JPY` means JPY per USD; fixing that direction in storage
 -- prevents an accidental inversion from changing every valuation in a country.
 CREATE TABLE IF NOT EXISTS fx_history (
     base        TEXT NOT NULL,
@@ -211,7 +211,6 @@ CREATE TABLE IF NOT EXISTS fx_history (
     rate_asof   TEXT NOT NULL,
     rate        TEXT NOT NULL,
     source      TEXT NOT NULL,
-    series      TEXT NOT NULL,
     PRIMARY KEY (base, counter)
 );
 
@@ -273,11 +272,20 @@ def connect(path: str | Path = DEFAULT_DB) -> sqlite3.Connection:
 _LATER_COLUMNS = (("insider_holding", "mixed_classes", "INTEGER"),)
 
 
+# Columns no longer written; an older database drops them once, so inserts that omit
+# them do not fail on their NOT NULL.
+_RETIRED_COLUMNS = (("fx_history", "series"),)
+
+
 def _add_missing_columns(conn) -> None:
     for table, column, kind in _LATER_COLUMNS:
         have = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
         if column not in have:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
+            conn.commit()
+    for table, column in _RETIRED_COLUMNS:
+        if column in {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}:
+            conn.execute(f"ALTER TABLE {table} DROP COLUMN {column}")
             conn.commit()
 
 
@@ -1058,28 +1066,24 @@ def price_history_record(conn, cik: str) -> tuple[datetime | None, list[tuple[da
     return fetched, [(date.fromisoformat(d), c) for d, c in json.loads(row["series"])]
 
 
-def set_fx_history(conn, base: str, counter: str, history) -> None:
-    """Persist one provider rate and its weekly history in a fixed direction."""
+def set_fx_rate(conn, base: str, counter: str, quote) -> None:
+    """Persist the provider's current rate in a fixed direction. Past rates come
+    from ``sources.fx_rates``."""
     conn.execute(
-        """INSERT INTO fx_history
-               (base, counter, fetched_at, rate_asof, rate, source, series)
-           VALUES (?, ?, ?, ?, ?, ?, ?)
+        """INSERT INTO fx_history (base, counter, fetched_at, rate_asof, rate, source)
+           VALUES (?, ?, ?, ?, ?, ?)
            ON CONFLICT(base, counter) DO UPDATE SET
              fetched_at = excluded.fetched_at,
              rate_asof = excluded.rate_asof,
              rate = excluded.rate,
-             source = excluded.source,
-             series = excluded.series""",
-        (base.upper(), counter.upper(), _now(), history.quote.asof.isoformat(),
-         str(history.quote.price), history.quote.source,
-         json.dumps([[day.isoformat(), float(value)]
-                     for day, value in history.closes])),
+             source = excluded.source""",
+        (base.upper(), counter.upper(), _now(), quote.asof.isoformat(), str(quote.price), quote.source),
     )
 
 
-def fx_history(conn, base: str, counter: str) -> dict | None:
+def fx_rate(conn, base: str, counter: str) -> dict | None:
     row = conn.execute(
-        """SELECT base, counter, fetched_at, rate_asof, rate, source, series
+        """SELECT base, counter, fetched_at, rate_asof, rate, source
            FROM fx_history WHERE base = ? AND counter = ?""",
         (base.upper(), counter.upper()),
     ).fetchone()
@@ -1092,9 +1096,17 @@ def fx_history(conn, base: str, counter: str) -> dict | None:
         "asof": row["rate_asof"],
         "rate": float(row["rate"]),
         "source": row["source"],
-        "closes": [(date.fromisoformat(day), value)
-                   for day, value in json.loads(row["series"])],
     }
+
+
+def market_currencies(conn) -> set[str]:
+    """Every quote and reporting currency of the stored snapshots."""
+    found = set()
+    for (row,) in conn.execute("SELECT DISTINCT json_array(json_extract(data, '$.reporting_currency'), "
+                               "json_extract(data, '$.currency'), json_extract(data, '$.quote_currency')) "
+                               "FROM snapshot WHERE data IS NOT NULL"):
+        found |= {value.upper() for value in json.loads(row) if isinstance(value, str)}
+    return found
 
 
 def stats(conn) -> dict:

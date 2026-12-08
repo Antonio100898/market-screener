@@ -1,0 +1,395 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Screener data layout</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: a technical reference for the product owner, plain words, real rows
+   IDEA a control-room wiring board: each store is a panel, data flows along one route
+   PICTURE the route from stored filings to Postgres (UI) and Parquet (agent), with row counts on each station
+   COLOUR steel panels, black ink, white ground, alarm red marks the agent path
+   TYPE Inter Tight titles, Inter text, JetBrains Mono for rows and SQL
+   LAYOUT title + route full width on top; then one section per store, example rows in scroll boxes; phone stacks the route vertically */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#16191c);--ink:light-dark(#0d0f11,#e9ecef);--panel:light-dark(#d5dbe0,#23282d);--soft:light-dark(#eef1f3,#1d2125);--line:light-dark(#b9c1c8,#3a4148);--mute:light-dark(#4b545c,#a7b0b8);--red:#e8251a;--redsoft:light-dark(#fde4e2,#3a1614)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:64px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"Inter Tight",Inter,sans-serif;letter-spacing:-.02em;line-height:1.1;margin:0}
+h1{font-size:clamp(32px,4.6vw,50px);text-wrap:balance;max-width:20ch}
+h2{font-size:clamp(26px,3vw,34px);margin-bottom:10px;text-wrap:balance}
+h3{font-size:19px;margin:26px 0 8px}
+p{margin:0 0 12px;max-width:72ch}
+.band{padding:clamp(28px,4vw,56px) max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+.lead{font-size:18px;color:var(--mute);max-width:70ch;margin-top:14px}
+.top{background:var(--panel)}
+nav{position:sticky;top:0;z-index:5;background:var(--ink);color:var(--bg)}
+nav .wrap{display:flex;gap:4px;overflow-x:auto;padding:0 max(5vw,16px)}
+nav a{flex:none;color:inherit;text-decoration:none;padding:12px 12px;font-weight:500;font-size:15px}
+nav a:hover,nav a:focus-visible{background:var(--red);outline:none}
+.route{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;margin-top:28px;align-items:stretch}
+.st{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:12px 14px;position:relative}
+.st b{display:block;font-family:"Inter Tight",sans-serif;font-size:17px}
+.st small{display:block;color:var(--mute);font-size:13.5px;line-height:1.4;margin-top:4px}
+.st .n{font:500 13px "JetBrains Mono",monospace;margin-top:8px;display:block;white-space:nowrap}
+.st.pg{border-left:5px solid var(--ink)}
+.st.pq{border-left:5px solid var(--red)}
+.st.ag{background:var(--red);color:#fff;border-color:var(--red)}
+.st.ag small{color:#ffe3e0}
+.lane{grid-column:1/-1;font-weight:600;font-size:14px;margin:8px 0 -2px}
+.st:not(:last-child)::after{content:"";position:absolute;right:-10px;top:50%;width:10px;height:2px;background:var(--ink)}
+.st.end::after{display:none}
+.keys{display:flex;flex-wrap:wrap;gap:8px 22px;margin-top:20px;font-size:14px}
+.keys span::before{content:"";display:inline-block;width:12px;height:12px;margin-right:6px;vertical-align:-1px;border-radius:2px;background:var(--c)}
+.figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(10em,1fr));gap:10px;margin-top:22px}
+.fg{background:var(--bg);border-radius:6px;padding:10px 14px}
+.fg b{font:700 clamp(24px,3vw,32px)/1.1 "Inter Tight",sans-serif;display:block;white-space:nowrap}
+.fg span{font-size:13.5px;color:var(--mute)}
+.alt{background:var(--soft)}
+.scroll{overflow-x:auto;margin:8px 0 16px;border:1px solid var(--line);border-radius:6px;background:var(--bg)}
+table{border-collapse:collapse;font:13.5px/1.4 "JetBrains Mono",monospace;width:100%}
+th,td{padding:7px 10px;text-align:left;border-bottom:1px solid var(--line);white-space:nowrap;vertical-align:top}
+th{background:var(--panel);font-weight:500}
+td.r,th.r{text-align:right}
+td.null{color:var(--mute);font-style:italic}
+tr:last-child td{border-bottom:0}
+.cap{font-size:14px;color:var(--mute);margin:-6px 0 18px}
+pre{overflow-x:auto;background:var(--ink);color:var(--bg);padding:14px 16px;border-radius:6px;font:13.5px/1.5 "JetBrains Mono",monospace;margin:8px 0 16px}
+pre .c{color:#9aa4ad}
+pre .k{color:#ff8a80}
+code{font:13.5px "JetBrains Mono",monospace;background:var(--panel);padding:1px 5px;border-radius:3px;overflow-wrap:anywhere}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:22px}
+.note{border-left:4px solid var(--red);background:var(--redsoft);padding:10px 14px;border-radius:0 6px 6px 0;margin:10px 0 18px;max-width:80ch}
+.tree{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:14px 16px;font:13.5px/1.7 "JetBrains Mono",monospace;overflow-x:auto;white-space:pre;margin:8px 0 16px}
+.tree i{color:var(--mute);font-style:normal}
+.steps{display:grid;gap:10px;margin:12px 0 18px;counter-reset:s}
+.step{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 18px;align-items:center;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:10px 14px}
+.step p{margin:0}
+.bar{grid-column:1/-1;height:10px;background:var(--panel);border-radius:5px;overflow:hidden}
+.bar i{display:block;height:100%;background:var(--red)}
+.step .v{font:500 14px "JetBrains Mono",monospace;white-space:nowrap}
+.tool{border-top:2px solid var(--ink);padding-top:18px;margin-top:30px}
+.tool h3{margin-top:0}
+.tool h3 code{font-size:17px;background:none;padding:0}
+.lbl{font-weight:600;font-size:14px;margin-top:6px}
+.scale .row{display:grid;grid-template-columns:11em minmax(0,1fr) 9em;gap:12px;align-items:center;padding:6px 0;border-bottom:1px solid var(--line)}
+.scale .row span:last-child{text-align:right;font:500 14px "JetBrains Mono",monospace;white-space:nowrap}
+.scale .tr{height:14px;background:var(--panel);border-radius:3px;overflow:hidden}
+.scale .tr i{display:block;height:100%;background:var(--ink)}
+.scale .tr i.p{background:var(--red)}
+.sample{font-size:13.5px;color:var(--mute);margin-top:18px}
+@media(max-width:860px){.route{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.st::after{display:none}.two{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){.route{grid-template-columns:minmax(0,1fr)}.scale .row{grid-template-columns:minmax(0,1fr) 7em}.scale .tr{grid-column:1/-1;grid-row:2}table{font-size:12.5px}th,td{padding:6px 7px}}
+</style>
+</head>
+<body>
+
+<header class="band top">
+<div class="wrap">
+<h1>One set of filings, two stores: Postgres for the screen, Parquet for the agent</h1>
+<p class="lead">Every number starts in a filing we stored. The engine turns filings into normalized figures and publishes a checked release to Postgres, which the UI reads. Each release is also exported to Parquet files, next to the raw filed numbers, and the agent's SQL runs on those files only.</p>
+
+<div class="route" aria-label="Data route">
+<div class="lane">Screen path</div>
+<div class="st"><b>Stored filings</b><small>SEC and EDINET files, compressed, by checksum</small><span class="n">~124,000 files · 29 GB</span></div>
+<div class="st"><b>Engine</b><small>Reads filings, picks and checks figures, computes ratios</small><span class="n">1 snapshot per company</span></div>
+<div class="st pg"><b>PostgreSQL release</b><small>Frozen once published; one active release</small><span class="n">~10,600 companies</span></div>
+<div class="st pg"><b>API</b><small>List, filter, company page, live prices</small><span class="n">reads Postgres only</span></div>
+<div class="st end"><b>UI</b><small>All companies, filters, company details</small><span class="n">user's browser</span></div>
+<div class="lane">Agent path</div>
+<div class="st"><b>Stored filings</b><small>Same files, read a second way: every number as filed</small><span class="n">~270 M raw numbers</span></div>
+<div class="st pq"><b>Parquet export</b><small>Normalized tables from the release, raw table from filings</small><span class="n">~3–5 GB on disk</span></div>
+<div class="st pq"><b>DuckDB</b><small>SQL engine that reads Parquet files directly, no server</small><span class="n">reads only what it needs</span></div>
+<div class="st ag"><b>Agent tools</b><small>query, company, source, files, python</small><span class="n">≤ 50 rows per answer</span></div>
+<div class="st ag end"><b>AI agent</b><small>Works in the user's workspace</small><span class="n">gets small results</span></div>
+</div>
+<div class="keys"><span style="--c:var(--ink)">PostgreSQL, serves the API</span><span style="--c:var(--red)">Parquet and agent path</span><span style="--c:var(--line)">Shared source: stored filings</span></div>
+<div class="figs">
+<div class="fg"><b>~10,600</b><span>companies per release (≈6,970 SEC, ≈3,660 EDINET)</span></div>
+<div class="fg"><b>~6 M</b><span>normalized yearly figures (annual table)</span></div>
+<div class="fg"><b>~270 M</b><span>raw filed numbers (raw_facts, Parquet only)</span></div>
+<div class="fg"><b>50 rows</b><span>most the agent sees per call; the rest goes to a file</span></div>
+</div>
+</div>
+</header>
+
+<nav aria-label="Sections"><div class="wrap">
+<a href="#postgres">1. PostgreSQL</a><a href="#parquet">2. Parquet files</a><a href="#sql">3. How a query runs</a><a href="#tools">4. Agent tools</a><a href="#scale">5. Scale</a>
+</div></nav>
+
+<section class="band" id="postgres"><div class="wrap">
+<h2>1. PostgreSQL: what the screen reads</h2>
+<p>A release is a frozen list of companies, each pointing at one immutable snapshot. The API reads only the active release. Yearly figures sit inside JSON today; the Parquet export flattens them into rows.</p>
+
+<h3>issuer and priced_security: who the company is</h3>
+<div class="scroll"><table>
+<tr><th>issuer_id</th><th>source_system</th><th>source_identifier</th><th></th><th>security_id</th><th>security_identifier</th></tr>
+<tr><td>101</td><td>SEC</td><td>0000320193</td><td></td><td>5001</td><td>sec:0000320193:primary-listed-security</td></tr>
+<tr><td>102</td><td>EDINET</td><td>E02144</td><td></td><td>5002</td><td>edinet:E02144:primary-ordinary</td></tr>
+</table></div>
+
+<h3>data_release and active_data_release: which set is live</h3>
+<div class="scroll"><table>
+<tr><th>release_id</th><th>parent_release_id</th><th>published_at</th><th>projection_revision</th><th>input_bundle_sha256</th></tr>
+<tr><td>412</td><td>411</td><td>2026-12-06 22:10 UTC</td><td class="r">1</td><td>9f3c…a71e</td></tr>
+<tr><td>411</td><td>410</td><td>2026-12-05 22:08 UTC</td><td class="r">1</td><td>40b2…13d9</td></tr>
+</table></div>
+<p class="cap"><code>active_data_release</code> has one row: <code>release_id = 412</code>. Publishing a new release swaps that one value.</p>
+
+<h3>release_company and company_snapshot: who is in the release, and their numbers</h3>
+<div class="scroll"><table>
+<tr><th>release_id</th><th>security_id</th><th>snapshot_id</th><th></th><th>ticker</th><th>exchange</th><th>quote_currency</th><th>source_accession</th><th>engine_revision</th><th>canonical_payload</th></tr>
+<tr><td>412</td><td>5001</td><td>88231</td><td></td><td>AAPL</td><td>Nasdaq</td><td>USD</td><td>0000320193-25-000079</td><td class="r">203</td><td>{…engine row, ~80 KB…}</td></tr>
+<tr><td>412</td><td>5002</td><td>90114</td><td></td><td>7203.T</td><td>TSE</td><td>JPY</td><td>S100W4FU</td><td class="r">203</td><td>{…engine row…}</td></tr>
+</table></div>
+<p class="cap">A company that did not change keeps the same snapshot_id across releases. Only changed companies get a new snapshot.</p>
+
+<h3>release_company_projection: the row the list and filters use</h3>
+<div class="scroll"><table>
+<tr><th>release_id</th><th>security_id</th><th>ticker</th><th>name</th><th>sector</th><th class="r">market_cap</th><th class="r">price</th><th class="r">pe</th><th class="r">dividend_yield</th><th class="r">return_quality</th><th>enriched_payload</th></tr>
+<tr><td>412</td><td>5001</td><td>AAPL</td><td>Apple Inc.</td><td>Technology</td><td class="r">3,412,000,000,000</td><td class="r">228.40</td><td class="r">34.71</td><td class="r">0.45</td><td class="r">71</td><td>{…JSON…}</td></tr>
+<tr><td>412</td><td>5002</td><td>7203.T</td><td>Toyota Motor</td><td>Transportation Equipment</td><td class="r">231,500,000,000</td><td class="r">17.65</td><td class="r">8.92</td><td class="r">3.10</td><td class="r">58</td><td>{…JSON…}</td></tr>
+</table></div>
+<p class="cap">Prices are not stored here: they come from <code>company_market</code> below.</p>
+<p>Inside <code>enriched_payload</code>, the yearly history is nested JSON:</p>
+<pre>{ "ticker": "AAPL", "reporting_currency": null,
+  "annual_revenue":    { "2023": 383285000000, "2024": 391035000000, "2025": 416161000000 },
+  "annual_eps":        { "2023": 6.13, "2024": 6.08, "2025": 7.46 },
+  "annual_ratios":     { "2025": { "end": "2025-09-27", "return_on_equity": 151.9,
+                                   "net_margin": 26.9, "debt_to_equity": 1.52 } },
+  "sources": { "revenue": { "tag": "RevenueFromContractWithCustomerExcludingAssessedTax",
+               "form": "10-K", "accn": "0000320193-25-000079", "end": "2025-09-27",
+               "filed": "2025-10-31" } } }</pre>
+
+<h3>company_market: the one place prices live</h3>
+<div class="scroll"><table>
+<tr><th>release_id</th><th>security_id</th><th>priced_at</th><th class="r">price</th><th class="r">market_cap</th><th class="r">pe</th></tr>
+<tr><td>412</td><td>5001</td><td>2026-12-07 15:31:04 UTC</td><td class="r">229.12</td><td class="r">3,422,700,000,000</td><td class="r">34.82</td></tr>
+</table></div>
+<p class="cap">One row per company. Release publication writes the first row; the live loop updates it every 60 s while any market is open, including the exchange rate. The release itself holds no price. A rate up to 7 days old is marked cached; older withholds USD values.</p>
+<div class="note">Not in Postgres: the 270 M raw filed numbers. They live only in Parquet (owner decision 2026-12-07).</div>
+</div></section>
+
+<section class="band alt" id="parquet"><div class="wrap">
+<h2>2. Parquet files: what the agent reads</h2>
+<p>Each release gets its own folder of normalized tables, built from the Postgres release. Raw filed numbers are built straight from stored filings and only grow, so they sit in one shared folder split by source and year. Files are compressed (zstd) and sorted so DuckDB can skip what a query does not need.</p>
+<div class="tree">parquet/
+  release=412/                       <i>normalized, frozen, one folder per release</i>
+    companies.parquet                <i>~10,600 rows · ~150 columns · ~8 MB</i>
+    annual.parquet                   <i>~6 M rows · ~120 MB · sorted by figure, company, year</i>
+    figures.parquet                  <i>~150 rows · source of the agent's data guide</i>
+    sources.parquet                  <i>~3 M rows · filing behind each figure · ~60 MB</i>
+    filings.parquet                  <i>~520,000 rows · one per filing</i>
+  raw_facts/                         <i>as filed, not normalized, append-only</i>
+    source=sec_companyfacts/year=2024/part-0.parquet   <i>~7 M rows</i>
+    source=sec_datasets/year=2024/part-0.parquet       <i>~15 M rows</i>
+    source=edinet/year=2024/part-0.parquet             <i>~0.8 M rows</i>
+    …                                <i>~60 folders, 2009–2026 · ~270 M rows · ~3–4 GB</i></div>
+
+<h3>companies: one row per company, current figures, wide</h3>
+<div class="scroll"><table>
+<tr><th>company_id</th><th>ticker</th><th>name</th><th>source</th><th>filer_id</th><th>country</th><th>sector</th><th>currency</th><th class="r">price</th><th class="r">market_cap_usd</th><th class="r">pe</th><th class="r">roe</th><th class="r">debt_to_equity</th><th class="r">return_quality</th><th>latest_fy</th><th>…</th></tr>
+<tr><td>5001</td><td>AAPL</td><td>Apple Inc.</td><td>sec</td><td>0000320193</td><td>US</td><td>Technology</td><td>USD</td><td class="r">228.40</td><td class="r">3.41e12</td><td class="r">34.71</td><td class="r">151.9</td><td class="r">1.52</td><td class="r">71</td><td>2025</td><td>…</td></tr>
+<tr><td>5002</td><td>7203.T</td><td>Toyota Motor</td><td>edinet</td><td>E02144</td><td>JP</td><td>Transportation Equipment</td><td>JPY</td><td class="r">2,650</td><td class="r">2.32e11</td><td class="r">8.92</td><td class="r">13.1</td><td class="r">1.05</td><td class="r">58</td><td>2025</td><td>…</td></tr>
+</table></div>
+<p class="cap"><code>price</code> is in the company's own currency; every <code>_usd</code> column is converted, so the agent can compare countries.</p>
+
+<h3>annual: one row per company, year and figure, long</h3>
+<div class="scroll"><table>
+<tr><th>company_id</th><th>fiscal_year</th><th>period_end</th><th>figure</th><th class="r">value</th><th>unit</th><th class="r">value_usd</th><th>basis</th><th>accession</th><th>filed</th></tr>
+<tr><td>5001</td><td>2025</td><td>2025-09-27</td><td>revenue</td><td class="r">416,161,000,000</td><td>USD</td><td class="r">416,161,000,000</td><td>reported</td><td>0000320193-25-000079</td><td>2025-10-31</td></tr>
+<tr><td>5001</td><td>2025</td><td>2025-09-27</td><td>return_on_equity</td><td class="r">151.9</td><td>%</td><td class="null">null</td><td>derived</td><td>0000320193-25-000079</td><td>2025-10-31</td></tr>
+<tr><td>5002</td><td>2025</td><td>2025-03-31</td><td>revenue</td><td class="r">48,036,704,000,000</td><td>JPY</td><td class="r">320,900,000,000</td><td>reported</td><td>S100W4FU</td><td>2025-06-18</td></tr>
+<tr><td>5002</td><td>2024</td><td>2024-03-31</td><td>net_income</td><td class="r">4,944,933,000,000</td><td>JPY</td><td class="r">32,700,000,000</td><td>reported</td><td>S100W4FU</td><td>2025-06-18</td></tr>
+<tr><td>5002</td><td>2025</td><td>2025-03-31</td><td>nopat_roic</td><td class="r">6.8</td><td>%</td><td class="null">null</td><td>estimated</td><td>S100W4FU</td><td>2025-06-18</td></tr>
+</table></div>
+<p class="cap">A figure with no evidence has no row: missing is never zero. <code>basis</code> says reported, derived or estimated. Every filed version of a number stays in raw_facts; the data guide tells the agent how to find the first-reported one.</p>
+<p>For the agent there is also a wide view, <code>annual_wide</code>: one row per company-year with columns <code>revenue</code>, <code>net_income</code>, <code>eps</code>, <code>return_on_equity</code> and so on. Same data, easier SQL.</p>
+
+<div class="two">
+<div>
+<h3>figures: the dictionary</h3>
+<div class="scroll"><table>
+<tr><th>figure</th><th>unit</th><th>meaning</th><th>may be</th></tr>
+<tr><td>revenue</td><td>currency</td><td>Annual revenue as filed</td><td>missing</td></tr>
+<tr><td>return_on_equity</td><td>%</td><td>Net income / average common equity</td><td>missing</td></tr>
+<tr><td>nopat_roic</td><td>%</td><td>Operating income after tax / invested capital</td><td>estimated, missing</td></tr>
+</table></div>
+</div>
+<div>
+<h3>filings: one row per filing</h3>
+<div class="scroll"><table>
+<tr><th>accession</th><th>company_id</th><th>form</th><th>filed</th><th>period_end</th><th>url</th></tr>
+<tr><td>0000320193-25-000079</td><td>5001</td><td>10-K</td><td>2025-10-31</td><td>2025-09-27</td><td>sec.gov/Archives/…</td></tr>
+<tr><td>S100W4FU</td><td>5002</td><td>120</td><td>2025-06-18</td><td>2025-03-31</td><td>disclosure2.edinet-fsa.go.jp/…</td></tr>
+</table></div>
+</div>
+</div>
+
+<h3>sources: the filing behind each figure</h3>
+<div class="scroll"><table>
+<tr><th>company_id</th><th>fiscal_year</th><th>figure</th><th>tag</th><th>form</th><th>accession</th><th>period_start</th><th>period_end</th><th>filed</th></tr>
+<tr><td>5001</td><td>2025</td><td>revenue</td><td>us-gaap:RevenueFromContractWithCustomerExcludingAssessedTax</td><td>10-K</td><td>0000320193-25-000079</td><td>2024-09-29</td><td>2025-09-27</td><td>2025-10-31</td></tr>
+<tr><td>5002</td><td>2025</td><td>revenue</td><td>jpigp_cor:RevenueIFRS</td><td>120</td><td>S100W4FU</td><td>2024-04-01</td><td>2025-03-31</td><td>2025-06-18</td></tr>
+</table></div>
+
+<h3>raw_facts: every number as the company filed it</h3>
+<div class="scroll"><table>
+<tr><th>source</th><th>filer_id</th><th>accession</th><th>form</th><th>filed</th><th>taxonomy</th><th>concept</th><th>unit</th><th class="r">value</th><th>period_start</th><th>period_end</th><th>dimensions</th></tr>
+<tr><td>sec_companyfacts</td><td>0000320193</td><td>0000320193-19-000119</td><td>10-K</td><td>2019-10-31</td><td>us-gaap</td><td>RevenueFromContractWithCustomerExcludingAssessedTax</td><td>USD</td><td class="r">229,234,000,000</td><td>2016-09-25</td><td>2017-09-30</td><td>[]</td></tr>
+<tr><td>sec_datasets</td><td>0000320193</td><td>0000320193-24-000123</td><td>10-K</td><td>2024-11-01</td><td>us-gaap</td><td>RevenueFromContractWithCustomerExcludingAssessedTax</td><td>USD</td><td class="r">201,183,000,000</td><td>2023-10-01</td><td>2024-09-30</td><td>[ProductOrServiceAxis=IPhoneMember]</td></tr>
+<tr><td>edinet</td><td>E33858</td><td>S100XUPT</td><td>120</td><td>2026-03-27</td><td>jpcrp_cor</td><td>NetSalesSummaryOfBusinessResults</td><td>JPY</td><td class="r">893,603,000</td><td>2021-01-01</td><td>2021-12-31</td><td>[ConsolidatedOrNonConsolidatedAxis=NonConsolidatedMember]</td></tr>
+</table></div>
+<p class="cap">Not normalized: US and Japanese companies use different tags, and units stay as filed. The first and third rows are real stored facts. The second is a sample; SEC's quarterly data sets give dates rounded to month end. Each row also keeps <code>decimals</code>, <code>is_extension</code> and its exact place in the source file.</p>
+</div></section>
+
+<section class="band" id="sql"><div class="wrap">
+<h2>3. How a query runs: DuckDB reads a small slice of the files</h2>
+<p>The agent asks: "US and Japanese companies with return on equity above 15% in every one of the last 10 years, top 20 by market value." It sends this SQL through <code>query</code>:</p>
+<pre><span class="k">WITH</span> steady <span class="k">AS</span> (
+  <span class="k">SELECT</span> company_id <span class="k">FROM</span> annual
+  <span class="k">WHERE</span> figure = 'return_on_equity' <span class="k">AND</span> fiscal_year <span class="k">BETWEEN</span> 2016 <span class="k">AND</span> 2025
+  <span class="k">GROUP BY</span> company_id
+  <span class="k">HAVING</span> count(*) = 10 <span class="k">AND</span> min(value) &gt; 15)
+<span class="k">SELECT</span> c.ticker, c.name, c.country, c.market_cap_usd, c.roe
+<span class="k">FROM</span> companies c <span class="k">JOIN</span> steady <span class="k">USING</span> (company_id)
+<span class="k">ORDER BY</span> c.market_cap_usd <span class="k">DESC LIMIT</span> 20;</pre>
+<p>What DuckDB actually reads:</p>
+<div class="steps">
+<div class="step"><p><b>Columns.</b> annual has 12 columns; the query needs 4 (company_id, figure, fiscal_year, value). The other 8 are never read from disk.</p><span class="v">4 of 12</span><div class="bar"><i style="width:33%"></i></div></div>
+<div class="step"><p><b>Row groups.</b> The file is sorted by figure, and each block of ~500,000 rows stores its min and max figure. Blocks that cannot hold return_on_equity are skipped.</p><span class="v">~1 of 12 blocks</span><div class="bar"><i style="width:8.3%"></i></div></div>
+<div class="step"><p><b>Rows.</b> In that block DuckDB keeps the 10 years and groups by company.</p><span class="v">~95,000 of 6 M</span><div class="bar"><i style="width:1.6%"></i></div></div>
+<div class="step"><p><b>Join.</b> The companies that pass are matched to the 10,600-row companies file, sorted, cut to 20.</p><span class="v">20 rows out</span><div class="bar"><i style="width:.4%"></i></div></div>
+</div>
+<p>Expected time: well under a second on a laptop. This is an estimate from DuckDB's design; we will measure it once the export exists.</p>
+
+<h3>The agent gets back</h3>
+<pre>ticker,name,country,market_cap_usd,roe
+AAPL,Apple Inc.,US,3.41e12,151.9
+MSFT,Microsoft Corp,US,3.29e12,33.3
+V,Visa Inc.,US,6.21e11,51.7
+6861.T,Keyence,JP,1.02e11,15.4
+…
+<span class="c"># 20 rows · 1,240 tokens</span></pre>
+
+<h3>A raw query skips whole folders</h3>
+<pre><span class="k">SELECT</span> filer_id, period_end, value <span class="k">FROM</span> raw_facts
+<span class="k">WHERE</span> source = 'edinet' <span class="k">AND</span> year = 2025 <span class="k">AND</span> concept = 'NetSalesSummaryOfBusinessResults';</pre>
+<p>The folder names hold <code>source</code> and <code>year</code>, so DuckDB opens 1 folder of about 60 and never touches the other 269 M rows. Inside, the file is sorted by concept, so it reads only the blocks that hold that tag.</p>
+</div></section>
+
+<section class="band alt" id="tools"><div class="wrap">
+<h2>4. Agent tools: each call and what comes back</h2>
+<p>The data never enters the agent's context whole. The agent sends a request, the server runs it next to the files, and a capped answer comes back: at most 50 rows, about 4,000 tokens. Shared data is read-only; the agent writes only to the user's workspace. Values below are samples.</p>
+
+<div class="tool"><h3>Data guide — always in the agent's instructions, no tool call</h3>
+<p>Generated from the figures table at each release and placed in the system prompt and in the <code>query</code> tool's description. Every figure has an exact definition, so the agent never guesses.</p>
+<pre>annual — one row per company, fiscal year and figure. Release 412.
+  columns: company_id, fiscal_year, period_end, figure, value, unit,
+  value_usd (money only), basis (reported|derived|estimated), accession,
+  filed. Missing figures have no row (never 0).
+pe — price / trailing-twelve-month diluted EPS. Never forward. Empty when TTM EPS
+  is not positive or figures are over 450 days older than the price.
+return_on_equity — net income to parent / average common equity, %. 12.3 = 12.3%.
+nopat_roic — operating income after normalized tax / average invested capital, %.
+  basis=estimated when an input was assumed.
+… 148 figures</pre></div>
+
+<div class="tool"><h3><code>query</code> — SQL over the tables</h3>
+<div class="lbl">Call</div>
+<pre>query(sql="SELECT country, count(*) n, median(pe) pe FROM companies
+           WHERE pe &gt; 0 GROUP BY country")</pre>
+<div class="lbl">Answer</div>
+<pre>country,n,pe
+US,5112,21.4
+JP,3388,14.2
+<span class="c"># 2 rows</span></pre>
+<div class="lbl">Call with a large result</div>
+<pre>query(sql="SELECT * FROM annual_wide WHERE fiscal_year &gt;= 2016",
+      save_as="history.parquet")</pre>
+<div class="lbl">Answer</div>
+<pre>saved history.parquet: 96,410 rows, 41 columns, 14 MB
+first 5 rows:
+company_id,ticker,fiscal_year,revenue,net_income,eps,return_on_equity,…
+5001,AAPL,2016,215639000000,45687000000,8.31,36.9,…
+…</pre></div>
+
+<div class="tool"><h3><code>company</code> — one company's chosen figures</h3>
+<div class="lbl">Call</div>
+<pre>company(ticker="7203.T", fields=["revenue","net_income","return_on_equity"], years=3)</pre>
+<div class="lbl">Answer</div>
+<pre>Toyota Motor (7203.T, TSE, JPY, fiscal year ends March)
+fiscal_year,revenue,net_income,return_on_equity
+2023,37154298000000,2451318000000,9.0
+2024,45095325000000,4944933000000,15.8
+2025,48036704000000,4765086000000,13.1</pre></div>
+
+<div class="tool"><h3><code>source</code> — where a number came from</h3>
+<div class="lbl">Call</div>
+<pre>source(ticker="AAPL", figure="revenue", year=2025)</pre>
+<div class="lbl">Answer</div>
+<pre>value 416,161,000,000 USD · fiscal year 2024-09-29 to 2025-09-27
+tag us-gaap:RevenueFromContractWithCustomerExcludingAssessedTax
+form 10-K · accession 0000320193-25-000079 · filed 2025-10-31
+link https://www.sec.gov/Archives/edgar/data/320193/000032019325000079/</pre></div>
+
+<div class="tool"><h3><code>list_files</code> and <code>view_file</code> — the user's workspace</h3>
+<div class="lbl">Call</div>
+<pre>list_files()</pre>
+<div class="lbl">Answer</div>
+<pre>history.parquet      14 MB   96,410 rows   saved 2026-12-07 15:40
+steady_roe.csv       2 KB    41 rows       saved 2026-12-07 15:42</pre>
+<div class="lbl">Call</div>
+<pre>view_file(name="steady_roe.csv", rows=3, offset=0)</pre>
+<div class="lbl">Answer</div>
+<pre>ticker,name,country,market_cap_usd,roe
+AAPL,Apple Inc.,US,3.41e12,151.9
+MSFT,Microsoft Corp,US,3.29e12,33.3
+V,Visa Inc.,US,6.21e11,51.7
+<span class="c"># rows 1–3 of 41</span></pre></div>
+
+<div class="tool"><h3><code>run_python</code> — maths SQL can't do well</h3>
+<p>Locked sandbox: no network, time and memory limits. The tables and workspace files are loaded.</p>
+<div class="lbl">Call</div>
+<pre>run_python(code="""
+df = pd.read_parquet('history.parquet')
+g = df.groupby('ticker')['revenue'].apply(lambda s: (s.iloc[-1]/s.iloc[0])**(1/9)-1)
+print(g.sort_values(ascending=False).head(5).round(3).to_csv())
+""")</pre>
+<div class="lbl">Answer</div>
+<pre>ticker,revenue
+NVDA,0.523
+6857.T,0.281
+AVGO,0.247
+8035.T,0.219
+NFLX,0.168</pre></div>
+</div></section>
+
+<section class="band" id="scale"><div class="wrap">
+<h2>5. Scale: raw facts are 45 times the normalized data</h2>
+<p>Bars use a log scale so the small tables stay visible. Row counts for raw facts come from counting the stored files; sizes on disk are estimates until the first export.</p>
+<div class="scale">
+<div class="row"><span>companies</span><div class="tr"><i class="p" style="width:47%"></i></div><span>10,600 · 8 MB</span></div>
+<div class="row"><span>filings</span><div class="tr"><i class="p" style="width:68%"></i></div><span>520 k · 40 MB</span></div>
+<div class="row"><span>sources</span><div class="tr"><i class="p" style="width:77%"></i></div><span>3 M · 60 MB</span></div>
+<div class="row"><span>annual</span><div class="tr"><i class="p" style="width:80%"></i></div><span>6 M · 120 MB</span></div>
+<div class="row"><span>raw_facts</span><div class="tr"><i class="p" style="width:100%"></i></div><span>270 M · 3–4 GB</span></div>
+<div class="row"><span>Postgres release</span><div class="tr"><i style="width:47%"></i></div><span>10,600 · ~1 GB</span></div>
+</div>
+<div class="scroll" style="margin-top:22px"><table>
+<tr><th>raw_facts by source</th><th class="r">rows</th><th>what it adds</th></tr>
+<tr><td>SEC Company Facts</td><td class="r">77 M</td><td>every company's full fact history, no segments</td></tr>
+<tr><td>SEC quarterly data sets</td><td class="r">189 M</td><td>segment breakdowns; all 17,176 SEC filers, since 2009</td></tr>
+<tr><td>EDINET</td><td class="r">8 M</td><td>Japanese annual reports; download still running</td></tr>
+</table></div>
+<h3>Growth</h3>
+<p>Each new filing adds rows; nothing is rewritten. A year of filings adds about 20 M raw facts and 600,000 yearly figures. A new release folder holds its own copy of the normalized tables (~230 MB); old folders can be dropped once no saved work points at them.</p>
+<p class="sample">Company figures shown on this page are samples to show the shape. The Apple FY2017 and EDINET E33858 raw facts are real stored values. Counts come from the stored files on 2026-12-07.</p>
+</div></section>
+
+</body>
+</html>

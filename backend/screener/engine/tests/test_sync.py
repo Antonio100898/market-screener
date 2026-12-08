@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from screener.sources.fx_rates import StoredRates
 from screener.engine import store, sync
 from screener.engine.models import Fact, PriceHistory, Provenance, Quote
 from screener.sources import cover, inline_xbrl
@@ -305,21 +306,34 @@ def test_store_roundtrip_and_staleness(tmp_path):
     assert store.needs_recompute(conn) == ["0000000001"]
 
 
-def test_store_roundtrips_a_directional_fx_history(tmp_path):
+def test_store_roundtrips_a_directional_current_fx_rate(tmp_path):
     conn = store.connect(tmp_path / "t.db")
     stamp = datetime(2026, 9, 1, 12, tzinfo=timezone.utc)
-    history = PriceHistory(
-        quote=Quote(Decimal("150.25"), stamp, "test-fx"),
-        closes=((date(2025, 12, 31), Decimal("149.5")),),
-    )
 
-    store.set_fx_history(conn, "usd", "jpy", history)
-    stored = store.fx_history(conn, "USD", "JPY")
+    store.set_fx_rate(conn, "usd", "jpy", Quote(Decimal("150.25"), stamp, "test-fx"))
+    stored = store.fx_rate(conn, "USD", "JPY")
 
     assert stored["base"] == "USD" and stored["counter"] == "JPY"
     assert stored["rate"] == 150.25
     assert stored["asof"] == stamp.isoformat()
-    assert stored["closes"] == [(date(2025, 12, 31), 149.5)]
+
+
+def test_an_older_database_drops_the_retired_fx_series_column(tmp_path):
+    import sqlite3
+    path = tmp_path / "old.db"
+    store.connect(path).close()
+    old = sqlite3.connect(path)
+    old.execute("DROP TABLE fx_history")
+    old.execute("CREATE TABLE fx_history (base TEXT NOT NULL, counter TEXT NOT NULL, fetched_at TEXT NOT NULL,"
+                " rate_asof TEXT NOT NULL, rate TEXT NOT NULL, source TEXT NOT NULL, series TEXT NOT NULL,"
+                " PRIMARY KEY (base, counter))")
+    old.execute("INSERT INTO fx_history VALUES ('USD', 'CAD', 'x', '2026-09-01', '1.4', 'old', '[]')")
+    old.commit()
+    old.close()
+    conn = store.connect(path)
+    store.set_fx_rate(conn, "USD", "JPY", Quote(Decimal("150"), datetime(2026, 9, 1, tzinfo=timezone.utc), "test-fx"))
+    assert store.fx_rate(conn, "USD", "CAD")["rate"] == 1.4
+    assert store.fx_rate(conn, "USD", "JPY")["rate"] == 150
 
 
 def test_pending_filing_keeps_recomputed_last_complete_snapshot_and_retries(tmp_path):
@@ -489,13 +503,12 @@ def test_provider_reads_usd_to_reporting_currency_in_a_fixed_direction(monkeypat
         }
 
     monkeypatch.setattr(provider, "_chart", fake_chart)
-    history = provider.exchange_rate_history("USD", "JPY")
+    rate = provider.exchange_rate("USD", "JPY")
     provider.close()
 
-    assert calls == [("USDJPY=X", "10y", "1wk", False)]
-    assert history.quote.price == Decimal("150")
-    assert history.quote.source == "yahoo-fx:USDJPY=X"
-    assert history.closes == ((date(2026, 9, 1), Decimal("149.5")),)
+    assert calls == [("USDJPY=X", "1d", "5m", True)]           # the current rate only, no history
+    assert rate.price == Decimal("150")
+    assert rate.source == "yahoo-fx:USDJPY=X"
 
 
 def test_historical_multiples_use_the_exchange_rate_at_each_fiscal_end():
@@ -508,16 +521,13 @@ def test_historical_multiples_use_the_exchange_rate_at_each_fiscal_end():
         }},
     }
 
-    sync._price_the_ratio_history(
-        priced,
-        [(date(2025, 12, 20), 20.0)],
-        {"base": "USD", "counter": "JPY",
-         "closes": [(date(2025, 12, 19), 150.0)]},
-    )
+    h10 = StoredRates({"JPY": ("frb-h10:RXI_N.B.JA", {date(2025, 12, 26): Decimal(150)})})
+    sync._price_the_ratio_history(priced, [(date(2025, 12, 20), 20.0)], rates=h10)
 
     cell = priced["annual_ratios"][2025]
     assert cell["quote_price"] == 20.0
     assert cell["fx_rate"] == 150.0
+    assert (cell["fx_asof"], cell["fx_source"]) == ("2025-12-26", "frb-h10:RXI_N.B.JA")
     assert cell["price"] == 3000.0
     assert cell["pe"] == 10.0
     assert cell["pb"] == 1.5
@@ -2164,10 +2174,11 @@ def test_cached_fx_is_used_only_while_current_and_is_disclosed():
     sync._set_fx_records(priced, {pair: usable})
     assert priced["fx"]["rate"] == 150.0
     assert priced["fx_warning"]["kind"] == "FX_CACHED"
+    assert sync.ship_row(priced)["fx"]["cached"] is True   # the disclosure ships on the rate itself
 
     fresh = {k: v for k, v in cached.items()}
     sync._set_fx_records(priced, {pair: fresh})
-    assert "fx_warning" not in priced
+    assert "fx_warning" not in priced and "cached" not in priced["fx"]
 
     sync._set_fx_records(priced, {pair: None})
     assert "fx" not in priced and priced["fx_warning"]["kind"] == "FX_UNAVAILABLE"

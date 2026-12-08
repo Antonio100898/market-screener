@@ -151,7 +151,7 @@ def test_route_response_equals_the_previous_inline_overlay(monkeypatch):
                "short_term_debt": 0.0, "sources": {}}
     closes = [(date(2025, 3, 31), 18.0), (date(2024, 3, 29), 15.0)]
     fx = {"base": "USD", "counter": "JPY", "fetched_at": "2026-12-01", "asof": "2026-12-01", "rate": 150.0,
-          "source": "yahoo-fx:USDJPY=X", "closes": [(date(2025, 3, 31), 149.0), (date(2024, 3, 29), 151.0)]}
+          "source": "yahoo-fx:USDJPY=X"}
 
     class Connection:
         def close(self):
@@ -162,14 +162,14 @@ def test_route_response_equals_the_previous_inline_overlay(monkeypatch):
     monkeypatch.setattr(evidence, "EvidenceLoader", lambda conn, edgar: SimpleNamespace(load=lambda cik, ticker: None))
     monkeypatch.setattr(routes.sync, "_derive_evidence", lambda bundle, assume_absent_zero: ("ok", json.loads(json.dumps(derived))))
     monkeypatch.setattr(routes.store, "price_history", lambda conn, cik: list(closes))
-    monkeypatch.setattr(routes.store, "fx_history", lambda conn, base_currency, counter: dict(fx) if base_currency == "USD" else None)
+    monkeypatch.setattr(routes.store, "fx_rate", lambda conn, base_currency, counter: dict(fx) if base_currency == "USD" else None)
 
     # the overlay exactly as the route built it before the shared builder
     row = {**base, **json.loads(json.dumps(derived))}
     records = {pair: (dict(fx) if pair[0] == "USD" else None) for pair in sync._fx_pairs(row)}
     sync._set_fx_records(row, records)
     sync.apply_price(row, row.get("price"))
-    sync._price_the_ratio_history(row, list(closes), records.get((sync._quote_currency(row), sync._reporting_currency(row))))
+    sync._price_the_ratio_history(row, list(closes))
     for key in routes._STRICT_KEYS:
         row[key] = base.get(key)
     filled = routes._fill_assumed_ratio_gaps(row)

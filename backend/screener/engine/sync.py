@@ -53,7 +53,7 @@ from .models import FinancialSnapshot
 from .normalize import PendingFilingFactsError, UnsupportedFilerError, build_snapshot
 from ..sources import cover, dera, filing_shares, indexes, inline_xbrl, jpx
 from ..sources import insiders as insider_data
-from ..sources import edinet, edinet_mapper
+from ..sources import edinet, edinet_mapper, fx_rates
 from ..sources.edinet import EdinetClient, EdinetError, directors as edinet_directors
 from ..sources.edgar import FACTS_URL, EdgarClient, EdgarError, NoXbrlDataError
 from .payload import PayloadRows
@@ -3263,8 +3263,12 @@ def _equity_awards(snap) -> dict:
     return {"equity_awards": float(total), "awards_basis": basis}
 
 
-def _price_the_ratio_history(row: dict, closes, fx_record=None) -> None:
+def _price_the_ratio_history(row: dict, closes, *, rates=None) -> None:
     """Turn each past year's book figures into the multiples the panel shows.
+
+    A quote in another currency than the statements is converted at the stored
+    rate of the fiscal year end (``fx_rates``: Federal Reserve H.10, else Yahoo);
+    a year without one keeps no price and says why. ``rates`` defaults to the stored rates.
 
     The price of that year comes from the stored weekly closes, and the earnings
     denominator from `ttm_eps_vintage` — trailing EPS as it was knowable at that
@@ -3299,12 +3303,8 @@ def _price_the_ratio_history(row: dict, closes, fx_record=None) -> None:
                        for d, c in closes))
     quote, reporting = _quote_currency(row), _reporting_currency(row)
     cross_currency = quote != reporting
-    qualified = (isinstance(fx_record, dict) and fx_record.get("base") == quote
-                 and fx_record.get("counter") == reporting)
-    fx_by_date = sorted(
-        (day.isoformat() if hasattr(day, "isoformat") else str(day), rate)
-        for day, rate in ((fx_record.get("closes") or ()) if qualified else ())
-    )
+    if cross_currency and rates is None:
+        rates = fx_rates.stored_rates()
     for year, values in ratios.items():
         # the fiscal year end this row's figures were struck at; only a December
         # filer's is the December the label suggests
@@ -3315,17 +3315,16 @@ def _price_the_ratio_history(row: dict, closes, fx_record=None) -> None:
         quote_price = float(prior[-1])
         price = quote_price
         if cross_currency:
-            prior_fx = [rate for day, rate in fx_by_date if day <= cutoff]
-            if not prior_fx:
+            fx = rates.rate(quote, reporting, date.fromisoformat(cutoff[:10]))
+            if fx is None:
+                values["fx_note"] = (f"No stored {quote} to {reporting} exchange rate within "
+                                     f"{fx_rates.MAX_AGE_DAYS} days before {cutoff}; price multiples withheld")
                 continue
-            exact_rate = _fx_rate({"base": quote, "counter": reporting,
-                                   "rate": prior_fx[-1]}, quote, reporting)
-            if exact_rate is None:
-                continue
-            rate = float(exact_rate)
+            rate = float(fx["rate"])
             price = quote_price * rate
             values["quote_price"] = round(quote_price, 4)
             values["fx_rate"] = round(rate, 8)
+            values["fx_asof"], values["fx_source"] = fx["asof"], fx["source"]
         values["price"] = round(price, 4)
         eps = vintage.get(cutoff)
         if eps and eps > 0:
@@ -3460,6 +3459,8 @@ def _set_fx(row: dict, record: dict | None) -> None:
         "rate": float(record["rate"]),
         "asof": record["asof"],
         "source": record["source"],
+        # a stored rate used because the provider failed says so where its value is read
+        **({"cached": True} if record.get("cached") else {}),
     }
 
 
@@ -3500,11 +3501,6 @@ def _set_fx_records(row: dict, records: dict) -> None:
         row["fx_warning"] = {"kind": "FX_UNAVAILABLE", "note": ". ".join(missing + cached)}
     elif cached:
         row["fx_warning"] = {"kind": "FX_CACHED", "note": ". ".join(cached)}
-
-
-def _valuation_fx_history(conn, row: dict) -> dict | None:
-    quote, reporting = _quote_currency(row), _reporting_currency(row)
-    return store.fx_history(conn, quote, reporting) if quote != reporting else None
 
 
 def _valuation_fx_record(row: dict) -> dict | None:
@@ -3666,32 +3662,22 @@ def export(conn, with_prices: bool = True, progress=_print_progress,
                         progress(f"fetching {label}", done, len(futures))
 
                 pairs = sorted({pair for row in priceable for pair in _fx_pairs(row)})
-                fx_futures = {
-                    pool.submit(prices.exchange_rate_history, *pair): pair
-                    for pair in pairs
-                }
+                fx_futures = {pool.submit(prices.exchange_rate, *pair): pair for pair in pairs}
                 for future in as_completed(fx_futures):
                     base, counter = pair = fx_futures[future]
                     try:
-                        history = future.result()
+                        quote = future.result()
                     except Exception:
-                        history = None
-                    if history is not None:
-                        record = {
-                            "base": base, "counter": counter,
-                            "rate": float(history.quote.price),
-                            "asof": history.quote.asof.isoformat(),
-                            "source": history.quote.source,
-                            "closes": list(history.closes),
-                        }
-                        if _fx_rate(record, base, counter) is not None:
-                            store.set_fx_history(conn, base, counter, history)
-                            fx_records[pair] = record
-                        else:
-                            fx_records[pair] = _usable_cached_fx(
-                                store.fx_history(conn, base, counter))
+                        quote = None
+                    record = None if quote is None else {
+                        "base": base, "counter": counter, "rate": float(quote.price),
+                        "asof": quote.asof.isoformat(), "source": quote.source,
+                    }
+                    if _fx_rate(record, base, counter) is not None:
+                        store.set_fx_rate(conn, base, counter, quote)
+                        fx_records[pair] = record
                     else:
-                        fx_records[pair] = _usable_cached_fx(store.fx_history(conn, base, counter))
+                        fx_records[pair] = _usable_cached_fx(store.fx_rate(conn, base, counter))
                 for row in rows:
                     _set_fx_records(row, fx_records)
         finally:
@@ -3738,13 +3724,7 @@ def export(conn, with_prices: bool = True, progress=_print_progress,
     for row in rows:
         row.update(profiles.enrich(row))
     for row in rows:
-        quote, reporting = _quote_currency(row), _reporting_currency(row)
-        pair = (quote, reporting)
-        if quote != reporting and pair not in fx_records:
-            fx_records[pair] = _valuation_fx_history(conn, row)
-        _price_the_ratio_history(
-            row, closes_by_cik.get(row["cik"]) or [],
-            fx_records.get(pair))
+        _price_the_ratio_history(row, closes_by_cik.get(row["cik"]) or [])
     for row in rows:
         ship_row(row)
     refreshed_at = store._now()

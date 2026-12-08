@@ -1,7 +1,7 @@
 PY := backend/.venv/bin/python
 PIP := backend/.venv/bin/pip
 
-.PHONY: install share bootstrap bulk metadata daily derive derive-all cover quotes export dev api web build test clean status regress audit audit-filings
+.PHONY: install share bootstrap bulk metadata daily derive derive-all cover quotes export agent-data dev api web build test clean status regress audit audit-filings
 
 install:                       ## set up both workspaces
 	python3 -m venv backend/.venv
@@ -34,6 +34,9 @@ quotes:                        ## refresh every universe quote using stored hist
 
 export:                        ## write dashboard.json (adds live prices)
 	cd backend && .venv/bin/python -m screener.engine.sync export
+
+agent-data:                    ## Parquet tables and data guide of the active release, for the agent
+	cd backend && .venv/bin/python -m screener.agent_data.export $(ARGS)
 
 audit:                         ## check every displayed number against the filing it came from
 	cd backend && .venv/bin/python -m screener.checks.audit $(ARGS)

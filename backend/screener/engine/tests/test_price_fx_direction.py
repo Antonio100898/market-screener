@@ -8,12 +8,19 @@ import pytest
 
 from screener.engine import sync
 from screener.engine.models import Quote
+from screener.sources.fx_rates import StoredRates
 
 
 def record(base="USD", counter="JPY", rate=150, closes=None):
     return dict(base=base, counter=counter, rate=rate,
         asof="2026-10-05T00:00:00+00:00", source="synthetic-directed-control",
         closes=closes if closes is not None else [(date(2025, 12, 19), rate)])
+
+
+# H.10 per-USD rates: CAD to JPY crosses to 151.2 / 1.4 = 108
+H10 = StoredRates({"CAD": ("frb-h10:RXI_N.B.CA", {date(2025, 12, 26): Decimal("1.4")}),
+                   "JPY": ("frb-h10:RXI_N.B.JA", {date(2025, 12, 26): Decimal("151.2"),
+                                          date(2026, 1, 2): Decimal("160")})})
 
 
 def priced_row(quote="USD", reporting="JPY"):
@@ -39,30 +46,30 @@ def test_explicit_nonusd_quote_to_usd_is_retained():
     assert sync._valuation_price(row, 100) == Decimal("120")
 
 
-@pytest.mark.parametrize("base,counter,rate", [
-    ("USD", "JPY", 150), ("JPY", "CAD", 1 / 108),
-    ("CAD", "JPY", "Infinity"), ("CAD", "JPY", "NaN"),
-    ("CAD", "JPY", 0), ("CAD", "JPY", -1)])
-def test_wrong_or_invalid_historical_pair_withholds(base, counter, rate):
-    row = priced_row("CAD", "JPY")
-    sync._price_the_ratio_history(row, [(date(2025, 12, 20), 20)], record(base, counter, rate))
-    assert "price" not in row["annual_ratios"]["2025"]
+def test_currency_without_h10_rate_withholds_and_says_why():
+    row = priced_row("USD", "ILS")
+    sync._price_the_ratio_history(row, [(date(2025, 12, 20), 20)], rates=H10)
+    cell = row["annual_ratios"]["2025"]
+    assert "price" not in cell and "pe" not in cell
+    assert "No stored USD to ILS exchange rate" in cell["fx_note"]
 
 
-def test_fiscal_rates_use_exact_pair_and_no_future_rate():
+def test_fiscal_rates_cross_through_usd_and_take_no_future_rate():
     row = priced_row("CAD", "JPY")
-    fx = record("CAD", "JPY", 110, [(date(2025, 12, 19), 108), (date(2026, 1, 1), 110)])
-    sync._price_the_ratio_history(row, [(date(2025, 12, 20), 20)], fx)
-    assert row["annual_ratios"]["2025"]["price"] == 2160
-    assert row["annual_ratios"]["2025"]["fx_rate"] == 108
+    sync._price_the_ratio_history(row, [(date(2025, 12, 20), 20)], rates=H10)
+    cell = row["annual_ratios"]["2025"]
+    assert cell["price"] == 2160 and cell["fx_rate"] == 108
+    assert cell["fx_asof"] == "2025-12-26"
+    assert cell["fx_source"] == "frb-h10:RXI_N.B.CA/frb-h10:RXI_N.B.JA via USD"
     row = priced_row("CAD", "JPY")
-    sync._price_the_ratio_history(row, [(date(2025, 12, 20), 20)], record("CAD", "JPY", 110, [(date(2026, 1, 1), 110)]))
+    row["annual_ratios"]["2025"]["end"] = "2025-12-25"
+    sync._price_the_ratio_history(row, [(date(2025, 12, 24), 20)], rates=H10)
     assert "price" not in row["annual_ratios"]["2025"]
 
 
 def test_native_history_does_not_need_or_consume_fx():
     row = priced_row("JPY", "JPY")
-    sync._price_the_ratio_history(row, [(date(2025, 12, 20), 20)], record("USD", "JPY", "Infinity"))
+    sync._price_the_ratio_history(row, [(date(2025, 12, 20), 20)], rates=StoredRates({}))
     assert row["annual_ratios"]["2025"]["price"] == 20
     assert "fx_rate" not in row["annual_ratios"]["2025"]
 
@@ -77,7 +84,7 @@ def test_export_native_fx_absence_never_claims_valuation_withheld(tmp_path, monk
     class Provider:
         def quote(self, ticker, **kwargs): return quote
         def history(self, ticker, **kwargs): return history
-        def exchange_rate_history(self, base, counter):
+        def exchange_rate(self, base, counter):
             requests.append((base, counter))
             return None
         def close(self): pass
@@ -87,7 +94,7 @@ def test_export_native_fx_absence_never_claims_valuation_withheld(tmp_path, monk
     monkeypatch.setattr(sync, "YahooPriceProvider", Provider)
     monkeypatch.setattr(sync.store, "needs_recompute", lambda *a, **k: [])
     monkeypatch.setattr(sync.store, "dashboard_rows", lambda c: [row])
-    monkeypatch.setattr(sync.store, "fx_history", lambda *a: None)
+    monkeypatch.setattr(sync.store, "fx_rate", lambda *a: None)
     monkeypatch.setattr(sync.store, "price_history_record", lambda *a: (None, ()))
     monkeypatch.setattr(sync.store, "price_history", lambda *a: list(history.closes))
     monkeypatch.setattr(sync.store, "set_price_history", lambda *a: None)
@@ -130,17 +137,6 @@ def test_reattachment_removes_stale_warning_and_keeps_two_purposes():
     assert "size comparison" in row["fx_warning"]["note"]
     assert "valuation is withheld" not in row["fx_warning"]["note"]
     assert sync._valuation_price(row, 20) == Decimal("2160")
-
-
-def test_regression_reads_actual_directed_pair_and_native_has_no_fx_lookup(monkeypatch):
-    from screener.checks import regress
-    calls = []
-    monkeypatch.setattr(sync.store, "fx_history", lambda conn, base, counter:
-        calls.append((base, counter)) or record(base, counter, 108))
-    assert regress._fx_history_for_row(None, priced_row("JPY", "JPY")) is None
-    assert regress._fx_history_for_row(None, priced_row("CAD", "JPY"))["base"] == "CAD"
-    assert regress._fx_history_for_row(None, priced_row("EUR", "USD"))["counter"] == "USD"
-    assert calls == [("CAD", "JPY"), ("EUR", "USD")]
 
 
 def test_audit_portfolio_and_capture_keep_the_valuation_pair_and_wrong_target_fails():
@@ -199,7 +195,7 @@ def test_detail_uses_qualified_pairs(monkeypatch):
     monkeypatch.setattr(evidence, "EvidenceLoader", lambda *a: SimpleNamespace(load=lambda *a: None))
     monkeypatch.setattr(routes.sync, "_derive_evidence", lambda *a, **k: calls.append("derive") or ("ok", dict(annual_ratios={})))
     monkeypatch.setattr(routes.store, "price_history", lambda *a: [])
-    monkeypatch.setattr(routes.store, "fx_history", lambda conn, base, counter:
+    monkeypatch.setattr(routes.store, "fx_rate", lambda conn, base, counter:
         reads.append((base, counter)) or record(base, counter, 150 if base == "USD" else 108))
     monkeypatch.setattr(profiles, "enrich", lambda row: {})
     client = TestClient(api.app)
@@ -209,12 +205,6 @@ def test_detail_uses_qualified_pairs(monkeypatch):
     assert default.json()["fx"]["base"] == "USD"
     assert default.json()["valuation_fx"]["base"] == "CAD"
     assert set(reads) == {("CAD", "JPY"), ("USD", "JPY")}
-
-
-def test_anonymous_history_cannot_claim_a_directed_rate():
-    row = priced_row("USD", "JPY")
-    sync._price_the_ratio_history(row, [(date(2025, 12, 20), 20)], [(date(2025, 12, 19), 150)])
-    assert "price" not in row["annual_ratios"]["2025"]
 
 
 @pytest.mark.parametrize("mode", ["full", "quote_only", "no_prices"])
@@ -231,9 +221,9 @@ def test_export_acquires_or_reads_each_distinct_pair_once(tmp_path, monkeypatch,
     class Provider:
         def quote(self, ticker, **kwargs): return history(20).quote
         def history(self, ticker, **kwargs): return SimpleNamespace(quote=self.quote(ticker), closes=close, splits=())
-        def exchange_rate_history(self, base, counter):
+        def exchange_rate(self, base, counter):
             requests.append((base, counter))
-            return history(150 if base == "USD" else 108)
+            return history(150 if base == "USD" else 108).quote
         def close(self): pass
     class Connection:
         def commit(self): pass
@@ -241,9 +231,9 @@ def test_export_acquires_or_reads_each_distinct_pair_once(tmp_path, monkeypatch,
     monkeypatch.setattr(sync, "YahooPriceProvider", Provider)
     monkeypatch.setattr(sync.store, "needs_recompute", lambda *a, **k: [])
     monkeypatch.setattr(sync.store, "dashboard_rows", lambda c: rows)
-    monkeypatch.setattr(sync.store, "fx_history", lambda conn, base, counter:
+    monkeypatch.setattr(sync.store, "fx_rate", lambda conn, base, counter:
         reads.append((base, counter)) or record(base, counter, 150 if base == "USD" else 108))
-    monkeypatch.setattr(sync.store, "set_fx_history", lambda conn, base, counter, value: writes.append((base, counter)))
+    monkeypatch.setattr(sync.store, "set_fx_rate", lambda conn, base, counter, value: writes.append((base, counter)))
     monkeypatch.setattr(sync.store, "price_history_record", lambda *a: (None, ()))
     monkeypatch.setattr(sync.store, "price_history", lambda *a: close)
     monkeypatch.setattr(sync.store, "set_price_history", lambda *a: None)
@@ -252,12 +242,13 @@ def test_export_acquires_or_reads_each_distinct_pair_once(tmp_path, monkeypatch,
     monkeypatch.setattr(sync.store, "set_state", lambda *a: None)
     monkeypatch.setattr(sync, "_mark_memberships", lambda *a: None)
     monkeypatch.setattr(sync.profiles, "enrich", lambda row: {})
+    monkeypatch.setattr(sync.fx_rates, "stored_rates", lambda: H10)
     sync.export(Connection(), with_prices=mode != "no_prices", quote_only=mode == "quote_only", progress=lambda *a: None)
     exported = json.loads(sync.DASHBOARD_JSON.read_text())["rows"]
-    assert [row["annual_ratios"]["2025"]["price"] for row in exported] == [2160, 2160, 3000]
+    # past years convert at H.10's fiscal-year-end rate, never the provider's current rate
+    assert [row["annual_ratios"]["2025"]["price"] for row in exported] == [2160, 2160, 3024]
     if mode == "no_prices":
-        assert set(reads) == {("USD", "JPY"), ("CAD", "JPY")} and len(reads) == 2
-        assert requests == [] and writes == []
+        assert reads == [] and requests == [] and writes == []
     else:
         assert set(requests) == {("USD", "JPY"), ("CAD", "JPY")} and len(requests) == 2
         assert set(writes) == set(requests) and len(writes) == 2

@@ -56,9 +56,8 @@ def test_parent_view_is_reused_only_for_the_same_exported_row(monkeypatch):
     assert sorted(item[0] for chunk in derived for item in chunk) == [2, 3]
 
 
-def test_current_rate_is_the_captured_one_while_the_stored_series_prices_history():
-    stored = {"base": "USD", "counter": "JPY", "rate": 155.0, "asof": "later", "source": "yahoo-fx:USDJPY=X",
-              "closes": [("2025-03-31", 150.0)]}
+def test_current_rate_is_the_captured_one():
+    stored = {"base": "USD", "counter": "JPY", "rate": 155.0, "asof": "later", "source": "yahoo-fx:USDJPY=X"}
     captured = {**BASE, "fx": {"base": "USD", "counter": "JPY", "rate": 150, "asof": "export", "source": "yahoo-fx:USDJPY=X"}}
     assert assumed_view._captured_rate(captured, stored) == {**stored, "rate": 150, "asof": "export"}
     assert assumed_view._captured_rate({**BASE, "fx": None}, stored) is None
@@ -74,7 +73,7 @@ def test_assumed_view_ships_the_engine_201_fields(monkeypatch):
     monkeypatch.setattr(assumed_view.evidence, "EvidenceLoader", lambda conn, client: SimpleNamespace(load=lambda cik, ticker: None))
     monkeypatch.setattr(assumed_view.sync, "_derive_evidence", lambda bundle, assume_absent_zero: ("ok", {**ttm, "annual_ratios": {}}))
     monkeypatch.setattr(assumed_view.store, "price_history", lambda conn, cik: [])
-    monkeypatch.setattr(assumed_view.store, "fx_history", lambda conn, base, counter: None)
+    monkeypatch.setattr(assumed_view.store, "fx_rate", lambda conn, base, counter: None)
     row = assumed_view.assumed_row(None, {"ticker": "ABT", "cik": "0000001800", "price": 10.0, "annual_ratios": {}},
                                    client=SimpleNamespace(cache_dir=None))
     assert {key: row[key] for key in ttm} == ttm and set(row) <= sync.SHIPPED_FIELDS | {"assumed_zero"}
@@ -112,7 +111,7 @@ def test_a_year_without_any_report_shows_no_assumed_zeros(monkeypatch):
     monkeypatch.setattr(assumed_view.evidence, "EvidenceLoader", lambda conn, client: SimpleNamespace(load=lambda cik, ticker: None))
     monkeypatch.setattr(assumed_view.sync, "_derive_evidence", lambda bundle, assume_absent_zero: ("ok", json.loads(json.dumps(derived))))
     monkeypatch.setattr(assumed_view.store, "price_history", lambda conn, cik: [])
-    monkeypatch.setattr(assumed_view.store, "fx_history", lambda conn, base, counter: None)
+    monkeypatch.setattr(assumed_view.store, "fx_rate", lambda conn, base, counter: None)
     base = {"ticker": "NEW", "cik": "0000000001", "price": 10.0, "annual_ratios": {"2025": {"revenue": None}},
             "annual_net_income": {"2024": 3.0}}
     row = assumed_view.assumed_row(None, base, client=SimpleNamespace(cache_dir=None))

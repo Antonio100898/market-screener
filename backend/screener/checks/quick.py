@@ -49,8 +49,7 @@ from ..engine import evidence, profiles, store
 from .regress import row_changes
 from ..sources.edgar import EdgarClient
 from ..engine.sync import (
-    PRICEABLE_LISTINGS, _derive_cached_worker, _price_the_ratio_history,
-    _valuation_fx_history, ship_row,
+    PRICEABLE_LISTINGS, _derive_cached_worker, _price_the_ratio_history, ship_row,
 )
 from ..engine.workers import worker_count
 
@@ -134,7 +133,7 @@ def _export_rows(conn, fresh: dict[str, dict], holdings: dict | None = None) -> 
         closes = (store.price_history(conn, row["cik"])
                   if row.get("listed") in PRICEABLE_LISTINGS else [])
         row.update(profiles.enrich(row))
-        _price_the_ratio_history(row, closes, _valuation_fx_history(conn, row))
+        _price_the_ratio_history(row, closes)
         ship_row(row)
     return rows
 

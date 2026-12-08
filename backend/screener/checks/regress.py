@@ -33,7 +33,7 @@ from ..sources.edgar import EdgarClient
 from ..engine import profiles
 from ..engine.sync import (
     DASHBOARD_JSON, PRICEABLE_LISTINGS, _QUOTE_FIELDS, _derive_cached_worker, _index_tickers,
-    _price_the_ratio_history, _valuation_fx_history, apply_price, ship_row,
+    _price_the_ratio_history, apply_price, ship_row,
 )
 from ..engine.workers import worker_count
 
@@ -99,11 +99,6 @@ def _price_history_for_row(conn, cik: str, row: dict) -> list:
     if row.get("listed") not in PRICEABLE_LISTINGS:
         return []
     return store.price_history(conn, cik)
-
-
-def _fx_history_for_row(conn, row: dict) -> dict | None:
-    """Mirror export's exact quote-to-reporting historical evidence."""
-    return _valuation_fx_history(conn, row)
 
 
 def _merged_row(shipped: dict, fresh: dict) -> dict:
@@ -200,9 +195,7 @@ def compare(sample: int | None, tickers: set[str] | None, field: str | None,
                 # Settle with the exact quote already shown by the UI, so only engine
                 # changes—not a live-price move—reach the comparison.
                 apply_price(merged, row.get("price"))
-                _price_the_ratio_history(
-                    merged, _price_history_for_row(conn, cik, merged),
-                    _fx_history_for_row(conn, merged))
+                _price_the_ratio_history(merged, _price_history_for_row(conn, cik, merged))
                 merged.update(profiles.enrich(merged))
                 ship_row(merged)
                 for key, before, after in row_changes(row, merged, field):

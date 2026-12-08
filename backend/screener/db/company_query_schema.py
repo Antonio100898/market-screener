@@ -1,4 +1,4 @@
-"""Immutable release display fields; publication owns their insertion and sealing."""
+"""Release display fields, frozen once published, and their market fields, which the live price loop updates."""
 from sqlalchemy import (BigInteger, Boolean, CheckConstraint, Column, DateTime, Double, ForeignKey, MetaData,
                         ForeignKeyConstraint, Index, Integer, JSON, PrimaryKeyConstraint, SmallInteger, Table, Text)
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
@@ -27,9 +27,6 @@ release_company_projection = Table(
     Column("search_hay", Text, nullable=False),
     Column("index_memberships", ARRAY(Text).with_variant(JSON(), "sqlite"), nullable=False),
     Column("positive_eps_years", SmallInteger),
-    Column("net_net", Boolean, nullable=False),
-    *(Column(name, Double) for name in
-      ("market_cap", "price", "off_high", "pe", "pe3", "dividend_yield")),
     Column("return_quality", Double, nullable=False),
     PrimaryKeyConstraint("release_id", "security_id", name="pk_release_company_projection"),
     ForeignKeyConstraint(["release_id", "security_id"], ["release_company.release_id", "release_company.security_id"], name="fk_company_projection_release_company"),
@@ -45,30 +42,29 @@ Index("uq_company_projection_ticker", release_company_projection.c.release_id,
       release_company_projection.c.ticker.collate("C"), unique=True).ddl_if(dialect="postgresql")
 Index("ix_company_projection_ticker", release_company_projection.c.release_id,
       release_company_projection.c.ticker, release_company_projection.c.security_id)
-for name in ("pe", "pe3"):
-    Index(f"ix_company_projection_positive_{name}", release_company_projection.c.release_id,
-          release_company_projection.c[name], release_company_projection.c.ticker,
-          release_company_projection.c.security_id,
-          postgresql_where=release_company_projection.c[name] > 0)
 
-# Prices every minute (P-22): the active release's market fields re-priced from the newest quote.
-MARKET_COLUMNS = ("market_cap", "price", "off_high", "pe", "pe3", "dividend_yield")
-live_market = Table(
-    "live_market", metadata,
+# One row per release member: the price, exchange rates and every field computed from them (P-22).
+# Publication writes the first row; the live price loop updates it. `payload` and `assumed_payload`
+# hold the strict and assumed views' market fields; the columns are those fields queries filter and sort on.
+MARKET_COLUMNS = ("market_cap", "price", "off_high", "pe", "pe3", "dividend_yield", "net_net")
+company_market = Table(
+    "company_market", metadata,
     Column("release_id", BigInteger, nullable=False),
     Column("security_id", BigInteger, nullable=False),
-    Column("price_asof", DateTime(timezone=True), nullable=False),
-    Column("priced_at", DateTime(timezone=True), nullable=False),
-    *(Column(name, Double) for name in MARKET_COLUMNS),
+    Column("repriced_at", DateTime(timezone=True)),      # null: still the price the release was published with
+    *(Column(name, Double) for name in MARKET_COLUMNS[:-1]),
     Column("net_net", Boolean, nullable=False),
-    Column("patch", JSONB().with_variant(JSON(), "sqlite"), nullable=False),
-    Column("assumed_patch", JSONB().with_variant(JSON(), "sqlite"), nullable=False),
-    CheckConstraint("jsonb_typeof(patch) = 'object' AND jsonb_typeof(assumed_patch) = 'object'",
-                    name="ck_live_market_patch").ddl_if(dialect="postgresql"),
+    Column("payload", JSONB().with_variant(JSON(), "sqlite"), nullable=False),
+    Column("assumed_payload", JSONB(none_as_null=True).with_variant(JSON(none_as_null=True), "sqlite")),
+    CheckConstraint("jsonb_typeof(payload) = 'object' AND (assumed_payload IS NULL OR jsonb_typeof(assumed_payload) = 'object')",
+                    name="ck_company_market_payload").ddl_if(dialect="postgresql"),
     ForeignKeyConstraint(["release_id", "security_id"], ["release_company.release_id", "release_company.security_id"],
-                         name="fk_live_market_member", ondelete="CASCADE"),
-    PrimaryKeyConstraint("release_id", "security_id", name="pk_live_market"),
+                         name="fk_company_market_member", ondelete="CASCADE"),
+    PrimaryKeyConstraint("release_id", "security_id", name="pk_company_market"),
 )
+for name in ("pe", "pe3"):
+    Index(f"ix_company_market_positive_{name}", company_market.c.release_id, company_market.c[name],
+          postgresql_where=company_market.c[name] > 0)
 live_market_state = Table(
     "live_market_state", metadata,
     Column("singleton_id", SmallInteger, nullable=False),
@@ -86,9 +82,10 @@ live_market_state = Table(
     PrimaryKeyConstraint("singleton_id", name="pk_live_market_state"),
 )
 
-# A database view (migration 20261203_0025), not a table: release rows with live market fields.
+# A database view (migration 20261207_0027), not a table: release rows with their market fields.
 # Its own MetaData, so schema creation never makes it a table.
 company_projection_live = Table(
     "company_projection_live", MetaData(),
     *(Column(column.name, column.type) for column in release_company_projection.columns),
+    *(Column(column.name, column.type) for column in company_market.columns if column.name in MARKET_COLUMNS),
 )

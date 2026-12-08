@@ -4,7 +4,7 @@ from alembic import context
 from sqlalchemy import engine_from_config, pool
 
 from screener.db.postgres import metadata
-from screener import company_query_schema  # Registers display tables on the same metadata.
+from screener.db import company_query_schema  # Registers display tables on the same metadata.
 from screener.storage.storage_config import StorageSettings
 
 

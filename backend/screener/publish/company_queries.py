@@ -16,7 +16,7 @@ from sqlalchemy import and_, case, func, literal, or_, select, text
 from sqlalchemy.engine import Engine
 
 from .company_projection import PROJECTION_REVISION
-# Release rows with live market fields laid over them (P-22); identical to the release when no quote is live.
+# Release rows joined to their market rows (P-22): the price and every field computed from it.
 from ..db.company_query_schema import company_projection_live as p, live_market_state
 from ..db.postgres import (active_data_release, company_snapshot, data_release, release_company,
                        release_company_lineage, source_validity_generation, exact_figure_bundle,

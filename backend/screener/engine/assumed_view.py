@@ -88,12 +88,12 @@ def assumed_row(conn, base: Mapping, *, client, captured_fx: bool = True,
         return None
     closes = store.price_history(conn, base["cik"])
     row = {**base, **derived}
-    fx_records = {pair: store.fx_history(conn, *pair) for pair in sync._fx_pairs(row)}
+    fx_records = {pair: store.fx_rate(conn, *pair) for pair in sync._fx_pairs(row)}
     if captured_fx:
         fx_records = {pair: _captured_rate(base, record) for pair, record in fx_records.items()}
     sync._set_fx_records(row, fx_records)
     sync.apply_price(row, row.get("price"))
-    sync._price_the_ratio_history(row, closes, fx_records.get((sync._quote_currency(row), sync._reporting_currency(row))))
+    sync._price_the_ratio_history(row, closes)
     for key in _STRICT_KEYS:
         row[key] = base.get(key)
     # A fiscal year the company filed nothing for has nothing to assume: it shows "-",
@@ -125,7 +125,8 @@ def _captured_rate(base: Mapping, record: dict | None) -> dict | None:
     for field in ("fx", "valuation_fx"):
         captured = base.get(field) or {}
         if (captured.get("base"), captured.get("counter")) == (record["base"], record["counter"]):
-            return {**record, **{key: captured[key] for key in ("rate", "asof", "source")}}
+            return {**{key: value for key, value in record.items() if key != "cached"},
+                    **{key: captured[key] for key in ("rate", "asof", "source", "cached") if key in captured}}
     return None
 
 

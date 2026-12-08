@@ -17,8 +17,8 @@ from typing import Iterable, Mapping, Sequence
 from sqlalchemy import select
 
 from ..storage.artifacts import SqlArtifactRepository, store_evidence
-from .company_projection import PROJECTION_REVISION, project_companies
-from ..db.company_query_schema import release_company_projection
+from .company_projection import PROJECTION_REVISION, project_companies, split_market
+from ..db.company_query_schema import company_market, release_company_projection
 from ..ingest.complete_accounting import CompleteAccounting, load_accounting
 from ..db.postgres import (company_snapshot, company_snapshot_artifact, data_release, evidence_artifact, issuer,
                        priced_security, release_company)
@@ -121,17 +121,6 @@ def digest(value):
     return hashlib.sha256(canonical_bytes(value)).hexdigest()
 
 
-def projection_bytes(row, assumed: bytes | None) -> bytes:
-    """canonical_bytes of a typed projection row whose assumed payload is given as its own canonical bytes."""
-    raw = canonical_bytes(row)
-    if assumed is None:
-        return raw
-    head = b'{"assumed_payload":null'  # the first key of every projection row
-    if not raw.startswith(head):
-        raise ValueError("projection row must start with its assumed payload")
-    return b'{"assumed_payload":' + assumed + raw[len(head):]
-
-
 def _copy(row):
     """A private parsed copy: caller mutation cannot change retained rows after preparation."""
     return json.loads(row if isinstance(row, bytes) else canonical_bytes(row))
@@ -141,22 +130,39 @@ def capture_fields(role, row):
     return {key: row[key] for key in CAPTURE_FIELDS[role] if key in row}
 
 
+def market_columns(row):
+    """The query columns of one projected row. Market cap and price are in USD so one range
+    or sort compares every quote currency."""
+    values = dict(market_cap=row["mcapUsd"], price=row["priceUsd"],
+                  off_high=(row.get("price_stats") or {}).get("pct_below_52w_high"), pe=row["pe"], pe3=row["pe3"],
+                  dividend_yield=row["dividendYield"], net_net=row["netNet"])
+    for key, value in values.items():
+        if key != "net_net" and value is not None and (type(value) not in (int, float) or not isfinite(value)):
+            raise ValueError(f"nonfinite or nonnumeric display field: {key}")
+    return values
+
+
+def merged(release_part, market_part):
+    """A whole row from its release fields and its market fields."""
+    return None if release_part is None else {**release_part, **market_part}
+
+
 def typed_projection(row, *, ordinal, security_id, input_bundle_sha256, assumed_row=None):
-    """Query columns come only from the accepted projected row. Market cap and
-    price are stored in USD so one range or sort compares every quote currency."""
+    """Query columns come only from the accepted projected row. Market fields go to the
+    member's market row (`market`); the release keeps the price-free rest."""
+    enriched, market = split_market(row)
+    assumed, assumed_market = split_market(assumed_row)
     values = dict(security_id=security_id, projection_revision=PROJECTION_REVISION,
-                  enriched_payload=row, assumed_payload=assumed_row,
+                  enriched_payload=enriched, assumed_payload=assumed,
                   assumption_status="APPLIED" if assumed_row is not None else "UNAVAILABLE",
                   input_bundle_sha256=input_bundle_sha256, universe_ordinal=ordinal,
                   ticker=row["ticker"], name=row.get("name") or "", sector=row.get("sector"), exchange=row.get("exchange"),
                   profile=row["profile"], search_hay=row["hay"], index_memberships=row["idx"],
-                  positive_eps_years=(row["eps10"] or {}).get("positive"), net_net=row["netNet"], market_cap=row["mcapUsd"], price=row["priceUsd"],
-                  off_high=(row.get("price_stats") or {}).get("pct_below_52w_high"), pe=row["pe"], pe3=row["pe3"],
-                  dividend_yield=row["dividendYield"], return_quality=row["returnQuality"]["score"])
-    for key in ("market_cap", "price", "off_high", "pe", "pe3", "dividend_yield", "return_quality"):
-        value = values[key]
-        if value is not None and (type(value) not in (int, float) or not isfinite(value)):
-            raise ValueError(f"nonfinite or nonnumeric display field: {key}")
+                  positive_eps_years=(row["eps10"] or {}).get("positive"), return_quality=row["returnQuality"]["score"],
+                  market=dict(payload=market, assumed_payload=assumed_market, **market_columns(row)))
+    value = values["return_quality"]
+    if value is not None and (type(value) not in (int, float) or not isfinite(value)):
+        raise ValueError("nonfinite or nonnumeric display field: return_quality")
     if not isinstance(row["ticker"], str) or row["ticker"] != row["ticker"].upper() or not row["ticker"]:
         raise ValueError("display ticker must be an exact uppercase identity")
     if not isinstance(values["index_memberships"], list) or any(not isinstance(value, str) for value in values["index_memberships"]):
@@ -333,13 +339,12 @@ class DisplayReleasePreparer:
                     if assumed.get("ticker") != row["ticker"] or assumed.get("cik") != cik or (assumed.get("assumption_mode") or {}).get("status") != "APPLIED":
                         raise ValueError("assumed view requires pinned identity and explicit APPLIED disclosure")
                     assumed["publication_inputs"] = input_status
-                    assumed = canonical_bytes(assumed)  # kept as bytes: the cohort's assumed views are never all parsed at once
                 elif not company.assumption_unavailable_reason.strip():
                     raise ValueError("unavailable assumed view requires a reason")
                 entry = dict(security_id=company.security_id, snapshot_id=company.snapshot_id,
                              snapshot_sha256=snapshot["snapshot_sha256"], canonical_payload_sha256=snapshot["payload_sha256"],
                              canonical_input_artifacts=source_artifacts,
-                             strict_row_sha256=digest(enriched), assumed_row_sha256=hashlib.sha256(assumed).hexdigest() if assumed is not None else None,
+                             strict_row_sha256=digest(enriched), assumed_row_sha256=digest(assumed) if assumed is not None else None,
                              assumption_status="APPLIED" if assumed is not None else "UNAVAILABLE",
                              assumption_unavailable_reason=company.assumption_unavailable_reason if assumed is None else None,
                              source_observation_ids=list(sources), captures=captures,
@@ -349,10 +354,9 @@ class DisplayReleasePreparer:
                 # A bundle is the content address of its canonical entry; it is written after the checks below.
                 bundle = digest(entry)
                 entries.append({**entry, "input_bundle_sha256": bundle})
-                typed = typed_projection(enriched, ordinal=ordinal, security_id=company.security_id, input_bundle_sha256=bundle)
-                if assumed is not None:
-                    typed["assumption_status"] = "APPLIED"
-                parts.append(projection_bytes(typed, assumed))
+                # As bytes: the cohort's rows are never all parsed at once.
+                parts.append(canonical_bytes(typed_projection(enriched, ordinal=ordinal, security_id=company.security_id,
+                                                              input_bundle_sha256=bundle, assumed_row=assumed)))
         for batch in batches(captured):
             contents = self._read_many(sha for _, sha, _ in batch)
             for role, sha, expected in batch:
@@ -429,9 +433,12 @@ class DisplayReleasePreparer:
             if bundle != entry["input_bundle_sha256"] or bundle != digest(
                     {key: value for key, value in entry.items() if key != "input_bundle_sha256"}):
                 raise ValueError("company input manifest differs from retained bytes")
-            if digest(row["enriched_payload"]) != entry["strict_row_sha256"] or (digest(row["assumed_payload"]) if row["assumed_payload"] is not None else None) != entry["assumed_row_sha256"]:
+            market = row.get("market") or {}
+            strict = merged(row["enriched_payload"], market.get("payload") or {})
+            assumed = merged(row["assumed_payload"], market.get("assumed_payload") or {})
+            if digest(strict) != entry["strict_row_sha256"] or (digest(assumed) if assumed is not None else None) != entry["assumed_row_sha256"]:
                 raise ValueError("display rows differ from retained hashes")
-            expected = typed_projection(row["enriched_payload"], ordinal=ordinal, security_id=entry["security_id"], input_bundle_sha256=bundle, assumed_row=row["assumed_payload"])
+            expected = typed_projection(strict, ordinal=ordinal, security_id=entry["security_id"], input_bundle_sha256=bundle, assumed_row=assumed)
             if row != expected:
                 raise ValueError("typed query values differ from the actual projected row")
         trusted = prepared.verified_sha256s
@@ -471,5 +478,8 @@ class DisplayReleasePreparer:
                 if stored.get(entry["snapshot_id"]) != (entry["snapshot_sha256"], entry["canonical_payload_sha256"]):
                     raise ValueError("canonical display selection changed")
         rows = iter(rows)
-        while batch := [dict(release_id=release_id, **row) for row in islice(rows, 500)]:
-            connection.execute(release_company_projection.insert(), batch)
+        while batch := list(islice(rows, 500)):
+            connection.execute(release_company_projection.insert(), [
+                {"release_id": release_id, **{key: value for key, value in row.items() if key != "market"}} for row in batch])
+            connection.execute(company_market.insert(), [
+                dict(release_id=release_id, security_id=row["security_id"], **row["market"]) for row in batch])

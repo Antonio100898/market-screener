@@ -34,7 +34,7 @@ from .display_publication import (CAPTURE_FIELDS, IO_THREADS, DisplayCompanyInpu
                                   canonical_bytes, capture_fields, registered_artifacts)
 from ..scheduler.durable_jobs import DurableJobRepository, JobIdentityConflict, LeaseToken
 from ..storage.object_store import ImmutableObjectStore, create_s3_client
-from ..db.company_query_schema import release_company_projection
+from ..db.company_query_schema import company_market, release_company_projection
 from ..db.postgres import (company_snapshot, company_snapshot_artifact, create_postgres_engine, durable_job, issuer,
                        priced_security, release_company, release_company_source, source_observation)
 from .publication import PublicationRepository
@@ -402,20 +402,25 @@ def exit_reasons(sqlite_connection: sqlite3.Connection, engine, release_id: int,
 
 def parent_views(engine, release_id: int, *, exclude=frozenset()):
     """The parent release's assumed views that unchanged members may keep: each one's exported-row
-    basis, and a reader of their canonical bytes in batches."""
-    view = release_company_projection
+    basis, and a reader of their canonical bytes in batches. A view the live price loop has re-priced
+    since publication no longer matches its basis row's prices, so it is derived again."""
+    view, market = release_company_projection, company_market
+    joined = view.join(market, (market.c.release_id == view.c.release_id) & (market.c.security_id == view.c.security_id))
+    unpriced = (view.c.release_id == release_id) & market.c.repriced_at.is_(None)
     with engine.connect() as connection:
         basis = {security: sha for security, sha in connection.execute(select(view.c.security_id,
-            view.c.assumed_payload["assumption_mode"]["basis_sha256"].astext).where(
-            view.c.release_id == release_id, view.c.assumption_status == "APPLIED")) if sha and security not in exclude}
+            view.c.assumed_payload["assumption_mode"]["basis_sha256"].astext).select_from(joined).where(
+            unpriced, view.c.assumption_status == "APPLIED")) if sha and security not in exclude}
 
     def load(security_ids):
         result = {}
         with engine.connect() as connection:
             for chunk in batches(security_ids):
-                for security, payload in connection.execute(select(view.c.security_id, view.c.assumed_payload).where(
-                        view.c.release_id == release_id, view.c.security_id.in_(chunk))):
-                    result[security] = canonical_bytes({key: value for key, value in payload.items() if key != "publication_inputs"})
+                for security, payload, prices in connection.execute(select(
+                        view.c.security_id, view.c.assumed_payload, market.c.assumed_payload).select_from(joined).where(
+                        unpriced, view.c.security_id.in_(chunk))):
+                    result[security] = canonical_bytes({key: value for key, value in {**payload, **prices}.items()
+                                                        if key != "publication_inputs"})
         return result
     return basis, load
 

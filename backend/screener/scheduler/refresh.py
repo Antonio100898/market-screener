@@ -7,7 +7,9 @@ The worker also keeps prices current every minute while markets are open (screen
 
 One durable job a day (PostgreSQL leases survive restarts). Its steps:
 1. ingest: SEC daily index refetch (with filing share counts), missing Inline-XBRL
-   statements of foreign filers, and EDINET reports, all since the last published run;
+   statements of foreign filers, and EDINET reports, all since the last published run; and the
+   past exchange rates of the currencies the stored companies use: Federal Reserve H.10,
+   Yahoo for the currencies H.10 does not cover (a failed download is a warning, not a stop);
 2. gate --daily: derive, regress and audit only the companies whose retained filings or
    snapshots changed in step 1 (marked dirty) or that predate the engine, and export a
    candidate (screener.checks.gate). Changes are accepted only for the step-1 companies; a full
@@ -37,6 +39,7 @@ from typing import Callable, Mapping
 from sqlalchemy import select
 
 from ..storage import source_files
+from ..sources import fx_rates
 from ..engine import store
 from .durable_jobs import DurableJobRepository
 from .job_runtime import DurableJobRuntime, JobContext, ScheduledOccurrence
@@ -201,6 +204,19 @@ class Steps:
             self._run("edinet", ["screener.engine.sync", "edinet-import", "--from", since.isoformat(), "--to", today.isoformat()], log)
         else:
             warnings.append("EDINET_API_KEY is not set: Japanese filings were not refreshed.")
+        # past exchange rates of the currencies our companies use; a failed source is a warning
+        conn = sqlite3.connect(f"file:{self.sqlite_path.resolve()}?mode=ro", uri=True)
+        try:
+            currencies = store.market_currencies(conn)
+        finally:
+            conn.close()
+        with log.open("a", encoding="utf-8") as out:
+            try:
+                warnings += fx_rates.download(source_files.open_local(), currencies,
+                                              log=lambda line: out.write(f"\n== fx: {line}\n"))
+            except Exception as error:  # the stored rates stay; the refresh goes on
+                warnings.append(f"Exchange rates were not refreshed: {error}")
+                out.write(f"\n== fx: {warnings[-1]}\n")
         return warnings
 
     def _foreign_without_inline(self) -> list[str]:

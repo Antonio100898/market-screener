@@ -8,3 +8,5 @@ psycopg[binary]==3.3.6
 boto3==1.43.102
 openpyxl==3.1.5
 xlrd==2.0.2
+pyarrow==26.0.1
+duckdb==2.0.1

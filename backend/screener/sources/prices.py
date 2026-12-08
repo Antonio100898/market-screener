@@ -175,10 +175,31 @@ class YahooPriceProvider:
                 continue
         return PriceHistory(quote=q, closes=tuple(series), splits=tuple(sorted(splits)))
 
+    def exchange_rate(self, base_currency: str, counter_currency: str) -> Quote | None:
+        """The current rate: counter-currency units for one base unit (``USDJPY=X`` is
+        JPY per USD). A direct pair is preferred; an available inverse pair is inverted
+        explicitly and keeps its symbol in the source."""
+        base, counter = base_currency.strip().upper(), counter_currency.strip().upper()
+        if not (re.fullmatch(r"[A-Z]{3}", base) and re.fullmatch(r"[A-Z]{3}", counter)):
+            return None
+        if base == counter:
+            return Quote(Decimal(1), self._clock() if self._clock else datetime.now(tz=timezone.utc), "identity-fx")
+        direct = self.quote(f"{base}{counter}=X", expected_currency=counter)
+        if direct is not None:
+            return replace(direct, source=f"yahoo-fx:{base}{counter}=X")
+        inverse = self.quote(f"{counter}{base}=X", expected_currency=base)
+        if inverse is None or inverse.price <= 0:
+            return None
+        return replace(inverse, price=Decimal(1) / inverse.price, source=f"yahoo-fx:{counter}{base}=X:inverted")
+
     def exchange_rate_history(
         self, base_currency: str, counter_currency: str,
     ) -> PriceHistory | None:
         """Counter-currency units for one base unit, current and ten-year weekly.
+
+        Only the replay of retained market captures (``ingest.captured_assembly``) asks
+        for this: its recorded requests are these. Conversions use ``fx_rates`` for past
+        dates and ``exchange_rate`` for the current rate.
 
         `USDJPY=X`, for example, is JPY per USD. The direction is part of the
         method contract so callers never infer whether a provider pair needs to

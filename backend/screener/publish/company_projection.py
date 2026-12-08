@@ -12,6 +12,26 @@ from typing import Any, Iterable, Mapping, Sequence
 
 
 PROJECTION_REVISION = 1
+# Row fields set by the current quote and exchange rate (sync._set_quote, sync._set_fx_records,
+# sync.apply_price, price statistics, and the projection's market values). They live only in the
+# market table; a release stores the rest. Fiscal-year multiples (annual_ratios) are priced from
+# past closes and past rates, so they stay in the release.
+MARKET_FIELDS = frozenset({
+    "price", "price_asof", "price_session", "market_state", "market_timezone", "market_state_asof", "price_source",
+    "quote_refresh_warning", "fx", "valuation_fx", "fx_warning", "price_reporting_currency",
+    "pe", "ptbv", "dividend_yield", "price_stats",
+    "mcap", "mcapUsd", "priceUsd", "netNet", "pncav", "pe3", "dividendYield",
+})
+
+
+def split_market(row: Mapping[str, Any] | None) -> tuple[dict | None, dict | None]:
+    """(price-free fields, market fields) of one row; (None, None) for no row."""
+    if row is None:
+        return None, None
+    return ({key: value for key, value in row.items() if key not in MARKET_FIELDS},
+            {key: value for key, value in row.items() if key in MARKET_FIELDS})
+
+
 _METRICS = (("roe", False), ("roic", False), ("ronta", False),
             ("fcfRevenue", False), ("capexOcf", True), ("debtToEquity", True))
 

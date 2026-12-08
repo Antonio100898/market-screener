@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from pathlib import Path
 from uuid import uuid4
 
@@ -18,7 +19,8 @@ from screener.api import app as api
 from screener.api import company_query_api
 from screener.publish.company_projection import project_companies
 from screener.publish.company_queries import CompanyQuery, CompanyQueryRepository, InvalidQuery, QueryUnavailable, RestartQuery
-from screener.db.company_query_schema import QUERY_COLLATION, release_company_projection as p
+from screener.db.company_query_schema import QUERY_COLLATION, company_market, release_company_projection as p
+from screener.publish.display_publication import typed_projection
 from screener.scheduler.durable_jobs import DurableJobRepository
 from screener.db.postgres import (active_data_release, data_release, evidence_artifact, release_company,
                               release_company_lineage, release_company_source)
@@ -78,16 +80,13 @@ def storage(monkeypatch):
                     if canonical_only or not complete and index == len(rows) - 1:
                         continue
                     enriched = {**row, **projection}
-                    assumed = {**enriched, "assumption_mode": {"status": "APPLIED", "requested": True, "applied": ["debt"]}}
-                    connection.execute(p.insert().values(release_id=release, security_id=company.security_id,
-                        projection_revision=1, enriched_payload=enriched, assumed_payload=assumed if index == 0 else None,
-                        assumption_status="APPLIED" if index == 0 else "UNAVAILABLE", input_bundle_sha256=digest, universe_ordinal=index,
-                        ticker=row["ticker"], name=row.get("name") or "", sector=row.get("sector"), exchange=row.get("exchange"),
-                        profile=projection["profile"], search_hay=projection["hay"], index_memberships=projection["idx"],
-                        positive_eps_years=(projection["eps10"] or {}).get("positive"),
-                        net_net=projection["netNet"], market_cap=projection["mcapUsd"],
-                        price=projection["priceUsd"], off_high=row.get("price_stats", {}).get("pct_below_52w_high"), pe=projection["pe"], pe3=projection["pe3"],
-                        dividend_yield=projection["dividendYield"], return_quality=projection["returnQuality"]["score"]))
+                    assumed = {**enriched, "assumption_mode": {"status": "APPLIED", "requested": True, "applied": ["debt"],
+                                                               "basis_sha256": "b" * 64}}
+                    values = typed_projection(enriched, ordinal=index, security_id=company.security_id, input_bundle_sha256=digest,
+                                              assumed_row=assumed if index == 0 else None)
+                    market = values.pop("market")
+                    connection.execute(p.insert().values(release_id=release, **values))
+                    connection.execute(company_market.insert().values(release_id=release, security_id=company.security_id, **market))
                 connection.execute(update(data_release).where(data_release.c.release_id == release).values(published_at=NOW))
                 connection.execute(update(active_data_release).where(active_data_release.c.singleton_id == 1).values(release_id=release))
             return release
@@ -442,21 +441,28 @@ def test_page_source_assessment_is_bounded_and_has_indexed_sql_path(witnessed, m
     (Path(__file__).parents[4] / "local/query-validity-explain-2026-10-04.json").write_text(json.dumps(evidence, indent=2), encoding="utf-8")
 
 
-def test_live_market_fields_overlay_the_release_rows_queries_and_detail(storage, monkeypatch):
-    from screener.db.company_query_schema import live_market, live_market_state
+def test_market_rows_are_the_only_prices_and_queries_read_them(storage, monkeypatch):
+    from screener.db.company_query_schema import live_market_state
     engine, repository, release, _, selected, _ = storage
     first, other = selected[0].security_id, selected[1].security_id   # E carries the assumed view
     assert repository.status()["live_prices"]["status"] == "NOT_STARTED"
-    with engine.begin() as connection:
-        connection.execute(live_market.insert().values(release_id=release, security_id=first, price_asof=NOW, priced_at=NOW,
-            market_cap=6000.0, price=60.0, off_high=1.0, pe=12.0, pe3=12.0, dividend_yield=None, net_net=False,
-            patch={"price": 60, "pe": 12.0, "price_asof": "2026-01-02T15:00:00+00:00"},
-            assumed_patch={"price": 60, "price_asof": "2026-01-02T15:00:00+00:00"}))
+    with engine.connect() as connection:
+        stored = connection.execute(select(p.c.enriched_payload, p.c.assumed_payload).where(
+            p.c.release_id == release, p.c.security_id == first)).one()
+        published = connection.execute(select(company_market).where(company_market.c.security_id == first)).mappings().one()
+    # the release holds no price; its one market row holds the published price
+    assert not {"price", "pe", "mcapUsd", "pe3"} & (set(stored.enriched_payload) | set(stored.assumed_payload))
+    assert published["payload"]["price"] == 30 and published["repriced_at"] is None and published["market_cap"] == 3000
+    with engine.begin() as connection:   # what the live loop writes
+        connection.execute(update(company_market).where(company_market.c.security_id == first).values(
+            repriced_at=NOW, market_cap=6000.0, price=60.0, off_high=1.0, pe=12.0, pe3=12.0, dividend_yield=None, net_net=False,
+            payload={**published["payload"], "price": 60, "pe": 12.0, "price_asof": "2026-01-02T15:00:00+00:00"},
+            assumed_payload={**published["assumed_payload"], "price": 60, "price_asof": "2026-01-02T15:00:00+00:00"}))
         connection.execute(update(live_market_state).values(release_id=release, generation=7, updated_at=NOW, status="LIVE",
                                                              priced=1, excluded=0))
     status = repository.status()["live_prices"]
     assert (status["status"], status["generation"], status["priced"]) == ("LIVE", 7, 1)
-    # the list filters, sorts and shows the live values; the release itself is unchanged
+    # the list filters, sorts and shows the market row's values
     ranked = repository.list(CompanyQuery(sorts=(("pe", -1),), pe_min=11), release_id=release)
     live = next(row for row in ranked["rows"] if row["security_id"] == first)
     assert live["price"] == 60 and live["pe"] == 12.0 and live["price_asof"].startswith("2026-01-02")
@@ -466,10 +472,201 @@ def test_live_market_fields_overlay_the_release_rows_queries_and_detail(storage,
     rows = repository.rows(release_id=release, security_ids=[first, other])
     assert {row["security_id"]: row["price"] for row in rows["rows"]} == {first: 60, other: 30}
     assert rows["live_prices"]["generation"] == 7
-    with engine.connect() as connection:
-        assert connection.scalar(select(p.c.price).where(p.c.release_id == release, p.c.security_id == first)) == 30
     monkeypatch.setattr(company_query_api, "query_repository", lambda: repository)
     client = TestClient(api.app)
     body = client.get(f"/api/v1/companies/rows?release={release}&ids={first},{other}").json()
     assert sorted(row["security_id"] for row in body["rows"]) == sorted([first, other])
     assert client.get(f"/api/v1/companies/rows?release={release}&ids=x").status_code == 400
+
+
+def test_parent_assumed_views_are_reused_only_at_their_published_prices(storage):
+    from screener.publish.retained_release import parent_views
+    engine, _, release, _, selected, _ = storage
+    first = selected[0].security_id
+    basis, load = parent_views(engine, release)
+    view = json.loads(load([first])[first])
+    assert basis == {first: "b" * 64} and view["price"] == 30 and view["assumption_mode"]["status"] == "APPLIED"
+    with engine.begin() as connection:   # the live loop re-priced it: its prices no longer match the basis row
+        connection.execute(update(company_market).where(company_market.c.security_id == first).values(repriced_at=NOW))
+    basis, load = parent_views(engine, release)
+    assert basis == {} and load([first]) == {}
+
+
+class _Spark:
+    """Yahoo's spark endpoint over fixed answers; a symbol without one is left out of the answer."""
+
+    def __init__(self, prices, fail=()):
+        self.prices, self.fail, self.calls = prices, set(fail), []
+
+    def get(self, url, params):
+        symbols = params["symbols"].split(",")
+        self.calls.append(symbols)
+        if self.fail & set(symbols):
+            return type("Response", (), {"status_code": 500, "json": lambda _: {}})()
+        result = []
+        for symbol in symbols:
+            if symbol in self.prices:
+                price, currency, *stamp = self.prices[symbol]
+                stamp = stamp[0] if stamp else 1796256000
+                result.append({"symbol": symbol, "response": [{"meta": {
+                    "currency": currency, "regularMarketPrice": price, "regularMarketTime": stamp,
+                    "exchangeTimezoneName": "Asia/Tokyo"}, "timestamp": [stamp], "indicators": {"quote": [{"close": [price]}]}}]})
+        return type("Response", (), {"status_code": 200, "json": lambda _: {"spark": {"result": result}}})()
+
+
+def test_live_loop_reads_the_current_exchange_rate_and_withholds_usd_values_without_one(storage, tmp_path):
+    from screener.engine import store
+    from screener.publish import live_prices
+    from screener.sources.prices import Quote
+    engine, repository, release, _, selected, _ = storage
+    security = selected[0].security_id
+    base = {"cik": "0000000001", "ticker": "E", "listed": "y", "quote_currency": "JPY", "currency": "JPY",
+            "reporting_currency": "JPY", "shares": 1_000_000, "ttm_eps": 100.0, "sector": "Industrials"}
+    published = {"base": "USD", "counter": "JPY", "rate": 150.0, "asof": "2026-12-02T06:00:00+00:00", "source": "yahoo-fx:USDJPY=X"}
+    quote = Quote(price=Decimal("3000"), asof=datetime(2026, 12, 3, 0, 0, tzinfo=timezone.utc), source="yahoo")
+    store.connect(tmp_path / "s.db").close()
+    tokyo_morning = datetime(2026, 12, 3, 1, 0, tzinfo=timezone.utc)
+    http = _Spark({"E": (3000, "JPY"), "USDJPY=X": (160, "JPY")})
+    loop = live_prices.LivePrices(engine, tmp_path / "s.db", http=http, clock=lambda: tokyo_morning, log=lambda _: None)
+    loop.release_id = release
+    loop.members = {security: live_prices.Member(security, "E", "E", "JPY", "Asia/Tokyo", live_prices._pack(base), {},
+                                                 frozenset(), None, quote, {("USD", "JPY"): published})}
+
+    def market():
+        with engine.connect() as connection:
+            return connection.execute(select(company_market).where(company_market.c.release_id == release,
+                                                                   company_market.c.security_id == security)).mappings().one()
+
+    loop.cycle()   # the quote did not move; the rate did, in the same request
+    assert any("USDJPY=X" in call and "E" in call for call in http.calls)
+    row = market()
+    assert row["market_cap"] == pytest.approx(3000 * 1_000_000 / 160) and row["price"] == pytest.approx(3000 / 160)
+    assert row["payload"]["fx"] == {"base": "USD", "counter": "JPY", "rate": 160.0,
+                                    "asof": "2026-12-03T00:00:00+00:00", "source": "yahoo-fx:USDJPY=X"}
+    assert row["payload"]["pe"] == 30.0 and row["repriced_at"] is not None
+    listed = next(item for item in repository.list(CompanyQuery(), release_id=release)["rows"] if item["security_id"] == security)
+    assert listed["mcapUsd"] == pytest.approx(row["market_cap"]) and listed["fx"]["rate"] == 160.0
+
+    http.prices = {"E": (3000, "JPY"), "JPYUSD=X": (0.008, "USD")}   # only the inverse pair is quoted
+    loop.cycle()
+    assert market()["payload"]["fx"]["source"] == "yahoo-fx:JPYUSD=X:inverted"
+    assert market()["market_cap"] == pytest.approx(3000 * 1_000_000 * 0.008)
+
+    http.prices = {"E": (3000, "JPY")}   # Yahoo answers without a rate: USD values are withheld, not guessed
+    loop.cycle()
+    row = market()
+    assert row["market_cap"] is None and row["price"] is None and "fx" not in row["payload"]
+    assert row["payload"]["pe"] == 30.0 and row["payload"]["price"] == 3000.0   # same-currency P/E needs no rate
+
+
+def test_rates_follow_today_while_any_market_trades_and_closed_markets_keep_their_price(storage, tmp_path):
+    from screener.engine import store
+    from screener.publish import live_prices
+    from screener.sources.prices import Quote
+    engine, _, release, _, selected, _ = storage
+    tokyo, new_york = selected[0].security_id, selected[1].security_id
+    stamp = datetime(2026, 12, 2, 14, 0, tzinfo=timezone.utc)
+    japanese = {"cik": "0000000001", "ticker": "E", "listed": "y", "quote_currency": "JPY", "currency": "JPY",
+                "reporting_currency": "JPY", "shares": 1_000_000, "ttm_eps": 100.0, "sector": "Industrials"}
+    american = {"cik": "0000000002", "ticker": "A", "listed": "y", "shares": 100, "ttm_eps": 2.0, "sector": "Energy"}
+    published = {"base": "USD", "counter": "JPY", "rate": 150.0, "asof": "2026-12-01T06:00:00+00:00", "source": "yahoo-fx:USDJPY=X"}
+    store.connect(tmp_path / "s.db").close()
+    new_york_morning = datetime(2026, 12, 2, 15, 0, tzinfo=timezone.utc)   # 00:00 in Tokyo: its market is closed
+    http = _Spark({"A": (30, "USD"), "USDJPY=X": (160, "JPY")})
+    loop = live_prices.LivePrices(engine, tmp_path / "s.db", http=http, clock=lambda: new_york_morning, log=lambda _: None)
+    loop.release_id = release
+    loop.members = {
+        tokyo: live_prices.Member(tokyo, "E", "E", "JPY", "Asia/Tokyo", live_prices._pack(japanese), {}, frozenset(), None,
+                                  Quote(price=Decimal("3000"), asof=stamp, source="yahoo"), {("USD", "JPY"): published}),
+        new_york: live_prices.Member(new_york, "A", "A", "USD", "America/New_York", live_prices._pack(american), {},
+                                     frozenset(), None, Quote(price=Decimal("30"), asof=stamp, source="yahoo"), {})}
+    loop.cycle()
+    assert "USDJPY=X" in http.calls[0] and "E" not in http.calls[0]   # a closed market's quote is not asked for
+    with engine.connect() as connection:
+        row = connection.execute(select(company_market).where(company_market.c.security_id == tokyo)).mappings().one()
+    assert row["payload"]["price"] == 3000.0 and row["payload"]["price_asof"] == stamp.isoformat()
+    assert row["market_cap"] == pytest.approx(3000 * 1_000_000 / 160) and row["payload"]["fx"]["rate"] == 160.0
+
+
+def _counted(loop):
+    """The number of market rows each cycle writes."""
+    written, store_rows = [], loop._store
+    loop._store = lambda values: written.append(len(values)) or store_rows(values)
+    return written
+
+
+def test_failed_rate_requests_use_the_export_cached_rate_rule_then_withhold(storage, tmp_path, monkeypatch):
+    from screener.engine import store
+    from screener.publish import live_prices
+    from screener.sources.prices import Quote
+    engine, _, release, _, selected, _ = storage
+    tokyo, new_york = selected[0].security_id, selected[1].security_id
+    monkeypatch.setattr(live_prices, "BATCH", 1)   # one symbol per request: the rate's request fails alone
+    stamp = datetime(2026, 12, 2, 14, 0, tzinfo=timezone.utc)
+    japanese = {"cik": "0000000001", "ticker": "E", "listed": "y", "quote_currency": "JPY", "currency": "JPY",
+                "reporting_currency": "JPY", "shares": 1_000_000, "ttm_eps": 100.0, "sector": "Industrials"}
+    american = {"cik": "0000000002", "ticker": "A", "listed": "y", "shares": 100, "ttm_eps": 2.0, "sector": "Energy"}
+    published = {"base": "USD", "counter": "JPY", "rate": 150.0, "asof": "2026-12-01T06:00:00+00:00", "source": "yahoo-fx:USDJPY=X"}
+    store.connect(tmp_path / "s.db").close()
+    clock = [datetime(2026, 12, 3, 15, 0, tzinfo=timezone.utc)]   # New York open, Tokyo closed
+    http = _Spark({"A": (30, "USD"), "USDJPY=X": (160, "JPY")})
+    loop = live_prices.LivePrices(engine, tmp_path / "s.db", http=http, clock=lambda: clock[0], log=lambda _: None)
+    loop.release_id = release
+    loop.members = {
+        tokyo: live_prices.Member(tokyo, "E", "E", "JPY", "Asia/Tokyo", live_prices._pack(japanese), {}, frozenset(), None,
+                                  Quote(price=Decimal("3000"), asof=stamp, source="yahoo"), {("USD", "JPY"): published}),
+        new_york: live_prices.Member(new_york, "A", "A", "USD", "America/New_York", live_prices._pack(american), {},
+                                     frozenset(), None, Quote(price=Decimal("30"), asof=stamp, source="yahoo"), {})}
+    written = _counted(loop)
+
+    def market():
+        with engine.connect() as connection:
+            return connection.execute(select(company_market).where(company_market.c.security_id == tokyo)).mappings().one()
+
+    loop.cycle()
+    assert market()["market_cap"] == pytest.approx(3000 * 1_000_000 / 160)
+    http.prices["USDJPY=X"] = (160, "JPY", 1796256000 + 3600)   # a newer time, the same rate
+    loop.cycle()
+    assert written == [2, 0]   # neither row changed: none is rewritten
+    http.fail = {"USDJPY=X"}   # the rate's request fails, the stock quote's does not
+    for day in (4, 7):
+        clock[0] = datetime(2026, 12, day, 15, 0, tzinfo=timezone.utc)
+        loop.cycle()
+        assert loop.members[tokyo].rates[("USD", "JPY")]["cached"] is True     # the export's rule, its mark kept
+        assert market()["market_cap"] == pytest.approx(3000 * 1_000_000 / 160)
+        assert market()["payload"]["fx"]["cached"] is True                    # the served row discloses it
+    clock[0] = datetime(2026, 12, 14, 15, 0, tzinfo=timezone.utc)          # older than the rule allows
+    loop.cycle()
+    row = market()
+    assert row["market_cap"] is None and "fx" not in row["payload"] and row["payload"]["price"] == 3000.0
+    # the first cached cycle stores the cached rate's time (its last read); the next changes nothing
+    assert written[2:] == [1, 0, 1]
+    with engine.connect() as connection:
+        from screener.db.company_query_schema import live_market_state
+        assert "failed" in connection.scalar(select(live_market_state.c.note))
+
+
+def test_companies_outside_live_pricing_keep_their_price_and_follow_todays_usd_rate(storage, tmp_path):
+    from screener.engine import store
+    from screener.publish import live_prices
+    engine, repository, release, rows, selected, publish = storage
+    fx = {"base": "USD", "counter": "JPY", "rate": 150.0, "asof": "2026-12-01T06:00:00+00:00", "source": "yahoo-fx:USDJPY=X"}
+    japanese = [{**row, "price": 3000, "quote_currency": "JPY", "currency": "JPY", "reporting_currency": "JPY", "fx": fx}
+                for row in rows]
+    child = publish(japanese, parent=release)
+    store.connect(tmp_path / "s.db").close()   # no stored snapshot re-prices: every company is outside live pricing
+    http = _Spark({"USDJPY=X": (160, "JPY")})
+    loop = live_prices.LivePrices(engine, tmp_path / "s.db", http=http,
+                                  clock=lambda: datetime(2026, 12, 3, 15, 0, tzinfo=timezone.utc), log=lambda _: None)
+    written = _counted(loop)
+    loop.cycle()
+    assert not loop.members and len(loop.followers) == len(rows) and http.calls == [["USDJPY=X"]]
+    listed = {row["ticker"]: row for row in repository.list(CompanyQuery(), release_id=child)["rows"]}
+    assert listed["E"]["price"] == 3000 and listed["E"]["pe"] == 5            # local price and valuation stay
+    assert listed["E"]["mcapUsd"] == pytest.approx(3000 * 100 / 160) and listed["E"]["priceUsd"] == pytest.approx(3000 / 160)
+    assert listed["E"]["fx"]["rate"] == 160.0
+    assumed = repository.detail(ticker="E", release_id=child)["row"]
+    assert assumed["fx"]["rate"] == 160.0 and assumed["mcapUsd"] == pytest.approx(3000 * 100 / 160)
+    http.prices["USDJPY=X"] = (160, "JPY", 1796256000 + 3600)   # a newer time, the same rate
+    loop.cycle()
+    assert written == [len(rows), 0]

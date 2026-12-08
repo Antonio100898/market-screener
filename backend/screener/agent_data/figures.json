@@ -1,0 +1,666 @@
+[
+ {
+  "name": "revenue",
+  "table": "annual",
+  "unit": "currency",
+  "may_be": "missing",
+  "meaning": "Revenue for the fiscal year as filed: the total revenue line, or the sector top line for banks, insurers, REITs and utilities.",
+  "notes": ""
+ },
+ {
+  "name": "net_income",
+  "table": "annual",
+  "unit": "currency",
+  "may_be": "missing",
+  "meaning": "Net income for the fiscal year attributable to the parent company; profit including minority interests only when that is all the company filed.",
+  "notes": ""
+ },
+ {
+  "name": "eps",
+  "table": "annual",
+  "unit": "currency/share",
+  "may_be": "missing",
+  "meaning": "Diluted earnings per share for the fiscal year as filed (basic when no diluted figure is filed, usual for Japanese filers), restated for later stock splits.",
+  "notes": "The sources table names the tag."
+ },
+ {
+  "name": "weighted_shares",
+  "table": "annual",
+  "unit": "shares",
+  "may_be": "missing",
+  "meaning": "Weighted-average diluted share count for the fiscal year (basic when diluted is not filed), restated for later stock splits.",
+  "notes": ""
+ },
+ {
+  "name": "gross_profit",
+  "table": "annual",
+  "unit": "currency",
+  "may_be": "missing",
+  "meaning": "Gross profit for the fiscal year as filed.",
+  "notes": ""
+ },
+ {
+  "name": "operating_income",
+  "table": "annual",
+  "unit": "currency",
+  "may_be": "missing",
+  "meaning": "Operating income for the fiscal year as filed.",
+  "notes": ""
+ },
+ {
+  "name": "dividends_per_share",
+  "table": "annual",
+  "unit": "currency/share",
+  "may_be": "missing",
+  "meaning": "Common dividends per share for the fiscal year as filed (paid or declared), restated for later stock splits.",
+  "notes": "Latest ten fiscal years only."
+ },
+ {
+  "name": "dividends_paid",
+  "table": "annual",
+  "unit": "currency",
+  "may_be": "missing",
+  "meaning": "Cash dividends paid in the fiscal year, from the cash-flow statement (common dividends when filed separately).",
+  "notes": "Latest ten fiscal years only."
+ },
+ {
+  "name": "operating_cash_flow",
+  "table": "annual",
+  "unit": "currency",
+  "may_be": "missing",
+  "meaning": "Net cash from operating activities for the fiscal year as filed.",
+  "notes": "This and the other cash-flow figures cover at most the latest eleven fiscal years."
+ },
+ {
+  "name": "capital_expenditure",
+  "table": "annual",
+  "unit": "currency",
+  "may_be": "missing",
+  "meaning": "Total capital expenditure for the fiscal year, as a positive number: cash paid for property, plant and equipment; for a few filers segment additions to long-lived assets, which may be accrual-based.",
+  "notes": "The sources table names the tag."
+ },
+ {
+  "name": "depreciation_amortization",
+  "table": "annual",
+  "unit": "currency",
+  "may_be": "missing",
+  "meaning": "Depreciation, depletion and amortization for the fiscal year as filed.",
+  "notes": ""
+ },
+ {
+  "name": "stock_compensation",
+  "table": "annual",
+  "unit": "currency",
+  "may_be": "missing",
+  "meaning": "Share-based compensation for the fiscal year from the cash-flow statement, as a positive number.",
+  "notes": ""
+ },
+ {
+  "name": "share_repurchases",
+  "table": "annual",
+  "unit": "currency",
+  "may_be": "missing",
+  "meaning": "Cash paid to repurchase shares in the fiscal year, as a positive number. Not part of free cash flow.",
+  "notes": ""
+ },
+ {
+  "name": "free_cash_flow",
+  "table": "annual",
+  "unit": "currency",
+  "may_be": "missing",
+  "meaning": "operating_cash_flow - capital_expenditure, both for the same fiscal period; empty when capital expenditure is not a cash-payment figure.",
+  "notes": ""
+ },
+ {
+  "name": "free_cash_flow_per_share",
+  "table": "annual",
+  "unit": "currency/share",
+  "may_be": "missing",
+  "meaning": "free_cash_flow / the fiscal year's weighted-average diluted share count, restated for later stock splits.",
+  "notes": ""
+ },
+ {
+  "name": "free_cash_flow_after_stock_compensation",
+  "table": "annual",
+  "unit": "currency",
+  "may_be": "missing",
+  "meaning": "free_cash_flow - stock_compensation, same fiscal period.",
+  "notes": ""
+ },
+ {
+  "name": "free_cash_flow_after_acquisitions",
+  "table": "annual",
+  "unit": "currency",
+  "may_be": "missing",
+  "meaning": "free_cash_flow - cash paid for business acquisitions, same fiscal period.",
+  "notes": ""
+ },
+ {
+  "name": "expanded_free_cash_flow",
+  "table": "annual",
+  "unit": "currency",
+  "may_be": "missing",
+  "meaning": "free_cash_flow - cash invested in capitalized software and acquired intangibles, same fiscal period.",
+  "notes": ""
+ },
+ {
+  "name": "earnings_after_total_capex",
+  "table": "annual",
+  "unit": "currency",
+  "may_be": "missing",
+  "meaning": "Net income available to common shareholders + depreciation_amortization - capital_expenditure, all for the same fiscal period.",
+  "notes": "A floor for owner earnings: all capex is treated as maintenance."
+ },
+ {
+  "name": "gross_margin",
+  "table": "annual",
+  "unit": "%",
+  "may_be": "missing",
+  "meaning": "gross_profit / revenue * 100, same period; empty when revenue is not positive.",
+  "notes": ""
+ },
+ {
+  "name": "net_margin",
+  "table": "annual",
+  "unit": "%",
+  "may_be": "missing",
+  "meaning": "net_income / revenue * 100; empty when revenue is not positive.",
+  "notes": ""
+ },
+ {
+  "name": "operating_margin",
+  "table": "annual",
+  "unit": "%",
+  "may_be": "missing",
+  "meaning": "operating_income / revenue * 100; empty when revenue is not positive.",
+  "notes": ""
+ },
+ {
+  "name": "current_ratio",
+  "table": "annual",
+  "unit": "x",
+  "may_be": "missing",
+  "meaning": "Current assets / current liabilities at fiscal year end.",
+  "notes": ""
+ },
+ {
+  "name": "common_equity",
+  "table": "annual, companies",
+  "unit": "currency",
+  "may_be": "missing",
+  "meaning": "Common shareholders' equity. annual: parent stockholders' equity less preferred stock at fiscal year end, only when positive. companies: total assets - total liabilities - preferred stock - minority interests - temporary equity at balance_sheet_date. Japanese GAAP filers: the filed shareholders' equity of the common.",
+  "notes": ""
+ },
+ {
+  "name": "return_on_equity",
+  "table": "annual, companies",
+  "unit": "%",
+  "may_be": "missing",
+  "meaning": "net_income / average common_equity (start and end of the fiscal year) * 100; empty when year-end or average equity is not positive. companies: the value for the latest fiscal year with both net income and revenue of at least 1,000,000.",
+  "notes": ""
+ },
+ {
+  "name": "return_on_book",
+  "table": "annual",
+  "unit": "%",
+  "may_be": "missing",
+  "meaning": "net_income / year-end common_equity * 100; empty when equity is not positive.",
+  "notes": ""
+ },
+ {
+  "name": "net_tangible_assets",
+  "table": "annual",
+  "unit": "currency",
+  "may_be": "missing",
+  "meaning": "Year-end common_equity - goodwill - other intangible assets; present only when positive.",
+  "notes": ""
+ },
+ {
+  "name": "return_on_net_tangible_assets",
+  "table": "annual",
+  "unit": "%",
+  "may_be": "missing",
+  "meaning": "net_income / year-end net_tangible_assets * 100; empty when they are not positive.",
+  "notes": "Not the same as ronta."
+ },
+ {
+  "name": "debt",
+  "table": "annual, companies",
+  "unit": "currency",
+  "may_be": "missing, estimated",
+  "meaning": "Borrowings: the filed total debt, else long-term plus short-term debt including current maturities. Excludes operating lease liabilities. annual: at fiscal year end, only when common_equity is positive. companies: at balance_sheet_date.",
+  "notes": "companies: estimated (assumed 0) when assumptions lists debt or short_term_debt."
+ },
+ {
+  "name": "debt_to_equity",
+  "table": "annual, companies",
+  "unit": "x",
+  "may_be": "missing",
+  "meaning": "debt / common_equity; empty when equity is not positive or debt is negative or above total assets. annual: fiscal year end; companies: balance_sheet_date.",
+  "notes": "A ratio, not a percent: 0.5 means debt is half of equity."
+ },
+ {
+  "name": "sales_per_share",
+  "table": "annual",
+  "unit": "currency/share",
+  "may_be": "missing",
+  "meaning": "revenue / the fiscal year's weighted-average diluted share count, restated for later stock splits.",
+  "notes": ""
+ },
+ {
+  "name": "bvps",
+  "table": "annual, companies",
+  "unit": "currency/share",
+  "may_be": "missing",
+  "meaning": "Book value per share: common_equity / shares. annual: year-end equity / that year's weighted-average diluted share count, restated for later stock splits. companies: equity / shares outstanding at balance_sheet_date.",
+  "notes": ""
+ },
+ {
+  "name": "tbvps",
+  "table": "annual, companies",
+  "unit": "currency/share",
+  "may_be": "missing",
+  "meaning": "Tangible book value per share: (common_equity - goodwill - other intangibles) / the same share count as bvps. Can be negative.",
+  "notes": ""
+ },
+ {
+  "name": "normalized_tax_rate",
+  "table": "annual",
+  "unit": "%",
+  "may_be": "missing",
+  "meaning": "Median of the filed effective tax rates (income tax / pretax income, same period, pretax positive, rate 0-50%) of this fiscal year and up to two prior years.",
+  "notes": ""
+ },
+ {
+  "name": "nopat",
+  "table": "annual",
+  "unit": "currency",
+  "may_be": "missing",
+  "meaning": "operating_income * (1 - normalized_tax_rate / 100).",
+  "notes": "Empty for pass-through or persistently untaxed companies."
+ },
+ {
+  "name": "invested_capital",
+  "table": "annual",
+  "unit": "currency",
+  "may_be": "missing",
+  "meaning": "Average of fiscal year start and end of: total assets - non-interest-bearing current liabilities (current liabilities - short-term debt) - cash - short-term investments.",
+  "notes": "Empty when it is under 2% of capital_including_cash."
+ },
+ {
+  "name": "capital_including_cash",
+  "table": "annual",
+  "unit": "currency",
+  "may_be": "missing",
+  "meaning": "Average of fiscal year start and end of: total assets - non-interest-bearing current liabilities.",
+  "notes": ""
+ },
+ {
+  "name": "net_tangible_operating_assets",
+  "table": "annual",
+  "unit": "currency",
+  "may_be": "missing",
+  "meaning": "Average of fiscal year start and end of: invested capital (as in invested_capital) - goodwill - other intangibles - noncurrent investments + current operating lease liability.",
+  "notes": ""
+ },
+ {
+  "name": "nopat_roic",
+  "table": "annual, companies",
+  "unit": "%",
+  "may_be": "missing, estimated",
+  "meaning": "nopat / invested_capital * 100. companies: the latest fiscal year's value.",
+  "notes": "annual: basis=estimated when an input was assumed."
+ },
+ {
+  "name": "nopat_return_including_cash",
+  "table": "annual",
+  "unit": "%",
+  "may_be": "missing, estimated",
+  "meaning": "nopat / capital_including_cash * 100.",
+  "notes": ""
+ },
+ {
+  "name": "ronta",
+  "table": "annual, companies",
+  "unit": "%",
+  "may_be": "missing, estimated",
+  "meaning": "nopat / net_tangible_operating_assets * 100; empty when that average is not positive. companies: the latest fiscal year's value.",
+  "notes": "Not the same as return_on_net_tangible_assets."
+ },
+ {
+  "name": "lease_neutral_ronta",
+  "table": "annual",
+  "unit": "%",
+  "may_be": "missing, estimated",
+  "meaning": "ronta with operating-lease right-of-use assets removed from the denominator after lease accounting began.",
+  "notes": ""
+ },
+ {
+  "name": "total_assets",
+  "table": "companies",
+  "unit": "currency",
+  "may_be": "missing",
+  "meaning": "Total assets as filed.",
+  "notes": ""
+ },
+ {
+  "name": "total_liabilities",
+  "table": "companies",
+  "unit": "currency",
+  "may_be": "missing",
+  "meaning": "Total liabilities as filed.",
+  "notes": ""
+ },
+ {
+  "name": "current_assets",
+  "table": "companies",
+  "unit": "currency",
+  "may_be": "missing",
+  "meaning": "Current assets as filed.",
+  "notes": ""
+ },
+ {
+  "name": "current_liabilities",
+  "table": "companies",
+  "unit": "currency",
+  "may_be": "missing",
+  "meaning": "Current liabilities as filed.",
+  "notes": ""
+ },
+ {
+  "name": "cash",
+  "table": "companies",
+  "unit": "currency",
+  "may_be": "missing",
+  "meaning": "Cash and cash equivalents; the plain cash line only, never a total that includes restricted cash.",
+  "notes": ""
+ },
+ {
+  "name": "short_term_investments",
+  "table": "companies",
+  "unit": "currency",
+  "may_be": "missing",
+  "meaning": "Short-term investments as filed.",
+  "notes": ""
+ },
+ {
+  "name": "receivables",
+  "table": "companies",
+  "unit": "currency",
+  "may_be": "missing",
+  "meaning": "Current receivables as filed.",
+  "notes": ""
+ },
+ {
+  "name": "inventory",
+  "table": "companies",
+  "unit": "currency",
+  "may_be": "missing",
+  "meaning": "Inventory as filed.",
+  "notes": ""
+ },
+ {
+  "name": "goodwill",
+  "table": "companies",
+  "unit": "currency",
+  "may_be": "missing",
+  "meaning": "Goodwill as filed.",
+  "notes": ""
+ },
+ {
+  "name": "intangibles",
+  "table": "companies",
+  "unit": "currency",
+  "may_be": "missing",
+  "meaning": "Intangible assets other than goodwill as filed.",
+  "notes": ""
+ },
+ {
+  "name": "preferred_stock",
+  "table": "companies",
+  "unit": "currency",
+  "may_be": "missing",
+  "meaning": "Preferred stock as filed.",
+  "notes": ""
+ },
+ {
+  "name": "noncontrolling_interest",
+  "table": "companies",
+  "unit": "currency",
+  "may_be": "missing",
+  "meaning": "Minority (noncontrolling) interests in equity as filed.",
+  "notes": ""
+ },
+ {
+  "name": "long_term_debt",
+  "table": "companies",
+  "unit": "currency",
+  "may_be": "missing, estimated",
+  "meaning": "Long-term debt due after one year as filed.",
+  "notes": "Estimated (0) when assumptions lists debt."
+ },
+ {
+  "name": "short_term_debt",
+  "table": "companies",
+  "unit": "currency",
+  "may_be": "missing, estimated",
+  "meaning": "Short-term borrowings plus current maturities of long-term debt.",
+  "notes": "Estimated (0) when assumptions lists debt or short_term_debt."
+ },
+ {
+  "name": "operating_lease_liability",
+  "table": "companies",
+  "unit": "currency",
+  "may_be": "missing",
+  "meaning": "Operating lease liability as filed.",
+  "notes": ""
+ },
+ {
+  "name": "lease_adjusted_debt",
+  "table": "companies",
+  "unit": "currency",
+  "may_be": "missing, estimated",
+  "meaning": "debt + operating_lease_liability.",
+  "notes": ""
+ },
+ {
+  "name": "net_cash",
+  "table": "companies",
+  "unit": "currency",
+  "may_be": "missing",
+  "meaning": "cash + short_term_investments - debt; only when both are filed at balance_sheet_date.",
+  "notes": "Can be negative."
+ },
+ {
+  "name": "shares",
+  "table": "companies",
+  "unit": "shares",
+  "may_be": "missing",
+  "meaning": "Common shares outstanding: the latest balance-sheet count, else the cover-page count, else the latest weighted-average count.",
+  "notes": ""
+ },
+ {
+  "name": "ncavps",
+  "table": "companies",
+  "unit": "currency/share",
+  "may_be": "missing",
+  "meaning": "Net current asset value per share: (current assets - total liabilities - preferred stock - minority interests - temporary equity) / shares.",
+  "notes": "Can be negative."
+ },
+ {
+  "name": "goodwill_and_intangibles_to_common_equity",
+  "table": "companies",
+  "unit": "%",
+  "may_be": "missing",
+  "meaning": "(goodwill + intangibles) / common_equity * 100; empty when equity is not positive.",
+  "notes": ""
+ },
+ {
+  "name": "ttm_revenue",
+  "table": "companies",
+  "unit": "currency",
+  "may_be": "missing, estimated",
+  "meaning": "Revenue over the trailing twelve months: last fiscal year + current year to date - prior year to date; the last fiscal year alone when no newer quarter fits.",
+  "notes": "ttm_revenue_basis names the window; it starts with 'estimate:' when year-to-date figures were scaled to 12 months (new listings)."
+ },
+ {
+  "name": "ttm_net_income",
+  "table": "companies",
+  "unit": "currency",
+  "may_be": "missing, estimated",
+  "meaning": "Net income over the trailing twelve months, built like ttm_revenue.",
+  "notes": "Window: ttm_net_income_basis."
+ },
+ {
+  "name": "ttm_operating_income",
+  "table": "companies",
+  "unit": "currency",
+  "may_be": "missing, estimated",
+  "meaning": "Operating income over the trailing twelve months, built like ttm_revenue.",
+  "notes": "Window: ttm_operating_income_basis."
+ },
+ {
+  "name": "ttm_eps",
+  "table": "companies",
+  "unit": "currency/share",
+  "may_be": "missing, estimated",
+  "meaning": "Diluted EPS over the trailing twelve months, built like ttm_revenue, restated for later stock splits.",
+  "notes": "Window: ttm_eps_basis."
+ },
+ {
+  "name": "ttm_operating_cash_flow",
+  "table": "companies",
+  "unit": "currency",
+  "may_be": "missing, estimated",
+  "meaning": "Operating cash flow over the trailing twelve months, built like ttm_revenue.",
+  "notes": "Window: ttm_cash_flow_basis."
+ },
+ {
+  "name": "ttm_capital_expenditure",
+  "table": "companies",
+  "unit": "currency",
+  "may_be": "missing, estimated",
+  "meaning": "Capital expenditure over the same trailing window as ttm_operating_cash_flow; empty when the windows differ.",
+  "notes": ""
+ },
+ {
+  "name": "ttm_free_cash_flow",
+  "table": "companies",
+  "unit": "currency",
+  "may_be": "missing, estimated",
+  "meaning": "ttm_operating_cash_flow - ttm_capital_expenditure.",
+  "notes": ""
+ },
+ {
+  "name": "ttm_net_margin",
+  "table": "companies",
+  "unit": "%",
+  "may_be": "missing, estimated",
+  "meaning": "ttm_net_income / ttm_revenue * 100; only when both cover the same window and ttm_revenue is at least 1,000,000.",
+  "notes": ""
+ },
+ {
+  "name": "ttm_operating_margin",
+  "table": "companies",
+  "unit": "%",
+  "may_be": "missing, estimated",
+  "meaning": "ttm_operating_income / ttm_revenue * 100, same conditions as ttm_net_margin.",
+  "notes": ""
+ },
+ {
+  "name": "ttm_fcf_margin",
+  "table": "companies",
+  "unit": "%",
+  "may_be": "missing, estimated",
+  "meaning": "ttm_free_cash_flow / ttm_revenue * 100, same conditions as ttm_net_margin.",
+  "notes": ""
+ },
+ {
+  "name": "nopat_roic_estimate",
+  "table": "companies",
+  "unit": "%",
+  "may_be": "missing, estimated",
+  "meaning": "Lower-bound nopat_roic for the latest fiscal year, with unreported short-term investments, goodwill, intangibles or noncurrent investments counted as 0. Present only when the strict nopat_roic or ronta is empty.",
+  "notes": "Return Quality gives it 75% credit."
+ },
+ {
+  "name": "ronta_estimate",
+  "table": "companies",
+  "unit": "%",
+  "may_be": "missing, estimated",
+  "meaning": "Lower-bound ronta, same rule as nopat_roic_estimate.",
+  "notes": "Return Quality gives it 75% credit."
+ },
+ {
+  "name": "return_quality",
+  "table": "companies",
+  "unit": "score",
+  "may_be": "",
+  "meaning": "0-100 score. Inputs, each percentile-ranked among the release's companies that have it: latest return_on_equity, nopat_roic and ronta (an estimate stands in for a missing value at 75% credit), 10-year median free_cash_flow / revenue, and, lower is better, 10-year median capital_expenditure / operating_cash_flow and debt_to_equity. Weights: nopat_roic, ronta 15.83 each; FCF/revenue 22.5; capex/OCF 20; return_on_equity 15.83 and debt_to_equity 10, but 5.83 and 20 when debt_to_equity is at least 1 or missing. Then divided by 1 + min(debt_to_equity, 1) (by 2 when debt_to_equity is missing) and by 1 + median capex/OCF / 100.",
+  "notes": "A missing input earns 0 but keeps its weight. Score 0 when operating cash flow, free cash flow or the capex/OCF median is missing."
+ },
+ {
+  "name": "price",
+  "table": "market",
+  "unit": "currency/share",
+  "may_be": "missing",
+  "meaning": "Last traded price in quote_currency, per receipt for depositary receipts.",
+  "notes": ""
+ },
+ {
+  "name": "price_usd",
+  "table": "market",
+  "unit": "USD/share",
+  "may_be": "missing",
+  "meaning": "price in USD: price / usd_rate; equal to price when quote_currency is USD; empty when no usable rate.",
+  "notes": ""
+ },
+ {
+  "name": "market_cap_usd",
+  "table": "market",
+  "unit": "USD",
+  "may_be": "missing",
+  "meaning": "price * companies.shares, in USD like price_usd.",
+  "notes": ""
+ },
+ {
+  "name": "pe",
+  "table": "market",
+  "unit": "x",
+  "may_be": "missing",
+  "meaning": "Price / ttm_eps (trailing twelve months, diluted). Never forward. Empty when ttm_eps is not positive, no exchange rate is available, the EPS and the share count describe different securities, or the newest ttm_eps period ends more than 450 days before the price date.",
+  "notes": "Rounded to 0.01. When ttm_eps_basis starts with 'estimate:' the P/E rests on an estimate."
+ },
+ {
+  "name": "ptbv",
+  "table": "market",
+  "unit": "x",
+  "may_be": "missing",
+  "meaning": "Price / tbvps (companies). Empty when tbvps is not positive, tangible book is withheld, the EPS and share count describe different securities, or the oldest balance-sheet input of tangible book is more than 450 days older than the price.",
+  "notes": "Rounded to 0.01."
+ },
+ {
+  "name": "pe3",
+  "table": "market",
+  "unit": "x",
+  "may_be": "missing",
+  "meaning": "Price / average eps of the three newest fiscal years. Empty with fewer than three years, a non-positive average, no eps for latest_fy, or a newest year more than two years before the price year.",
+  "notes": "A year whose eps is listed but empty counts as 0."
+ },
+ {
+  "name": "dividend_yield",
+  "table": "market",
+  "unit": "%",
+  "may_be": "missing",
+  "meaning": "dividends_per_share of the company's newest fiscal year / price * 100. Empty when that year has no dividends_per_share or it is negative, the EPS and share count describe different securities, or the year ended more than 450 days before the price date.",
+  "notes": ""
+ },
+ {
+  "name": "net_net",
+  "table": "market",
+  "unit": "boolean",
+  "may_be": "",
+  "meaning": "True when ncavps is positive and price is at most ncavps; false otherwise, including when either is missing.",
+  "notes": ""
+ }
+]

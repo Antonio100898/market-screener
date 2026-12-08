@@ -14,7 +14,7 @@ from sqlalchemy import func, select, text, update
 from sqlalchemy.exc import IntegrityError
 
 from screener.storage.artifacts import SqlArtifactRepository, store_evidence
-from screener.db.company_query_schema import release_company_projection as p
+from screener.db.company_query_schema import company_market, company_projection_live as live, release_company_projection as p
 from screener.publish.display_publication import CAPTURE_FIELDS, DisplayCompanyInput, DisplayReleasePreparer, canonical_bytes, capture_fields, joined_rows
 from screener.scheduler.durable_jobs import LeaseLost
 from screener.storage.object_store import ImmutableObjectStore, create_s3_client
@@ -83,8 +83,10 @@ def test_full_display_child_and_commit_before_retry_pins_outputs(storage):
     # Caller mutation after capture cannot affect pinned outputs.
     company.strict_row["price"] = 999
     with engine.connect() as connection:
-        row = connection.execute(select(p).where(p.c.release_id == second.release_id)).mappings().one()
+        row = connection.execute(select(live).where(live.c.release_id == second.release_id)).mappings().one()
         assert row["price"] == row["enriched_payload"]["price"] == 10
+        released = connection.execute(select(p.c.enriched_payload, p.c.assumed_payload).where(p.c.release_id == second.release_id)).one()
+        assert "price" not in released.enriched_payload and "price" not in released.assumed_payload
         assert row["assumption_status"] == "APPLIED"
         assert row["assumed_payload"]["price"] == 10
     _, _, changed, _ = _prepared(storage, snapshot, source_id, price=12)
@@ -97,8 +99,8 @@ def test_full_display_child_and_commit_before_retry_pins_outputs(storage):
         repo.publish_display(lease, request_key="display", expected_parent_release_id=first.release_id,
                              candidate_ids=[candidate.candidate_id], prepared=changed, object_store=objects)
     with engine.connect() as connection:
-        assert connection.scalar(select(p.c.price).where(p.c.release_id == second.release_id)) == 10
-        assert connection.scalar(select(p.c.price).where(p.c.release_id == third.release_id)) == 12
+        assert connection.scalar(select(company_market.c.price).where(company_market.c.release_id == second.release_id)) == 10
+        assert connection.scalar(select(company_market.c.price).where(company_market.c.release_id == third.release_id)) == 12
         assert connection.scalar(select(release_company.c.snapshot_id).where(release_company.c.release_id == third.release_id)) == snapshot.snapshot_id
 
 
@@ -137,10 +139,10 @@ def test_manifest_row_tampering_and_absent_capture_are_rejected(storage):
     _, _, _, _, _, _, snapshot, _, source_id = _setup(storage)
     preparer, _, prepared, company = _prepared(storage, snapshot, source_id)
     rows = json.loads(joined_rows(prepared))
-    rows[0]["market_cap"] = 777
+    rows[0]["market"]["market_cap"] = 777
     with pytest.raises(ValueError, match="typed query"):
         preparer.verify(replace(prepared, rows_bytes=canonical_bytes(rows)))
-    rows[0]["enriched_payload"]["price"] = 777
+    rows[0]["market"]["payload"]["price"] = 777
     with pytest.raises(ValueError, match="retained hashes"):
         preparer.verify(replace(prepared, rows_bytes=canonical_bytes(rows)))
     company.captures["quote"] = {"status": "ABSENT", "reason": "unavailable"}
@@ -170,6 +172,7 @@ def test_database_rejects_partial_seal_and_later_display_backfill(storage):
             connection.execute(release_company.insert().values(release_id=release_id, security_id=snapshot.security_id, snapshot_id=snapshot.snapshot_id))
             connection.execute(update(data_release).where(data_release.c.release_id == release_id).values(published_at=NOW))
     values = json.loads(joined_rows(prepared))[0]
+    values.pop("market")
     with pytest.raises(IntegrityError, match="immutable|sealed"):
         with engine.begin() as connection:
             connection.execute(p.insert().values(release_id=first.release_id, **values))
@@ -179,7 +182,7 @@ def test_published_display_rows_cannot_be_rewritten_or_deleted(storage):
     engine, _, lease, repo, first, _, snapshot, candidate, source_id = _setup(storage)
     _, objects, prepared, _ = _prepared(storage, snapshot, source_id)
     release = repo.publish_display(lease, request_key="display", candidate_ids=[candidate.candidate_id], expected_parent_release_id=first.release_id, prepared=prepared, object_store=objects)
-    for statement in (update(p).where(p.c.release_id == release.release_id).values(price=999), p.delete().where(p.c.release_id == release.release_id),
+    for statement in (update(p).where(p.c.release_id == release.release_id).values(name="Rewritten"), p.delete().where(p.c.release_id == release.release_id),
                       update(data_release).where(data_release.c.release_id == release.release_id).values(projection_revision=2)):
         with pytest.raises(IntegrityError):
             with engine.begin() as connection:
@@ -302,6 +305,6 @@ def test_release_row_is_the_exported_row_verbatim_with_engine_201_fields(storage
     release = repo.publish_display(lease, request_key="engine-201", expected_parent_release_id=first.release_id,
                                    candidate_ids=[candidate.candidate_id], prepared=prepared, object_store=objects)
     with engine.connect() as connection:
-        stored = connection.scalar(select(p.c.enriched_payload).where(p.c.release_id == release.release_id))
+        stored = connection.scalar(select(live.c.enriched_payload).where(live.c.release_id == release.release_id))
     assert {key: stored[key] for key in exported} == json.loads(json.dumps(exported))
     assert not {"inventory_to_ncav", "receivables_to_ncav"} & stored["asset_quality"].keys()

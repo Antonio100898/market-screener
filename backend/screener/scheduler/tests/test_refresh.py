@@ -56,3 +56,39 @@ def test_changed_and_new_retained_files_name_their_issuers(tmp_path):
     changed = refresh.changed_issuers(before, refresh.evidence_fingerprints(files))
     assert changed == {"0000001800", "0000004457", "0001561861"}
     assert refresh.accept_rules(set()) == []
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_ingest_refreshes_the_rates_of_the_stored_currencies_and_a_failure_only_warns(tmp_path, monkeypatch, fails):
+    import json
+    from datetime import date
+    from screener.engine import store
+    conn = store.connect(tmp_path / "s.db")
+    for cik, data in (("1", {"reporting_currency": "ILS", "quote_currency": "USD"}), ("2", {"currency": "JPY"}),
+                      ("3", None)):
+        conn.execute("INSERT INTO snapshot VALUES (?, 1, 'now', 'ok', ?)", (cik, data and json.dumps(data)))
+    conn.commit()
+    conn.close()
+    calls = []
+
+    def download(files, currencies, log):
+        calls.append(currencies)
+        if fails:
+            raise OSError("stored rates unreadable")
+        log("Federal Reserve H.10 exchange rates stored")
+        return ["Yahoo ILS exchange rates were not refreshed: yahoo down"]
+
+    monkeypatch.setattr(refresh.fx_rates, "download", download)
+    monkeypatch.delenv("EDINET_API_KEY", raising=False)
+    steps = refresh.Steps(sqlite_path=tmp_path / "s.db", cache_dir=tmp_path, workers=None)
+    monkeypatch.setattr(steps, "_run", lambda *a: None)
+    monkeypatch.setattr(steps, "_foreign_without_inline", lambda: [])
+    warnings = steps.ingest(date(2026, 12, 6), date(2026, 12, 7), tmp_path)
+    assert calls == [{"ILS", "USD", "JPY"}]
+    log = (tmp_path / "ingest.log").read_text()
+    if fails:
+        assert warnings[-1] == "Exchange rates were not refreshed: stored rates unreadable"
+        assert "stored rates unreadable" in log
+    else:
+        assert warnings[-1] == "Yahoo ILS exchange rates were not refreshed: yahoo down"
+        assert "H.10 exchange rates stored" in log

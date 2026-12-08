@@ -376,8 +376,10 @@ def directors(archive: bytes, document_id: str) -> list[dict]:
     return listed
 
 
-def xbrl_facts(archive: bytes, document_id: str) -> list[dict]:
-    """Keep numeric facts and unreadable debt disclosures with exact source scope."""
+def xbrl_facts(archive: bytes, document_id: str, *, keep_nil: bool = False) -> list[dict]:
+    """Keep numeric facts and unreadable debt disclosures with exact source scope.
+
+    ``keep_nil`` also keeps every nil numeric fact, with value None."""
     from ..engine.normalize import debt_evidence_roles
     from .inline_xbrl import _native_context, _native_namespace_scopes, _native_qname
     facts = []
@@ -400,7 +402,7 @@ def xbrl_facts(archive: bytes, document_id: str) -> list[dict]:
             except InvalidOperation:
                 value = None
             if value is None or not value.is_finite():
-                if not debt_evidence_roles(element.tag.partition("}")[2]):
+                if not (keep_nil and nil) and not debt_evidence_roles(element.tag.partition("}")[2]):
                     continue
                 value = None
             source_qualification = {}
@@ -433,6 +435,7 @@ def xbrl_facts(archive: bytes, document_id: str) -> list[dict]:
                 "unit_ref": element.get("unitRef"),
                 "source_lexical": element.text or "",
                 "nil": nil,
+                "decimals": element.get("decimals"),
                 **source_qualification,
             })
     return facts

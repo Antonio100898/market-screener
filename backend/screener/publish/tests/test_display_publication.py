@@ -17,7 +17,7 @@ def projected_row():
 def test_typed_columns_use_projected_values():
     row = projected_row()
     values = typed_projection(row, ordinal=7, security_id=1, input_bundle_sha256="a" * 64)
-    assert (values["market_cap"], values["pe"]) == (1000, 5)
+    assert (values["market"]["market_cap"], values["market"]["pe"]) == (1000, 5)
     assert not {"criteria_passed", "enterprising_gap", "enterprising_verdict"} & values.keys()
     assert values["assumption_status"] == "UNAVAILABLE"
 
@@ -43,13 +43,18 @@ def test_capture_mode_and_financial_gate_limits_are_explicit(mode, limitations):
         preparer.prepare([], capture_mode=mode, limitations=limitations)
 
 
-def test_projection_bytes_equal_the_canonical_row_with_its_assumed_payload():
-    from screener.publish.display_publication import canonical_bytes, projection_bytes
-    row = typed_projection(projected_row(), ordinal=0, security_id=1, input_bundle_sha256="a" * 64)
-    assumed = {"ticker": "ABT", "name": "Åbt 株式会社", "assumed_zero": {"fields": ["goodwill"], "ratios": {}}}
-    assert projection_bytes(row, None) == canonical_bytes(row)
-    assert projection_bytes({**row, "assumption_status": "APPLIED"}, canonical_bytes(assumed)) == canonical_bytes(
-        {**row, "assumption_status": "APPLIED", "assumed_payload": assumed})
+def test_release_part_holds_no_market_field_and_both_parts_rebuild_each_view():
+    from screener.publish.company_projection import MARKET_FIELDS
+    from screener.publish.display_publication import merged
+    row = projected_row()
+    assumed = {**row, "pe": None, "assumption_mode": {"status": "APPLIED"}}
+    values = typed_projection(row, ordinal=0, security_id=1, input_bundle_sha256="a" * 64, assumed_row=assumed)
+    market = values["market"]
+    assert not MARKET_FIELDS & (set(values["enriched_payload"]) | set(values["assumed_payload"]))
+    assert market["payload"]["price"] == 10 and market["assumed_payload"]["pe"] is None
+    assert merged(values["enriched_payload"], market["payload"]) == row
+    assert merged(values["assumed_payload"], market["assumed_payload"]) == assumed
+    assert merged(None, {}) is None
 
 
 def test_row_stream_reads_prepared_rows_one_at_a_time_or_a_whole_array():

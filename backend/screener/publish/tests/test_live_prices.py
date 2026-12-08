@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 
 from screener.publish import live_prices
+from screener.publish.display_publication import market_columns
 from screener.engine import store
 from screener.sources.prices import Quote
 
@@ -53,9 +54,25 @@ def test_repricing_uses_the_export_steps(tmp_path):
     base = {"cik": "0000000001", "ticker": "T", "listed": "y", "ttm_eps": 2.0, "tbvps": 4.0, "shares": 100,
             "annual_eps": {"2025": 2.0}, "sector": "Industrials"}
     quote = Quote(price=Decimal("10"), asof=datetime(2026, 12, 3, 15, tzinfo=timezone.utc), source="yahoo")
-    row = live_prices.Repricer(conn)(base, quote, {})
+    row = live_prices.Repricer(conn)(base, quote, {}, {})
     assert (row["price"], row["pe"], row["ptbv"], row["mcap"]) == (10.0, 5.0, 2.5, 1000.0)
-    assert live_prices.columns(row)["pe"] == 5.0 and "price" not in base
+    assert market_columns(row)["pe"] == 5.0 and "price" not in base
+
+
+def test_current_rate_moves_usd_values_and_a_missing_rate_withholds_them(tmp_path):
+    conn = store.connect(tmp_path / "s.db")
+    base = {"cik": "E00001", "ticker": "7203.T", "listed": "y", "quote_currency": "JPY", "currency": "JPY",
+            "reporting_currency": "JPY", "ttm_eps": 100.0, "shares": 1000, "sector": "Industrials"}
+    quote = Quote(price=Decimal("3000"), asof=datetime(2026, 12, 3, 1, tzinfo=timezone.utc), source="yahoo")
+    fx = lambda symbol, price: Quote(price=Decimal(str(price)), asof=datetime(2026, 12, 3, 1, tzinfo=timezone.utc), source="yahoo")
+    pair = ("USD", "JPY")
+    reprice = live_prices.Repricer(conn)
+    at_150 = reprice(base, quote, {}, {pair: live_prices._rate(pair, {"USDJPY=X": fx("USDJPY=X", 150)})})
+    at_160 = reprice(base, quote, {}, {pair: live_prices._rate(pair, {"JPYUSD=X": fx("JPYUSD=X", 0.00625)})})
+    missing = reprice(base, quote, {}, {pair: live_prices._rate(pair, {})})
+    assert (at_150["mcapUsd"], at_160["mcapUsd"], missing["mcapUsd"]) == (20000.0, 18750.0, None)
+    assert at_160["fx"]["source"] == "yahoo-fx:JPYUSD=X:inverted" and "fx" not in missing
+    assert at_150["pe"] == at_160["pe"] == missing["pe"] == 30.0   # one currency on both sides: no rate needed
 
 
 def test_freshness_names_the_newest_filing_used_and_how_far_its_source_was_searched():
@@ -72,3 +89,17 @@ def test_freshness_names_the_newest_filing_used_and_how_far_its_source_was_searc
     japanese = freshness({"cik": "E01772", "sources": {}}, checked)
     assert (japanese["source"], japanese["filings_checked_through"], japanese["newest_filing_used"]) == ("EDINET", None, None)
     assert freshness({"cik": "1"}, None)["checked_at"] is None
+
+
+def test_a_release_priced_at_a_cached_rate_re_prices_exactly_from_its_own_fields(tmp_path):
+    from screener.engine.assumed_view import _captured_rate
+    conn = store.connect(tmp_path / "s.db")
+    base = {"cik": "E00001", "ticker": "7203.T", "listed": "y", "quote_currency": "JPY", "currency": "JPY",
+            "reporting_currency": "JPY", "ttm_eps": 100.0, "shares": 1000, "sector": "Industrials"}
+    quote = Quote(price=Decimal("3000"), asof=datetime(2026, 12, 3, 1, tzinfo=timezone.utc), source="yahoo")
+    cached = {"base": "USD", "counter": "JPY", "rate": 150.0, "asof": "2026-12-01T06:00:00+00:00",
+              "source": "yahoo-fx:USDJPY=X", "cached": True}
+    released = live_prices.Repricer(conn)(base, quote, {}, {("USD", "JPY"): cached})
+    assert released["fx"]["cached"] is True and "fx_warning" not in released   # the shipped rate says it is cached
+    rates = {("USD", "JPY"): _captured_rate(released, {"base": "USD", "counter": "JPY"})}
+    assert live_prices.Repricer(conn)(base, quote, {}, rates) == released

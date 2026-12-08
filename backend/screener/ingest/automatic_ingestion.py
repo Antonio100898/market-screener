@@ -45,7 +45,7 @@ PRODUCER_KINDS = frozenset({
 # adapter source; none changes a table ingestion reads or writes.
 SUPPORTED_SCHEMA_REVISIONS = frozenset({"20261004_0018", "20261004_0019", "20261004_0020", "20261009_0021",
                                         "20261013_0022", "20261123_0023", "20261202_0024",
-                                        "20261203_0025", "20261203_0026"})
+                                        "20261203_0025", "20261203_0026", "20261207_0027"})
 MAX_PLAN_BYTES = 1024 * 1024
 MAX_SCHEDULE_KEY_BYTES = 1024
 

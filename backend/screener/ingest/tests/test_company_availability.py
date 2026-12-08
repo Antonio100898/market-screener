@@ -200,7 +200,7 @@ def test_shared_projection_keeps_all_identities_and_null_ratios():
     result = typed_projection({**row, **projection}, ordinal=0, security_id=1, input_bundle_sha256="b" * 64)
     assert result["enriched_payload"]["data_availability"] == row["data_availability"]
     assert result["return_quality"] == 0  # existing disclosed missing-data score, not a financial figure
-    assert all(result[key] is None for key in ("market_cap", "price", "pe", "pe3", "dividend_yield"))
+    assert all(result["market"][key] is None for key in ("market_cap", "price", "pe", "pe3", "dividend_yield"))
 
 
 def test_large_assessment_collection_refuses_before_serialization(monkeypatch):
